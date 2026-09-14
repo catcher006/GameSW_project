@@ -1,9 +1,6 @@
-#pragma once
+﻿#pragma once
 
 #include <string>
-#include <cstdlib>
-#include <fstream>
-#include <iostream>
 
 #include "Dependencies\glew.h"
 
@@ -13,23 +10,31 @@ public:
 	Renderer(int windowSizeX, int windowSizeY);
 	~Renderer();
 
-	bool IsInitialized();
-	void DrawSolidRect(float x, float y, float z, float size, float r, float g, float b, float a);
+	bool IsInitialized() const;
+	void BeginFrame(float elapsedSeconds);
+	void EndFrame();
+	void DrawPolygon(const float* points, int pointCount, float r, float g, float b, float a = 1.f);
+	void DrawRect(float centerX, float centerY, float width, float height, float r, float g, float b, float a = 1.f);
+	void DrawDiamond(float centerX, float centerY, float width, float height, float r, float g, float b, float a = 1.f);
+	void DrawLine(float startX, float startY, float endX, float endY, float thickness, float r, float g, float b, float a = 1.f);
+	void DrawCircle(float centerX, float centerY, float radius, int segments, float r, float g, float b, float a = 1.f);
 
 private:
 	void Initialize(int windowSizeX, int windowSizeY);
-	bool ReadFile(char* filename, std::string *target);
-	void AddShader(GLuint ShaderProgram, const char* pShaderText, GLenum ShaderType);
-	GLuint CompileShaders(char* filenameVS, char* filenameFS);
-	void CreateVertexBufferObjects();
-	void GetGLPosition(float x, float y, float *newX, float *newY);
+	bool ReadFile(const char* filename, std::string* target) const;
+	bool AddShader(GLuint shaderProgram, const char* shaderText, GLenum shaderType) const;
+	GLuint CompileShaders(const char* filenameVS, const char* filenameFS) const;
+	bool CreateFrameBuffer();
+	void DeleteGraphicsResources();
 
 	bool m_Initialized = false;
-	
 	unsigned int m_WindowSizeX = 0;
 	unsigned int m_WindowSizeY = 0;
-
-	GLuint m_VBORect = 0;
-	GLuint m_SolidRectShader = 0;
+	GLuint m_DynamicVbo = 0;
+	GLuint m_FullscreenVbo = 0;
+	GLuint m_SolidShader = 0;
+	GLuint m_PostProcessShader = 0;
+	GLuint m_SceneFrameBuffer = 0;
+	GLuint m_SceneTexture = 0;
+	GLuint m_DepthBuffer = 0;
 };
-

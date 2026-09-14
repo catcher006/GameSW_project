@@ -1,196 +1,259 @@
-#include "stdafx.h"
+ï»¿#include "stdafx.h"
 #include "Renderer.h"
+
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <vector>
 
 Renderer::Renderer(int windowSizeX, int windowSizeY)
 {
 	Initialize(windowSizeX, windowSizeY);
 }
 
-
 Renderer::~Renderer()
 {
+	DeleteGraphicsResources();
 }
 
-void Renderer::Initialize(int windowSizeX, int windowSizeY)
-{
-	//Set window size
-	m_WindowSizeX = windowSizeX;
-	m_WindowSizeY = windowSizeY;
-
-	//Load shaders
-	m_SolidRectShader = CompileShaders("./Shaders/SolidRect.vs", "./Shaders/SolidRect.fs");
-	
-	//Create VBOs
-	CreateVertexBufferObjects();
-
-	if (m_SolidRectShader > 0 && m_VBORect > 0)
-	{
-		m_Initialized = true;
-	}
-}
-
-bool Renderer::IsInitialized()
+bool Renderer::IsInitialized() const
 {
 	return m_Initialized;
 }
 
-void Renderer::CreateVertexBufferObjects()
+void Renderer::Initialize(int windowSizeX, int windowSizeY)
 {
-	float rect[]
-		=
+	m_WindowSizeX = static_cast<unsigned int>(windowSizeX);
+	m_WindowSizeY = static_cast<unsigned int>(windowSizeY);
+	m_SolidShader = CompileShaders("./Shaders/SolidRect.vs", "./Shaders/SolidRect.fs");
+	m_PostProcessShader = CompileShaders("./Shaders/PostProcess.vs", "./Shaders/PostProcess.fs");
+
+	glGenBuffers(1, &m_DynamicVbo);
+	glGenBuffers(1, &m_FullscreenVbo);
+	const float fullscreenVertices[] =
 	{
-		-1.f / m_WindowSizeX, -1.f / m_WindowSizeY, 0.f, -1.f / m_WindowSizeX, 1.f / m_WindowSizeY, 0.f, 1.f / m_WindowSizeX, 1.f / m_WindowSizeY, 0.f, //Triangle1
-		-1.f / m_WindowSizeX, -1.f / m_WindowSizeY, 0.f,  1.f / m_WindowSizeX, 1.f / m_WindowSizeY, 0.f, 1.f / m_WindowSizeX, -1.f / m_WindowSizeY, 0.f, //Triangle2
+		-1.f, -1.f, 0.f,  1.f, -1.f, 0.f,  1.f,  1.f, 0.f,
+		-1.f, -1.f, 0.f,  1.f,  1.f, 0.f, -1.f,  1.f, 0.f,
 	};
+	glBindBuffer(GL_ARRAY_BUFFER, m_FullscreenVbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(fullscreenVertices), fullscreenVertices, GL_STATIC_DRAW);
 
-	glGenBuffers(1, &m_VBORect);
-	glBindBuffer(GL_ARRAY_BUFFER, m_VBORect);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(rect), rect, GL_STATIC_DRAW);
+	m_Initialized = m_SolidShader != 0 && m_PostProcessShader != 0 && m_DynamicVbo != 0 && CreateFrameBuffer();
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-void Renderer::AddShader(GLuint ShaderProgram, const char* pShaderText, GLenum ShaderType)
+bool Renderer::CreateFrameBuffer()
 {
-	//½¦ÀÌ´õ ¿ÀºêÁ§Æ® »ý¼º
-	GLuint ShaderObj = glCreateShader(ShaderType);
+	glGenFramebuffers(1, &m_SceneFrameBuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFrameBuffer);
 
-	if (ShaderObj == 0) {
-		fprintf(stderr, "Error creating shader type %d\n", ShaderType);
+	glGenTextures(1, &m_SceneTexture);
+	glBindTexture(GL_TEXTURE_2D, m_SceneTexture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, m_WindowSizeX, m_WindowSizeY, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_SceneTexture, 0);
+
+	glGenRenderbuffers(1, &m_DepthBuffer);
+	glBindRenderbuffer(GL_RENDERBUFFER, m_DepthBuffer);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, m_WindowSizeX, m_WindowSizeY);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_DepthBuffer);
+
+	const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	if (status != GL_FRAMEBUFFER_COMPLETE)
+	{
+		std::cout << "ìž¥ë©´ í”„ë ˆìž„ë²„í¼ë¥¼ ë§Œë“¤ ìˆ˜ ì—†ìŠµë‹ˆë‹¤. ìƒíƒœ: " << status << "\n";
+		return false;
 	}
-
-	const GLchar* p[1];
-	p[0] = pShaderText;
-	GLint Lengths[1];
-
-	size_t slen = strlen(pShaderText);
-	if (slen > INT_MAX) {
-		// Handle error
-	}
-	GLint len = (GLint)slen;
-
-	Lengths[0] = len;
-	//½¦ÀÌ´õ ÄÚµå¸¦ ½¦ÀÌ´õ ¿ÀºêÁ§Æ®¿¡ ÇÒ´ç
-	glShaderSource(ShaderObj, 1, p, Lengths);
-
-	//ÇÒ´çµÈ ½¦ÀÌ´õ ÄÚµå¸¦ ÄÄÆÄÀÏ
-	glCompileShader(ShaderObj);
-
-	GLint success;
-	// ShaderObj °¡ ¼º°øÀûÀ¸·Î ÄÄÆÄÀÏ µÇ¾ú´ÂÁö È®ÀÎ
-	glGetShaderiv(ShaderObj, GL_COMPILE_STATUS, &success);
-	if (!success) {
-		GLchar InfoLog[1024];
-
-		//OpenGL ÀÇ shader log µ¥ÀÌÅÍ¸¦ °¡Á®¿È
-		glGetShaderInfoLog(ShaderObj, 1024, NULL, InfoLog);
-		fprintf(stderr, "Error compiling shader type %d: '%s'\n", ShaderType, InfoLog);
-		printf("%s \n", pShaderText);
-	}
-
-	// ShaderProgram ¿¡ attach!!
-	glAttachShader(ShaderProgram, ShaderObj);
+	return true;
 }
 
-bool Renderer::ReadFile(char* filename, std::string *target)
+void Renderer::DeleteGraphicsResources()
+{
+	if (m_DepthBuffer != 0) glDeleteRenderbuffers(1, &m_DepthBuffer);
+	if (m_SceneTexture != 0) glDeleteTextures(1, &m_SceneTexture);
+	if (m_SceneFrameBuffer != 0) glDeleteFramebuffers(1, &m_SceneFrameBuffer);
+	if (m_FullscreenVbo != 0) glDeleteBuffers(1, &m_FullscreenVbo);
+	if (m_DynamicVbo != 0) glDeleteBuffers(1, &m_DynamicVbo);
+	if (m_PostProcessShader != 0) glDeleteProgram(m_PostProcessShader);
+	if (m_SolidShader != 0) glDeleteProgram(m_SolidShader);
+}
+
+void Renderer::BeginFrame(float)
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFrameBuffer);
+	glViewport(0, 0, m_WindowSizeX, m_WindowSizeY);
+	glDisable(GL_DEPTH_TEST);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glClearColor(0.012f, 0.023f, 0.032f, 1.f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+void Renderer::EndFrame()
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glViewport(0, 0, m_WindowSizeX, m_WindowSizeY);
+	glDisable(GL_BLEND);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glUseProgram(m_PostProcessShader);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, m_SceneTexture);
+	glUniform1i(glGetUniformLocation(m_PostProcessShader, "u_Scene"), 0);
+	const GLint position = glGetAttribLocation(m_PostProcessShader, "a_Position");
+	glEnableVertexAttribArray(position);
+	glBindBuffer(GL_ARRAY_BUFFER, m_FullscreenVbo);
+	glVertexAttribPointer(position, 3, GL_FLOAT, GL_FALSE, sizeof(float) * 3, nullptr);
+	glDrawArrays(GL_TRIANGLES, 0, 6);
+	glDisableVertexAttribArray(position);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void Renderer::DrawPolygon(const float* points, int pointCount, float r, float g, float b, float a)
+{
+	if (!m_Initialized || points == nullptr || pointCount < 3) return;
+
+	std::vector<float> vertices(static_cast<size_t>(pointCount) * 3);
+	for (int index = 0; index < pointCount; ++index)
+	{
+		vertices[index * 3] = points[index * 2] * 2.f / static_cast<float>(m_WindowSizeX);
+		vertices[index * 3 + 1] = points[index * 2 + 1] * 2.f / static_cast<float>(m_WindowSizeY);
+		vertices[index * 3 + 2] = 0.f;
+	}
+
+	glUseProgram(m_SolidShader);
+	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Trans"), 0.f, 0.f, 0.f, 1.f);
+	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Color"), r, g, b, a);
+	const GLint position = glGetAttribLocation(m_SolidShader, "a_Position");
+	glEnableVertexAttribArray(position);
+	glBindBuffer(GL_ARRAY_BUFFER, m_DynamicVbo);
+	glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_DYNAMIC_DRAW);
+	glVertexAttribPointer(position, 3, GL_FLOAT, GL_FALSE, sizeof(float) * 3, nullptr);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, pointCount);
+	glDisableVertexAttribArray(position);
+}
+
+void Renderer::DrawRect(float centerX, float centerY, float width, float height, float r, float g, float b, float a)
+{
+	const float halfWidth = width * 0.5f;
+	const float halfHeight = height * 0.5f;
+	const float points[] =
+	{
+		centerX - halfWidth, centerY - halfHeight,
+		centerX + halfWidth, centerY - halfHeight,
+		centerX + halfWidth, centerY + halfHeight,
+		centerX - halfWidth, centerY + halfHeight,
+	};
+	DrawPolygon(points, 4, r, g, b, a);
+}
+
+void Renderer::DrawDiamond(float centerX, float centerY, float width, float height, float r, float g, float b, float a)
+{
+	const float points[] =
+	{
+		centerX, centerY + height * 0.5f,
+		centerX + width * 0.5f, centerY,
+		centerX, centerY - height * 0.5f,
+		centerX - width * 0.5f, centerY,
+	};
+	DrawPolygon(points, 4, r, g, b, a);
+}
+
+void Renderer::DrawLine(float startX, float startY, float endX, float endY, float thickness, float r, float g, float b, float a)
+{
+	const float dx = endX - startX;
+	const float dy = endY - startY;
+	const float length = sqrtf(dx * dx + dy * dy);
+	if (length <= std::numeric_limits<float>::epsilon()) return;
+	const float offsetX = -dy / length * thickness * 0.5f;
+	const float offsetY = dx / length * thickness * 0.5f;
+	const float points[] =
+	{
+		startX + offsetX, startY + offsetY,
+		endX + offsetX, endY + offsetY,
+		endX - offsetX, endY - offsetY,
+		startX - offsetX, startY - offsetY,
+	};
+	DrawPolygon(points, 4, r, g, b, a);
+}
+
+void Renderer::DrawCircle(float centerX, float centerY, float radius, int segments, float r, float g, float b, float a)
+{
+	if (segments < 3) return;
+	std::vector<float> points(static_cast<size_t>(segments) * 2);
+	for (int index = 0; index < segments; ++index)
+	{
+		const float angle = 6.28318530718f * static_cast<float>(index) / static_cast<float>(segments);
+		points[index * 2] = centerX + cosf(angle) * radius;
+		points[index * 2 + 1] = centerY + sinf(angle) * radius;
+	}
+	DrawPolygon(points.data(), segments, r, g, b, a);
+}
+
+bool Renderer::ReadFile(const char* filename, std::string* target) const
 {
 	std::ifstream file(filename);
 	if (file.fail())
 	{
-		std::cout << filename << " file loading failed.. \n";
-		file.close();
+		std::cout << filename << " íŒŒì¼ì„ ë¶ˆëŸ¬ì˜¤ì§€ ëª»í–ˆìŠµë‹ˆë‹¤.\n";
 		return false;
 	}
 	std::string line;
-	while (getline(file, line)) {
-		target->append(line.c_str());
+	while (std::getline(file, line))
+	{
+		target->append(line);
 		target->append("\n");
 	}
 	return true;
 }
 
-GLuint Renderer::CompileShaders(char* filenameVS, char* filenameFS)
+bool Renderer::AddShader(GLuint shaderProgram, const char* shaderText, GLenum shaderType) const
 {
-	GLuint ShaderProgram = glCreateProgram(); //ºó ½¦ÀÌ´õ ÇÁ·Î±×·¥ »ý¼º
-
-	if (ShaderProgram == 0) { //½¦ÀÌ´õ ÇÁ·Î±×·¥ÀÌ ¸¸µé¾îÁ³´ÂÁö È®ÀÎ
-		fprintf(stderr, "Error creating shader program\n");
+	const GLuint shaderObject = glCreateShader(shaderType);
+	if (shaderObject == 0) return false;
+	const GLchar* source = shaderText;
+	glShaderSource(shaderObject, 1, &source, nullptr);
+	glCompileShader(shaderObject);
+	GLint success = GL_FALSE;
+	glGetShaderiv(shaderObject, GL_COMPILE_STATUS, &success);
+	if (success == GL_FALSE)
+	{
+		GLchar errorLog[1024] = {};
+		glGetShaderInfoLog(shaderObject, sizeof(errorLog), nullptr, errorLog);
+		std::cout << "ì…°ì´ë” ì»´íŒŒì¼ ì˜¤ë¥˜: " << errorLog << "\n";
+		glDeleteShader(shaderObject);
+		return false;
 	}
-
-	std::string vs, fs;
-
-	//shader.vs °¡ vs ¾ÈÀ¸·Î ·ÎµùµÊ
-	if (!ReadFile(filenameVS, &vs)) {
-		printf("Error compiling vertex shader\n");
-		return -1;
-	};
-
-	//shader.fs °¡ fs ¾ÈÀ¸·Î ·ÎµùµÊ
-	if (!ReadFile(filenameFS, &fs)) {
-		printf("Error compiling fragment shader\n");
-		return -1;
-	};
-
-	// ShaderProgram ¿¡ vs.c_str() ¹öÅØ½º ½¦ÀÌ´õ¸¦ ÄÄÆÄÀÏÇÑ °á°ú¸¦ attachÇÔ
-	AddShader(ShaderProgram, vs.c_str(), GL_VERTEX_SHADER);
-
-	// ShaderProgram ¿¡ fs.c_str() ÇÁ·¹±×¸ÕÆ® ½¦ÀÌ´õ¸¦ ÄÄÆÄÀÏÇÑ °á°ú¸¦ attachÇÔ
-	AddShader(ShaderProgram, fs.c_str(), GL_FRAGMENT_SHADER);
-
-	GLint Success = 0;
-	GLchar ErrorLog[1024] = { 0 };
-
-	//Attach ¿Ï·áµÈ shaderProgram À» ¸µÅ·ÇÔ
-	glLinkProgram(ShaderProgram);
-
-	//¸µÅ©°¡ ¼º°øÇß´ÂÁö È®ÀÎ
-	glGetProgramiv(ShaderProgram, GL_LINK_STATUS, &Success);
-
-	if (Success == 0) {
-		// shader program ·Î±×¸¦ ¹Þ¾Æ¿È
-		glGetProgramInfoLog(ShaderProgram, sizeof(ErrorLog), NULL, ErrorLog);
-		std::cout << filenameVS << ", " << filenameFS << " Error linking shader program\n" << ErrorLog;
-		return -1;
-	}
-
-	glValidateProgram(ShaderProgram);
-	glGetProgramiv(ShaderProgram, GL_VALIDATE_STATUS, &Success);
-	if (!Success) {
-		glGetProgramInfoLog(ShaderProgram, sizeof(ErrorLog), NULL, ErrorLog);
-		std::cout << filenameVS << ", " << filenameFS << " Error validating shader program\n" << ErrorLog;
-		return -1;
-	}
-
-	glUseProgram(ShaderProgram);
-	std::cout << filenameVS << ", " << filenameFS << " Shader compiling is done.";
-
-	return ShaderProgram;
+	glAttachShader(shaderProgram, shaderObject);
+	glDeleteShader(shaderObject);
+	return true;
 }
 
-void Renderer::DrawSolidRect(float x, float y, float z, float size, float r, float g, float b, float a)
+GLuint Renderer::CompileShaders(const char* filenameVS, const char* filenameFS) const
 {
-	float newX, newY;
-
-	GetGLPosition(x, y, &newX, &newY);
-
-	//Program select
-	glUseProgram(m_SolidRectShader);
-
-	glUniform4f(glGetUniformLocation(m_SolidRectShader, "u_Trans"), newX, newY, 0, size);
-	glUniform4f(glGetUniformLocation(m_SolidRectShader, "u_Color"), r, g, b, a);
-
-	int attribPosition = glGetAttribLocation(m_SolidRectShader, "a_Position");
-	glEnableVertexAttribArray(attribPosition);
-	glBindBuffer(GL_ARRAY_BUFFER, m_VBORect);
-	glVertexAttribPointer(attribPosition, 3, GL_FLOAT, GL_FALSE, sizeof(float) * 3, 0);
-
-	glDrawArrays(GL_TRIANGLES, 0, 6);
-
-	glDisableVertexAttribArray(attribPosition);
-
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-}
-
-void Renderer::GetGLPosition(float x, float y, float *newX, float *newY)
-{
-	*newX = x * 2.f / m_WindowSizeX;
-	*newY = y * 2.f / m_WindowSizeY;
+	std::string vertexSource;
+	std::string fragmentSource;
+	if (!ReadFile(filenameVS, &vertexSource) || !ReadFile(filenameFS, &fragmentSource)) return 0;
+	const GLuint shaderProgram = glCreateProgram();
+	if (shaderProgram == 0 || !AddShader(shaderProgram, vertexSource.c_str(), GL_VERTEX_SHADER) || !AddShader(shaderProgram, fragmentSource.c_str(), GL_FRAGMENT_SHADER))
+	{
+		if (shaderProgram != 0) glDeleteProgram(shaderProgram);
+		return 0;
+	}
+	glLinkProgram(shaderProgram);
+	GLint success = GL_FALSE;
+	glGetProgramiv(shaderProgram, GL_LINK_STATUS, &success);
+	if (success == GL_FALSE)
+	{
+		GLchar errorLog[1024] = {};
+		glGetProgramInfoLog(shaderProgram, sizeof(errorLog), nullptr, errorLog);
+		std::cout << "ì…°ì´ë” ë§í¬ ì˜¤ë¥˜: " << errorLog << "\n";
+		glDeleteProgram(shaderProgram);
+		return 0;
+	}
+	return shaderProgram;
 }
