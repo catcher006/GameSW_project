@@ -15,9 +15,22 @@ public:
 	void SetMoveKey(int direction, bool pressed);
 	void Interact();
 	void BroadcastSignal();
+	void Pickup();
+	void MeleeAttack();
+	void RangedAttack();
+	void Reload();
 	const std::wstring& GetDialogueText() const;
 
 private:
+	enum class ItemType
+	{
+		Water,
+		Food,
+		MedKit,
+		WeaponUpgrade,
+		ExperienceChip,
+	};
+
 	struct ResidentNpc
 	{
 		float worldX;
@@ -25,17 +38,32 @@ private:
 		bool isLegacy;
 	};
 
+	struct LootItem
+	{
+		ItemType type;
+		float worldX;
+		float worldY;
+		bool collected;
+	};
+
 	float Noise(int x, int y, int salt) const;
 	bool IsChunkActive(int tileX, int tileY) const;
 	int FindNearbyResident() const;
+	int FindNearbyItem() const;
+	bool IsNearWeaponShop() const;
+	bool IsBossInRange(float range) const;
+	void AddCombatExperience(float amount);
+	void AddSurvivalExperience(float amount);
+	void DamageBoss(float damage, const char* action);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
 	void DrawGround();
 	void DrawBuilding(int tileX, int tileY, float screenX, float screenY);
 	void DrawStreetProp(int tileX, int tileY, float screenX, float screenY, float elapsedSeconds);
 	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving);
+	void DrawLevelObjects(float elapsedSeconds);
+	void DrawHud(float elapsedSeconds);
 	void PrintGeneratedNpcDialogue();
 	void SetDialogue(const std::string& utf8Text);
-	void DrawHud(float elapsedSeconds);
 
 	Renderer* m_Renderer = nullptr;
 	int m_WindowWidth = 0;
@@ -44,10 +72,25 @@ private:
 	float m_PlayerY = 0.f;
 	float m_CameraX = 0.f;
 	float m_CameraY = 0.f;
-	float m_Health = 82.f;
-	float m_Stamina = 71.f;
-	float m_Thirst = 58.f;
-	float m_Contamination = 12.f;
+	float m_Health = 100.f;
+	float m_Stamina = 100.f;
+	float m_Thirst = 74.f;
+	float m_Contamination = 8.f;
+	float m_ExerciseDistance = 0.f;
+	float m_CombatExperience = 0.f;
+	float m_SurvivalExperience = 0.f;
+	int m_CombatLevel = 1;
+	int m_SurvivalLevel = 1;
+	int m_Ammo = 0;
+	int m_AmmoReserve = 0;
+	int m_WeaponUpgradeLevel = 0;
+	bool m_HasKnife = false;
+	bool m_HasGun = false;
+	bool m_Reloading = false;
+	float m_ReloadRemaining = 0.f;
+	float m_BossHealth = 260.f;
+	float m_BossAttackCooldown = 0.f;
+	bool m_BossDefeated = false;
 	bool m_MoveLeft = false;
 	bool m_MoveRight = false;
 	bool m_MoveUp = false;
@@ -63,5 +106,16 @@ private:
 		{ 11.0f, -8.0f, false },
 		{ 20.0f, 9.0f, false },
 		{ -17.0f, -13.0f, false },
+	}};
+	std::array<LootItem, 8> m_Loot =
+	{{
+		{ ItemType::Water, 2.0f, -1.0f, false },
+		{ ItemType::Food, 3.5f, 1.0f, false },
+		{ ItemType::MedKit, 5.5f, -1.5f, false },
+		{ ItemType::ExperienceChip, 7.0f, 0.5f, false },
+		{ ItemType::WeaponUpgrade, 9.0f, -1.0f, false },
+		{ ItemType::Water, 10.5f, 1.5f, false },
+		{ ItemType::Food, 12.0f, -0.5f, false },
+		{ ItemType::MedKit, 14.0f, 1.0f, false },
 	}};
 };

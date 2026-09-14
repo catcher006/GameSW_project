@@ -22,6 +22,7 @@ namespace
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if (message == WM_ERASEBKGND) return 1;
+
 	if (message == WM_PAINT)
 	{
 		PAINTSTRUCT paint;
@@ -42,6 +43,7 @@ void UpdateDialogueWindow()
 {
 	if (g_DialogueWindow == nullptr || g_World == nullptr) return;
 	const std::wstring& dialogue = g_World->GetDialogueText();
+
 	if (dialogue.empty())
 	{
 		g_VisibleDialogue.clear();
@@ -70,6 +72,7 @@ void UpdateDialogueWindow()
 	HFONT font = CreateFontW(fontHeight + 1, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Malgun Gothic");
 	HFONT previousFont = reinterpret_cast<HFONT>(SendMessageW(g_DialogueWindow, WM_GETFONT, 0, 0));
 	SendMessageW(g_DialogueWindow, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+
 	if (previousFont != nullptr) DeleteObject(previousFont);
 	ShowWindow(g_DialogueWindow, SW_SHOW);
 	InvalidateRect(g_DialogueWindow, nullptr, TRUE);
@@ -90,6 +93,7 @@ void Idle()
 	const int currentTime = glutGet(GLUT_ELAPSED_TIME);
 	const float deltaTime = g_LastFrameTime == 0 ? 0.f : static_cast<float>(currentTime - g_LastFrameTime) * 0.001f;
 	g_LastFrameTime = currentTime;
+
 	if (g_World != nullptr)
 	{
 		g_World->Update(deltaTime > 0.1f ? 0.1f : deltaTime);
@@ -100,38 +104,64 @@ void Idle()
 void KeyInput(unsigned char key, int, int)
 {
 	if (g_World == nullptr) return;
+
 	if (key == 'a' || key == 'A') g_World->SetMoveKey(0, true);
+
 	if (key == 'd' || key == 'D') g_World->SetMoveKey(1, true);
+
 	if (key == 'w' || key == 'W') g_World->SetMoveKey(2, true);
+
 	if (key == 's' || key == 'S') g_World->SetMoveKey(3, true);
+
 	if (key == 'e' || key == 'E') g_World->Interact();
+
 	if (key == 'r' || key == 'R') g_World->BroadcastSignal();
+
+	if (key == 'f' || key == 'F') g_World->Pickup();
+
+	if (key == 'z' || key == 'Z') g_World->MeleeAttack();
+
+	if (key == 'x' || key == 'X') g_World->RangedAttack();
+
+	if (key == 'c' || key == 'C') g_World->Reload();
 }
 
 void KeyUp(unsigned char key, int, int)
 {
 	if (g_World == nullptr) return;
+
 	if (key == 'a' || key == 'A') g_World->SetMoveKey(0, false);
+
 	if (key == 'd' || key == 'D') g_World->SetMoveKey(1, false);
+
 	if (key == 'w' || key == 'W') g_World->SetMoveKey(2, false);
+
 	if (key == 's' || key == 'S') g_World->SetMoveKey(3, false);
 }
 
 void SpecialKeyInput(int key, int, int)
 {
 	if (g_World == nullptr) return;
+
 	if (key == GLUT_KEY_LEFT) g_World->SetMoveKey(0, true);
+
 	if (key == GLUT_KEY_RIGHT) g_World->SetMoveKey(1, true);
+
 	if (key == GLUT_KEY_UP) g_World->SetMoveKey(2, true);
+
 	if (key == GLUT_KEY_DOWN) g_World->SetMoveKey(3, true);
 }
 
 void SpecialKeyUp(int key, int, int)
 {
 	if (g_World == nullptr) return;
+
 	if (key == GLUT_KEY_LEFT) g_World->SetMoveKey(0, false);
+
 	if (key == GLUT_KEY_RIGHT) g_World->SetMoveKey(1, false);
+
 	if (key == GLUT_KEY_UP) g_World->SetMoveKey(2, false);
+
 	if (key == GLUT_KEY_DOWN) g_World->SetMoveKey(3, false);
 }
 
@@ -148,6 +178,7 @@ int main(int argc, char** argv)
 	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 140, 622, 1000, 46, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
 	glewExperimental = GL_TRUE;
+
 	if (glewInit() != GLEW_OK || !glewIsSupported("GL_VERSION_3_0"))
 	{
 		std::cout << "OpenGL 3.0 환경을 초기화하지 못했습니다.\n";
@@ -155,6 +186,7 @@ int main(int argc, char** argv)
 	}
 
 	g_Renderer = new Renderer(1280, 720);
+
 	if (!g_Renderer->IsInitialized())
 	{
 		std::cout << "렌더러를 초기화하지 못했습니다. 셰이더와 그래픽 드라이버를 확인하세요.\n";
