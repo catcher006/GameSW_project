@@ -1,0 +1,11 @@
+﻿* text=auto
+*.cpp text eol=crlf
+*.h text eol=crlf
+*.vcxproj text eol=crlf
+*.filters text eol=crlf
+*.sln text eol=crlf
+*.md text eol=crlf
+*.vs text eol=lf
+*.fs text eol=lf
+*.dll binary
+*.lib binary
