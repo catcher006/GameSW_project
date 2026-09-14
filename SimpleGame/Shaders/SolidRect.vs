@@ -5,9 +5,6 @@ uniform vec4 u_Trans;
 
 void main()
 {
-	vec4 newPosition;
-	newPosition.xy = a_Position.xy*u_Trans.w + u_Trans.xy;
-	newPosition.z = 0;
-	newPosition.w= 1;
-	gl_Position = newPosition;
+	vec2 position = a_Position.xy * u_Trans.zw + u_Trans.xy;
+	gl_Position = vec4(position, 0.0, 1.0);
 }
