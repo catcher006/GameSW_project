@@ -12,3 +12,10 @@
 *.suo 
 *.db 
 
+*.bmp
+*.png
+*.recipe
+*.iobj
+*.ipdb
+/Debug/render-before/
+
