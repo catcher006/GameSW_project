@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include "Renderer.h"
 
 #include <cmath>
@@ -29,17 +29,9 @@ void Renderer::Initialize(int windowSizeX, int windowSizeY)
 	m_SolidShader = CompileShaders("./Shaders/SolidRect.vs", "./Shaders/SolidRect.fs");
 	m_PostProcessShader = CompileShaders("./Shaders/PostProcess.vs", "./Shaders/PostProcess.fs");
 
-	const float rectVertices[] =
-	{
-		-1.f, -1.f, 0.f,  1.f, -1.f, 0.f,  1.f, 1.f, 0.f,  -1.f, 1.f, 0.f,
-	};
-	const float diamondVertices[] =
-	{
-		0.f, 1.f, 0.f,  1.f, 0.f, 0.f,  0.f, -1.f, 0.f,  -1.f, 0.f, 0.f,
-	};
-	m_RectMesh = CreateMesh(rectVertices, sizeof(rectVertices));
-	m_DiamondMesh = CreateMesh(diamondVertices, sizeof(diamondVertices));
-
+	m_PositionLocation = glGetAttribLocation(m_SolidShader, "a_Position");
+	m_ColorLocation = glGetAttribLocation(m_SolidShader, "a_Color");
+	m_Vertices.reserve(65536);
 	glGenBuffers(1, &m_DynamicVbo);
 	glGenBuffers(1, &m_FullscreenVbo);
 	const float fullscreenVertices[] =
@@ -50,7 +42,7 @@ void Renderer::Initialize(int windowSizeX, int windowSizeY)
 	glBindBuffer(GL_ARRAY_BUFFER, m_FullscreenVbo);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(fullscreenVertices), fullscreenVertices, GL_STATIC_DRAW);
 
-	m_Initialized = m_SolidShader != 0 && m_PostProcessShader != 0 && m_DynamicVbo != 0 && m_RectMesh != 0 && m_DiamondMesh != 0 && CreateFrameBuffer();
+	m_Initialized = m_SolidShader != 0 && m_PostProcessShader != 0 && m_DynamicVbo != 0 && m_PositionLocation >= 0 && m_ColorLocation >= 0 && CreateFrameBuffer();
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
@@ -94,12 +86,6 @@ void Renderer::DeleteGraphicsResources()
 
 	if (m_FullscreenVbo != 0) glDeleteBuffers(1, &m_FullscreenVbo);
 
-	for (const auto& cachedCircle : m_CircleMeshCache)
-	{
-		glDeleteBuffers(1, &cachedCircle.second);
-	}
-	if (m_DiamondMesh != 0) glDeleteBuffers(1, &m_DiamondMesh);
-	if (m_RectMesh != 0) glDeleteBuffers(1, &m_RectMesh);
 	if (m_DynamicVbo != 0) glDeleteBuffers(1, &m_DynamicVbo);
 
 	if (m_PostProcessShader != 0) glDeleteProgram(m_PostProcessShader);
@@ -109,6 +95,7 @@ void Renderer::DeleteGraphicsResources()
 
 void Renderer::BeginFrame(float)
 {
+	m_Vertices.clear();
 	glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFrameBuffer);
 	glViewport(0, 0, m_WindowSizeX, m_WindowSizeY);
 	glDisable(GL_DEPTH_TEST);
@@ -120,6 +107,7 @@ void Renderer::BeginFrame(float)
 
 void Renderer::EndFrame()
 {
+	FlushBatch();
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glViewport(0, 0, m_WindowSizeX, m_WindowSizeY);
 	glDisable(GL_BLEND);
@@ -137,61 +125,48 @@ void Renderer::EndFrame()
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void Renderer::FlushBatch()
+{
+	if (m_Vertices.empty()) return;
+	glUseProgram(m_SolidShader);
+	glBindBuffer(GL_ARRAY_BUFFER, m_DynamicVbo);
+	glBufferData(GL_ARRAY_BUFFER, m_Vertices.size()*sizeof(Vertex), m_Vertices.data(), GL_STREAM_DRAW);
+	glEnableVertexAttribArray(m_PositionLocation);
+	glEnableVertexAttribArray(m_ColorLocation);
+	glVertexAttribPointer(m_PositionLocation,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
+	glVertexAttribPointer(m_ColorLocation,4,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<const void*>(offsetof(Vertex,r)));
+	glDrawArrays(GL_TRIANGLES,0,static_cast<GLsizei>(m_Vertices.size()));
+	glDisableVertexAttribArray(m_PositionLocation);
+	glDisableVertexAttribArray(m_ColorLocation);
+	m_Vertices.clear();
+}
+
 void Renderer::DrawPolygon(const float* points, int pointCount, float r, float g, float b, float a)
 {
-	if (!m_Initialized || points == nullptr || pointCount < 3) return;
-
-	std::vector<float> vertices(static_cast<size_t>(pointCount) * 3);
-
-	for (int index = 0; index < pointCount; ++index)
+	if (!m_Initialized || !points || pointCount<3) return;
+	// Preserve submission order (including alpha blending) while batching convex fans.
+	const float scaleX=2.f/m_WindowSizeX, scaleY=2.f/m_WindowSizeY;
+	for (int i=1;i<pointCount-1;++i)
 	{
-		vertices[index * 3] = points[index * 2] * 2.f / static_cast<float>(m_WindowSizeX);
-		vertices[index * 3 + 1] = points[index * 2 + 1] * 2.f / static_cast<float>(m_WindowSizeY);
-		vertices[index * 3 + 2] = 0.f;
+		const int indices[]={0,i,i+1};
+		for (int index:indices)
+			m_Vertices.push_back({points[index*2]*scaleX,points[index*2+1]*scaleY,r,g,b,a});
 	}
-
-	glUseProgram(m_SolidShader);
-	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Trans"), 0.f, 0.f, 1.f, 1.f);
-	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Color"), r, g, b, a);
-	const GLint position = glGetAttribLocation(m_SolidShader, "a_Position");
-	glEnableVertexAttribArray(position);
-	glBindBuffer(GL_ARRAY_BUFFER, m_DynamicVbo);
-	glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_DYNAMIC_DRAW);
-	glVertexAttribPointer(position, 3, GL_FLOAT, GL_FALSE, sizeof(float) * 3, nullptr);
-	glDrawArrays(GL_TRIANGLE_FAN, 0, pointCount);
-	glDisableVertexAttribArray(position);
+	if (m_Vertices.size()>=65536) FlushBatch();
 }
 
-GLuint Renderer::CreateMesh(const float* vertices, std::size_t byteCount)
+void Renderer::DrawRect(float x, float y, float width, float height, float r, float g, float b, float a)
 {
-	GLuint mesh = 0;
-	glGenBuffers(1, &mesh);
-	glBindBuffer(GL_ARRAY_BUFFER, mesh);
-	glBufferData(GL_ARRAY_BUFFER, byteCount, vertices, GL_STATIC_DRAW);
-	return mesh;
+	const float w=width*0.5f,h=height*0.5f;
+	const float points[]={x-w,y-h,x+w,y-h,x+w,y+h,x-w,y+h};
+	DrawPolygon(points,4,r,g,b,a);
 }
 
-void Renderer::DrawCachedMesh(GLuint mesh, int vertexCount, float centerX, float centerY, float scaleX, float scaleY, float r, float g, float b, float a)
+void Renderer::DrawDiamond(float x, float y, float width, float height, float r, float g, float b, float a)
 {
-	glUseProgram(m_SolidShader);
-	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Trans"), centerX * 2.f / static_cast<float>(m_WindowSizeX), centerY * 2.f / static_cast<float>(m_WindowSizeY), scaleX, scaleY);
-	glUniform4f(glGetUniformLocation(m_SolidShader, "u_Color"), r, g, b, a);
-	const GLint position = glGetAttribLocation(m_SolidShader, "a_Position");
-	glEnableVertexAttribArray(position);
-	glBindBuffer(GL_ARRAY_BUFFER, mesh);
-	glVertexAttribPointer(position, 3, GL_FLOAT, GL_FALSE, sizeof(float) * 3, nullptr);
-	glDrawArrays(GL_TRIANGLE_FAN, 0, vertexCount);
-	glDisableVertexAttribArray(position);
-}
-
-void Renderer::DrawRect(float centerX, float centerY, float width, float height, float r, float g, float b, float a)
-{
-	DrawCachedMesh(m_RectMesh, 4, centerX, centerY, width / static_cast<float>(m_WindowSizeX), height / static_cast<float>(m_WindowSizeY), r, g, b, a);
-}
-
-void Renderer::DrawDiamond(float centerX, float centerY, float width, float height, float r, float g, float b, float a)
-{
-	DrawCachedMesh(m_DiamondMesh, 4, centerX, centerY, width / static_cast<float>(m_WindowSizeX), height / static_cast<float>(m_WindowSizeY), r, g, b, a);
+	const float w=width*0.5f,h=height*0.5f;
+	const float points[]={x,y+h,x+w,y,x,y-h,x-w,y};
+	DrawPolygon(points,4,r,g,b,a);
 }
 void Renderer::DrawLine(float startX, float startY, float endX, float endY, float thickness, float r, float g, float b, float a)
 {
@@ -212,29 +187,25 @@ void Renderer::DrawLine(float startX, float startY, float endX, float endY, floa
 	DrawPolygon(points, 4, r, g, b, a);
 }
 
-void Renderer::DrawCircle(float centerX, float centerY, float radius, int segments, float r, float g, float b, float a)
+void Renderer::DrawCircle(float x, float y, float radius, int segments, float r, float g, float b, float a)
 {
-	if (segments < 3) return;
-
-	auto cachedMesh = m_CircleMeshCache.find(segments);
-
-	if (cachedMesh == m_CircleMeshCache.end())
-	{
-		std::vector<float> vertices(static_cast<size_t>(segments) * 3);
-
-		for (int index = 0; index < segments; ++index)
+	if (!m_Initialized || segments<3) return;
+	auto& points=m_CircleMeshCache[segments];
+	if (points.empty())
+		for(int i=0;i<segments;++i)
 		{
-			const float angle = 6.28318530718f * static_cast<float>(index) / static_cast<float>(segments);
-			vertices[index * 3] = cosf(angle);
-			vertices[index * 3 + 1] = sinf(angle);
-			vertices[index * 3 + 2] = 0.f;
+			const float angle=6.28318530718f*i/segments;
+			points.push_back(cosf(angle));
+			points.push_back(sinf(angle));
 		}
-
-		const GLuint mesh = CreateMesh(vertices.data(), vertices.size() * sizeof(float));
-		cachedMesh = m_CircleMeshCache.emplace(segments, mesh).first;
+	const float scaleX=2.f/m_WindowSizeX,scaleY=2.f/m_WindowSizeY;
+	for(int i=1;i<segments-1;++i)
+	{
+		const int indices[]={0,i,i+1};
+		for(int index:indices)
+			m_Vertices.push_back({(x+points[index*2]*radius)*scaleX,(y+points[index*2+1]*radius)*scaleY,r,g,b,a});
 	}
-
-	DrawCachedMesh(cachedMesh->second, segments, centerX, centerY, radius * 2.f / static_cast<float>(m_WindowSizeX), radius * 2.f / static_cast<float>(m_WindowSizeY), r, g, b, a);
+	if(m_Vertices.size()>=65536) FlushBatch();
 }
 bool Renderer::ReadFile(const char* filename, std::string* target) const
 {

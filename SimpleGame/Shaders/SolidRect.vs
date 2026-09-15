@@ -1,10 +1,9 @@
 #version 330
-
-in vec3 a_Position;
-uniform vec4 u_Trans;
-
+in vec2 a_Position;
+in vec4 a_Color;
+out vec4 v_Color;
 void main()
 {
-	vec2 position = a_Position.xy * u_Trans.zw + u_Trans.xy;
-	gl_Position = vec4(position, 0.0, 1.0);
+	gl_Position = vec4(a_Position, 0.0, 1.0);
+	v_Color = a_Color;
 }

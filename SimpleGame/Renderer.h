@@ -1,8 +1,9 @@
-﻿#pragma once
+#pragma once
 
 #include <cstddef>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "Dependencies\glew.h"
 
@@ -27,17 +28,18 @@ private:
 	bool AddShader(GLuint shaderProgram, const char* shaderText, GLenum shaderType) const;
 	GLuint CompileShaders(const char* filenameVS, const char* filenameFS) const;
 	bool CreateFrameBuffer();
-	GLuint CreateMesh(const float* vertices, std::size_t byteCount);
-	void DrawCachedMesh(GLuint mesh, int vertexCount, float centerX, float centerY, float scaleX, float scaleY, float r, float g, float b, float a);
+	void FlushBatch();
 	void DeleteGraphicsResources();
 
 	bool m_Initialized = false;
 	unsigned int m_WindowSizeX = 0;
 	unsigned int m_WindowSizeY = 0;
 	GLuint m_DynamicVbo = 0;
-	GLuint m_RectMesh = 0;
-	GLuint m_DiamondMesh = 0;
-	std::unordered_map<int, GLuint> m_CircleMeshCache;
+	struct Vertex { float x, y, r, g, b, a; };
+	std::vector<Vertex> m_Vertices;
+	GLint m_PositionLocation = -1;
+	GLint m_ColorLocation = -1;
+	std::unordered_map<int, std::vector<float>> m_CircleMeshCache;
 	GLuint m_FullscreenVbo = 0;
 	GLuint m_SolidShader = 0;
 	GLuint m_PostProcessShader = 0;
