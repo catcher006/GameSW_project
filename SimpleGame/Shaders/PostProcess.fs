@@ -38,16 +38,28 @@ vec3 ToneMapAces(vec3 color)
 	return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
 }
 
+float FilmGrain(vec2 pixel)
+{
+    return fract(sin(dot(pixel,vec2(12.9898,78.233)))*43758.5453)-0.5;
+}
+
 void main()
 {
-	vec3 sceneColor = texture(u_Scene, v_Uv).rgb;
-	vec3 bloom = SampleBloom(v_Uv);
-	vec3 color = ToneMapAces(sceneColor + bloom * 1.35);
-	color = pow(color, vec3(0.92));
-
-	float radialDistance = length(v_Uv - vec2(0.5)) * 1.41421356;
-	float vignette = 1.0 - smoothstep(0.38, 1.0, radialDistance) * 0.52;
-	float coldMist = smoothstep(0.12, 0.90, v_Uv.y) * 0.10;
-	color = mix(color, vec3(0.08, 0.15, 0.16), coldMist);
-	FragColor = vec4(color * vignette, 1.0);
+    vec2 texel=1.0/vec2(textureSize(u_Scene,0));
+    vec3 sceneColor=texture(u_Scene,v_Uv).rgb;
+    vec3 neighborhood=(
+        texture(u_Scene,v_Uv+vec2(texel.x,0.0)).rgb+
+        texture(u_Scene,v_Uv-vec2(texel.x,0.0)).rgb+
+        texture(u_Scene,v_Uv+vec2(0.0,texel.y)).rgb+
+        texture(u_Scene,v_Uv-vec2(0.0,texel.y)).rgb)*0.25;
+    vec3 detail=max(sceneColor+(sceneColor-neighborhood)*0.18,vec3(0.0));
+    vec3 color=ToneMapAces(detail+SampleBloom(v_Uv)*0.82);
+    color=pow(color,vec3(0.94));
+    float luminance=dot(color,vec3(0.2126,0.7152,0.0722));
+    color=mix(color,color*vec3(0.92,1.01,1.06),0.32);
+    color=mix(color,color*vec3(1.08,1.025,0.97),smoothstep(0.52,0.9,luminance)*0.18);
+    float radial=length((v_Uv-vec2(0.5))*vec2(1.0,0.86));
+    color*=1.0-0.20*smoothstep(0.30,0.70,radial);
+    color+=FilmGrain(gl_FragCoord.xy)*0.012;
+    FragColor=vec4(clamp(color,0.0,1.0),1.0);
 }
