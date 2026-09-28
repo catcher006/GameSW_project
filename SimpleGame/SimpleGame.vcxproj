@@ -159,14 +159,22 @@
     <Text Include="ReadMe.txt" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Actor.h" />
     <ClInclude Include="FacilityCatalog.h" />
+    <ClInclude Include="FacilityVisual.h" />
+    <ClInclude Include="FacilityArtRules.h" />
+    <ClInclude Include="AssetDevelopment.h" />
+    <ClInclude Include="SceneGraph.h" />
+    <ClInclude Include="PlayerAnimation.h" />
     <ClInclude Include="PrototypeWorld.h" />
     <ClInclude Include="Renderer.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Actor.cpp" />
     <ClCompile Include="PrototypeWorld.cpp" />
+    <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
     <ClCompile Include="Renderer.cpp" />
     <ClCompile Include="SimpleGame.cpp" />
@@ -178,11 +186,28 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ResourceCompile Include="reascend.rc" />
+    <None Include="reascend.ico" />
+  </ItemGroup>
+  <ItemGroup>
     <None Include="Shaders\PostProcess.fs" />
     <None Include="Shaders\PostProcess.vs" />
     <None Include="Shaders\SolidRect.fs" />
     <None Include="Shaders\SolidRect.vs" />
   </ItemGroup>
+  <ItemGroup>
+    <RuntimeAsset Include="Assets\\*.png" />
+    <RuntimeAsset Include="Shaders\\*.fs;Shaders\\*.vs" />
+  </ItemGroup>
+  <Target Name="CompileFacilityRules" BeforeTargets="ClCompile">
+    <Exec Command="py -3 &quot;$(ProjectDir)..\tools\generate_facility_balance.py&quot;" />
+  </Target>
+  <Target Name="CopyRuntimeArtwork" AfterTargets="Build">
+    <MakeDir Directories="$(TargetDir)Assets;$(TargetDir)Shaders" />
+    <Copy SourceFiles="@(RuntimeAsset)"
+      DestinationFiles="@(RuntimeAsset->'$(TargetDir)%(Identity)')"
+      SkipUnchangedFiles="true" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
