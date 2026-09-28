@@ -14,8 +14,20 @@
 
 *.bmp
 *.png
+!SimpleGame/Assets/*.png
 *.recipe
 *.iobj
 *.ipdb
 /Debug/render-before/
 
+MeshCache/
+PerformanceLogs/
+/Debug/Shaders/
+/Release/Shaders/
+/Debug/*.jpg
+/Release/*.jpg
+/x64/Debug/Shaders/
+/x64/Release/Shaders/
+*.res
+/Debug/*.gif
+/Debug/*.mp4
