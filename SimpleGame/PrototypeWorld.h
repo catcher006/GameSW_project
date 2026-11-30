@@ -250,7 +250,8 @@ private:
     int m_GuardTarget=NoTarget; // Nonnegative values are resident indices.
     GuardState m_GuardState=GuardState::Idle;
     float m_GuardTimer=0.f, m_GuardOffset=0.f;
-    bool HasSupplyGuard() const { return m_FieldPath.size()>=3; }
+    WalkTile m_GuardHome{}, m_GuardApproach{};
+    void PlaceSupplyGuard();
     std::array<float,2> SupplyGuardPosition() const;
     void UpdateSupplyGuard(float dt);
     WalkTile m_WaterPoint{};
@@ -411,6 +412,7 @@ private:
 	ActorId m_PlayerActor = 0;
 	ActorId m_WeaponShopActor = 0;
 	ActorId m_BossActor = 0;
+    ActorId m_GuardActor = 0;
 	std::vector<ActorId> m_ResidentActors;
 	std::array<ActorId, 8> m_LootActors = {{}};
 	int m_WindowWidth = 0;

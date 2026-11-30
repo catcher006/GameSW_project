@@ -1934,16 +1934,15 @@ void PrototypeWorld::ServiceWaterPump()
 // The guard follows the last traversable approach segment and never leaves the supply site.
 std::array<float,2> PrototypeWorld::SupplyGuardPosition() const
 {
-    const auto& home=m_FieldPath.back();
-    const auto& approach=m_FieldPath[m_FieldPath.size()-2];
+    const auto& home=m_GuardHome;
+    const auto& approach=m_GuardApproach;
     return {{home[0]+(approach[0]-home[0])*m_GuardOffset,
              home[1]+(approach[1]-home[1])*m_GuardOffset}};
 }
 
 void PrototypeWorld::UpdateSupplyGuard(float dt)
 {
-    if(!HasSupplyGuard()) return;
-    const auto& home=m_FieldPath.back();
+    const auto& home=m_GuardHome;
     const auto pos=SupplyGuardPosition();
     int selected=NoTarget;
     float best=100.f, targetX=0.f, targetY=0.f;
@@ -2018,7 +2017,7 @@ void PrototypeWorld::UpdateSupplyGuard(float dt)
         return;
     }
     m_GuardState=GuardState::Pursuit;
-    const auto& approach=m_FieldPath[m_FieldPath.size()-2];
+    const auto& approach=m_GuardApproach;
     const float along=(targetX-home[0])*(approach[0]-home[0])+(targetY-home[1])*(approach[1]-home[1]);
     const float target=fmaxf(0.f,fminf(1.f,along));
     m_GuardOffset+=fmaxf(-dt*.6f,fminf(dt*.6f,target-m_GuardOffset));
@@ -2156,6 +2155,31 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start
         }
     }
     return {};
+}
+
+void PrototypeWorld::PlaceSupplyGuard()
+{
+    if(m_FieldPath.size()>=3) {
+        m_GuardHome=m_FieldPath.back();
+        m_GuardApproach=m_FieldPath[m_FieldPath.size()-2];
+        return;
+    }
+    // No usable field approach on this seed: start on a connected outdoor tile.
+    const WalkTile start={{m_StartX,m_StartY}};
+    for(int radius=6;radius>=1;--radius) {
+        for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx) {
+            if((std::max)(abs(dx),abs(dy))!=radius) continue;
+            WalkTile goal={{m_StartX+dx,m_StartY+dy}};
+            if(!CanWalk(float(goal[0]),float(goal[1]))) continue;
+            auto route=VillagePath(start,goal);
+            if(route.size()<2) continue;
+            m_GuardHome=goal;
+            m_GuardApproach=route[route.size()-2];
+            return;
+        }
+    }
+    // A completely isolated starting tile permits only a stationary machine.
+    m_GuardHome=m_GuardApproach=start;
 }
 
 void PrototypeWorld::InitializeVillageWalk()

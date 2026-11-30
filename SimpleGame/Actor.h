@@ -12,6 +12,7 @@ enum class ActorType
 	WeaponShop,
 	Boss,
 	Facility,
+    MachineEnemy,
 };
 
 class Actor

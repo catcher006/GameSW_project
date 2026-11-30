@@ -129,7 +129,7 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
         std::chrono::system_clock::now().time_since_epoch()).count();
     return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
         m_WorldSeed,m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,
-        HasSupplyGuard()?MonitoringDistrictAt(float(m_FieldPath.back()[0]),float(m_FieldPath.back()[1]),m_StartCity):-1,m_Interior,
+        MonitoringDistrictAt(float(m_GuardHome[0]),float(m_GuardHome[1]),m_StartCity),m_Interior,
         m_PlayerFloor,m_PlayerElevation,timestamp};
 }
 
@@ -577,6 +577,7 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     InitializeBlockAlleys();
     InitializeAlleySurfaces();
     InitializeVillageWalk();
+    PlaceSupplyGuard();
 	std::cout << "\n[기록 보관소] 신호가 감지되었습니다. WASD 또는 방향키로 폐허를 탐험하세요.\n";
 	std::cout << "[레벨 1] F: 습득·무기상 구매, Z: 근접 공격, X: 사격, C: 장전.\n";
 	SetDialogue("[정착] 청록 표지 Q 급수 조사 / F 마시기 / F1 도보 안내 / F5 저장 / F9 이어하기. I 마을 / E 대화 / Y 지원 / P 연구 / U 공개. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
@@ -599,6 +600,8 @@ void PrototypeWorld::RebuildSceneGraph()
 
 	m_PlayerActor = m_SceneGraph.AddActor(ActorType::Player, m_PlayerX, m_PlayerY, 30);
 	m_WeaponShopActor = m_SceneGraph.AddActor(ActorType::WeaponShop, m_StartX - 2.f, static_cast<float>(m_StartY), 20);
+	const auto guard=SupplyGuardPosition();
+    m_GuardActor=m_SceneGraph.AddActor(ActorType::MachineEnemy,guard[0],guard[1],20);
 	m_BossActor = m_SceneGraph.AddActor(ActorType::Boss, m_StartX + 16.f, static_cast<float>(m_StartY), 25);
 
 	for (const Facility& facility : m_Facilities)
@@ -625,6 +628,8 @@ void PrototypeWorld::RebuildSceneGraph()
 
 void PrototypeWorld::SyncSceneActors()
 {
+	const auto guard=SupplyGuardPosition();
+    m_SceneGraph.FindActor(m_GuardActor)->SetPosition(guard[0],guard[1]);
 	Actor* player = m_SceneGraph.FindActor(m_PlayerActor);
 
 	if (player != nullptr)
@@ -1448,11 +1453,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     trail(m_FieldPath,7);
     trail(m_WorkshopPath,8);
     villageMarker(m_WaterPoint,6);
-    if(HasSupplyGuard()) {
-        const auto guard=SupplyGuardPosition();
-        if(std::abs(guard[0]-centerX)<=radius && std::abs(guard[1]-centerY)<=radius)
-            actors.push_back({guard[0],guard[1],9,0,actors.size()});
-    }
+    addActor(m_GuardActor,9,0);
     const bool photo=m_Renderer->HasPhotoAssets();
     const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
     if(cacheDecorations && m_TerrainDecorations.empty())

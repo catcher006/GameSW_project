@@ -402,6 +402,24 @@ struct WorldExplorationTests
         int workshop=-1,worker=-1;
         {
             PrototypeWorld w(nullptr,1280,720,seed);
+            // Before the first Update or player input, both populations have world actors.
+            assert(!w.m_Residents.empty() && w.m_ResidentActors.size()==w.m_Residents.size());
+            for(size_t i=0;i<w.m_Residents.size();++i) {
+                const auto* actor=w.m_SceneGraph.FindActor(w.m_ResidentActors[i]);
+                assert(actor && actor->GetType()==ActorType::Resident && actor->IsEnabled());
+                assert(actor->GetWorldX()==w.m_Residents[i].worldX && actor->GetWorldY()==w.m_Residents[i].worldY);
+            }
+            const auto* guard=w.m_SceneGraph.FindActor(w.m_GuardActor);
+            const auto guardPos=w.SupplyGuardPosition();
+            assert(guard && guard->GetType()==ActorType::MachineEnemy && guard->IsEnabled());
+            assert(guard->GetWorldX()==guardPos[0] && guard->GetWorldY()==guardPos[1] && w.CanWalk(guardPos[0],guardPos[1]));
+            auto fieldPath=w.m_FieldPath;
+            w.m_FieldPath.clear();
+            w.PlaceSupplyGuard();
+            assert(w.CanWalk(float(w.m_GuardHome[0]),float(w.m_GuardHome[1])));
+            assert(w.m_GuardHome!=w.m_GuardApproach);
+            w.m_FieldPath.swap(fieldPath);
+            w.PlaceSupplyGuard();
             workshop=w.m_LocalWorkshop; worker=w.m_LocalWorker;
             assert(workshop>=0 && worker>=0 && w.m_LocalField>=0);
             std::cout<<"WALK seed "<<seed<<" field "<<w.m_FieldPath.size()<<" workshop "<<w.m_WorkshopPath.size()<<std::endl;
@@ -418,7 +436,7 @@ struct WorldExplorationTests
             assert(drank && w.FindNearbyFacility()==w.m_LocalField);
             w.InspectFacility(); w.GatherResource();
             assert(w.m_Resources[5]==2);
-            if(w.HasSupplyGuard()) {
+            {
                 using State=PrototypeWorld::GuardState;
                 auto waitForWindup=[&] {
                     for(int i=0;i<70 && w.m_GuardState!=State::Windup;++i) w.Update(.1f);
@@ -877,7 +895,7 @@ struct WorldExplorationTests
         assert(monitor.find("\"type\":\"knowledge_shared\"")!=std::string::npos);
         std::ofstream("Debug/monitoring-test.json",std::ios::binary) << monitor;
         w.m_BossDefeated=true;
-        assert(w.GetMonitoringJson().find(w.HasSupplyGuard()?"\"monsters\":1":"\"monsters\":0")!=std::string::npos);
+        assert(w.GetMonitoringJson().find("\"monsters\":1")!=std::string::npos);
         for(int i=0;i<105;++i) w.RecordMonitorEvent(0,"test","bounded history");
         int history=0;for(const auto& event:w.m_MonitorEvents) if(event.city==0) ++history;
         assert(history==100);
