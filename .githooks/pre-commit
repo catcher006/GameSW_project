@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+if command -v py >/dev/null 2>&1; then
+    py -3 tools/validate_docs.py --staged
+elif command -v python3 >/dev/null 2>&1; then
+    python3 tools/validate_docs.py --staged
+else
+    python tools/validate_docs.py --staged
+fi
