@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>월드 모니터링</title>
+<style>
+:root{color-scheme:dark;font-family:Segoe UI,Malgun Gothic,sans-serif;background:#0d1422;color:#e6edf7}
+body{margin:0 auto;max-width:1500px;padding:28px}h1{margin:0;font-size:28px}h2{font-size:18px}h3{margin:0 0 14px}
+header,.controls,.section-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap}header,.section-head{justify-content:space-between}
+p,.muted{color:#a6b5cc;font-size:13px}.status,.badge{padding:8px 14px;border-radius:30px;background:#283449}.live{background:#123b32;color:#83e2ba}.stale{background:#4d3821;color:#ffd792}
+.hero{margin:24px 0;border:1px solid #4b9cad;background:linear-gradient(115deg,#183a48,#172235);border-radius:16px;padding:26px}.hero h2{font-size:28px;margin:12px 0}.hero .eyebrow{color:#91e1d0;font-size:13px}.hero .facts{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}.fact{background:#102936;border-radius:10px;padding:14px 22px}.fact strong{display:block;font-size:25px;margin-top:5px}.hero p{margin-bottom:0}
+.metrics{display:flex;gap:20px;flex-wrap:wrap;color:#a6b5cc;font-size:13px;margin:16px 0}.metrics strong{color:#e6edf7;margin-left:8px}
+.panel,.district,.city{background:#172235;border:1px solid #2b3c57;border-radius:12px;padding:20px}.controls{margin:18px 0}input,select,button{font:inherit;background:#1c2b42;border:1px solid #3a506e;color:inherit;border-radius:8px;padding:10px}input[type=text]{min-width:230px}button{cursor:pointer}.primary{border-color:#65b7bf;color:#a6f0e4}.districts{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:18px}.district p{margin:8px 0}.district.current{border-color:#65b7bf}.district.selected{background:#223953}.district button{width:100%;margin-top:12px}.city{margin:14px 0}.city summary{font-size:16px}.city summary small{display:block;font-size:12px;font-weight:normal;margin-top:8px;color:#a6b5cc}.city summary .badge{margin-left:10px;font-size:11px;display:inline-block}
+.grid{display:grid;grid-template-columns:3fr 2fr;gap:16px;margin:16px 0 28px}.table-wrap{overflow:auto;max-height:600px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:12px 8px;border-bottom:1px solid #30405a;vertical-align:top}th{position:sticky;top:0;background:#172235}td{min-width:65px;white-space:pre-line}summary{cursor:pointer;color:#8dbdf8}td details{min-width:130px}.events{max-height:600px;overflow:auto}.event{padding:14px 0;border-bottom:1px solid #30405a}.event p{color:#e6edf7;white-space:pre-wrap}.empty{padding:25px;color:#a6b5cc}#error{color:#ffbe93}#meta{white-space:pre-wrap}
+@media(max-width:900px){.grid{grid-template-columns:1fr}body{padding:16px}.hero{padding:20px}.hero h2{font-size:23px}.fact{flex:1}}
+</style>
+<header><div><h1>월드 개발자 모니터링</h1><p>게임에 배치된 3D 건물의 이름, 유형, 주소를 확인합니다.</p></div><span id="status" class="status">JSON 수신 대기</span></header>
+<section id="current" class="hero"><span class="eyebrow">플레이어 현재 위치</span><h2>현재 구 정보 수신 대기</h2><p>게임을 실행하면 현재 구를 자동으로 추적합니다.</p></section>
+<div class="metrics"><span>건물 유형<strong id="buildingTypeCount">—</strong></span><span>전체 도시<strong id="cityCount">—</strong></span><span>전체 구<strong id="districtCount">—</strong></span><span>전체 NPC<strong id="npcCount">—</strong></span><span>생존 몹<strong id="monsterCount">—</strong></span><span>보관된 사건<strong id="eventCount">—</strong></span></div>
+<p id="meta">외부 JSON은 POST /api/snapshot으로 수신합니다.</p><p id="error"></p>
+<div class="section-head"><h2 id="focusTitle">현재 구 상세</h2><button id="follow" class="primary">현재 구로 돌아가기</button></div>
+<div class="controls"><select id="district" aria-label="상세 구 선택"><option value="@current">현재 구 자동 추적</option><option value="@all">전체 구</option></select><input type="text" id="search" placeholder="NPC 이름·역할·소식 검색" aria-label="NPC 검색"><label><input type="checkbox" id="hostile"> 적대 NPC만</label><button id="pause">화면 갱신 일시정지</button></div>
+<div class="grid"><section class="panel"><h2>NPC 상태 <span id="shown" class="muted"></span></h2><div class="table-wrap"><table><thead><tr><th>NPC / 역할</th><th>소속 도시 / 현재 구</th><th>현재 상태</th><th>관계 / 적대 대상</th><th>지식 / 소식</th></tr></thead><tbody id="npcs"></tbody></table></div></section><section class="panel"><h2>구별 사건 <span id="eventShown" class="muted"></span></h2><div id="events" class="events"><div class="empty">수신된 사건이 없습니다.</div></div></section></div>
+<section class="panel"><h2 id="inventoryTitle">구별 3D 건물</h2><div class="controls"><select id="inventoryCategory" aria-label="목록 카테고리"><option value="">전체 분류</option></select><select id="inventoryType" aria-label="목록 건물 유형"><option value="">전체 유형</option></select><input type="text" id="inventorySearch" aria-label="건물 시설 검색" placeholder="실제 이름·주소·유형 검색"></div><p id="inventoryCount"></p><div class="table-wrap"><table><thead><tr><th>실제 이름 / 주소</th><th>분류 / 건물 유형</th><th>위치</th><th>지도</th></tr></thead><tbody id="inventory"></tbody></table></div><div class="controls"><button id="inventoryPrev">이전</button><span id="inventoryPage"></span><button id="inventoryNext">다음</button></div></section>
+<h2>도시별 구 둘러보기</h2><p>각 구에 있는 실제 건물과 시설입니다. 구를 선택하면 전체 목록을 볼 수 있습니다.</p><div id="cities"><div class="empty">수신된 도시 정보가 없습니다.</div></div>
+<section id="worldMapSection" class="panel" style="margin-top:28px"><div class="section-head"><h2>전체 월드 지도</h2><span class="badge">개발자 모드 · 발견 제한 없음</span></div><div class="controls"><select id="mapCategory" aria-label="지도 카테고리"><option value="">전체 분류</option></select><select id="mapType" aria-label="지도 건물 유형"><option value="">전체 유형</option></select><select id="mapDistrict" aria-label="지도 지역"><option value="">전체 월드</option></select><input type="text" id="mapSearch" aria-label="지도 검색" placeholder="이름·주소·유형 검색"></div><div class="controls"><button id="mapFit">전체 지도</button><button id="mapPlayer">플레이어 위치</button><button id="mapZoomIn">확대 +</button><button id="mapZoomOut">축소 −</button><label><input id="mapLabels" type="checkbox" checked> 지명</label><label><input id="mapNpcs" type="checkbox" checked> NPC</label></div><p id="mapCount"></p><p>게임 화면과 같은 방향: 위 북 · 오른쪽 동 · 아래 남 · 왼쪽 서. 휠로 확대·축소, 드래그로 이동, 건물·시설을 클릭해 상세 정보를 확인하세요.</p><canvas id="worldMap" width="1000" height="640" style="display:block;width:100%;height:640px;background:#0c1721;border:1px solid #3a506e;border-radius:10px;touch-action:none" aria-label="게임 화면과 방향이 같은 전체 월드 개발자 지도"></canvas><p><span style="color:#73c0ff">● 생활</span> · <span style="color:#ffbd76">● 공공·안전</span> · <span style="color:#e88d77">● 산업</span> · <span style="color:#a9d985">● 연구</span> · <span style="color:#7edbd8">● 기반·통신</span> · 🟢 플레이어 · 🟣 NPC</p><div class="grid"><div><h3>검색 결과</h3><div id="mapResults" class="events"></div><div class="controls"><button id="mapPrev">이전</button><span id="mapPage"></span><button id="mapNext">다음</button></div></div><article id="mapDetail" class="district"><h3>위치를 선택하세요</h3><p>미발견 시설도 실제 이름과 정보를 확인할 수 있습니다.</p></article></div></section>
+<script>
+const $=id=>document.getElementById(id);let snapshot=null,paused=false,lastReceived=0,lastTag=null,lastError='',worldRevision=null;
+let hasSnapshot=false,polling=false,pollTimer;
+let featureIndex=null,cityOverviewKey=null,districtOptionsKey=null;
+const expandedCities=new Map();
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=String(text);if(cls)node.className=cls;return node}
+const value=v=>v??'미수신';
+function selectDistrict(id){$('district').value=id;render();$('focusTitle').scrollIntoView({behavior:'smooth',block:'start'})}
+function indexFeatures(data){
+ if(featureIndex?.snapshot===data)return featureIndex;
+ const catalog=data.source==='game'&&data.schemaVersion===2?data.buildingCatalog||[]:[];
+ const catalogKey=JSON.stringify(catalog);
+ if(featureIndex?.catalogKey===catalogKey && featureIndex.snapshot.features===data.features){
+  featureIndex.snapshot=data;
+  return featureIndex;
+ }
+ const byType=new Map(catalog.map(type=>[type.typeId,type]));
+ const features=(data.features||[]).filter(f=>{
+  const type=byType.get(f.typeId);
+  return type&&type.name===f.type&&type.category===f.category&&type.modelSlug===f.modularModel?.slug;
+ });
+ const previous=featureIndex?.features;
+ // Compare the fields used by the lists and map. Live facility details read the current snapshot.
+ const unchanged=featureIndex?.catalogKey===catalogKey&&previous?.length===features.length&&features.every((f,i)=>{
+  const old=previous[i];
+  return f.id===old.id&&f.typeId===old.typeId&&f.cityId===old.cityId&&f.districtId===old.districtId&&f.kind===old.kind&&
+   f.name===old.name&&f.type===old.type&&f.category===old.category&&f.address===old.address&&
+   f.position.x===old.position.x&&f.position.y===old.position.y;
+ });
+ if(unchanged){featureIndex.snapshot=data;return featureIndex}
+ const byDistrict=new Map(),cityCounts=new Map();
+ for(const f of features){
+  let district=byDistrict.get(f.districtId);
+  if(!district){district={features:[],facilityNames:[]};byDistrict.set(f.districtId,district)}
+  district.features.push(f);
+  if(district.facilityNames.length<5)district.facilityNames.push(f.name);
+  cityCounts.set(f.cityId,(cityCounts.get(f.cityId)||0)+1);
+ }
+ featureIndex={snapshot:data,features,byDistrict,cityCounts,catalog,catalogKey,categories:[...new Set(catalog.map(type=>type.category))]};
+ return featureIndex;
+}
+function render(){
+ if(!snapshot)return;const s=snapshot,ds=s.districts||[],names=new Map(s.cities.map(c=>[c.id,c.name||c.id])),districtNames=new Map(ds.map(d=>[d.id,d.name||d.id]));
+ const index=indexFeatures(s);
+ const current=ds.find(d=>d.id===s.player?.districtId),currentCity=s.cities.find(c=>c.id===s.player?.cityId),choice=$('district').value;
+ const focus=choice==='@current'?current?.id:choice==='@all'?null:choice;
+ const focused=ds.find(d=>d.id===focus),query=$('search').value.toLocaleLowerCase(),missingCurrent=choice==='@current'&&!current;
+ const expanded=new Set([...$('npcs').querySelectorAll('details[open]')].map(n=>n.dataset.npcId));
+ $('cityCount').textContent=s.cities.length;$('districtCount').textContent=ds.length||'—';$('npcCount').textContent=s.counts.npcs;$('monsterCount').textContent=s.counts.monsters;$('eventCount').textContent=s.events.length;
+ $('meta').textContent=`출처: ${s.source||'외부 JSON'} · 월드 시드: ${value(s.worldSeed)} · 게임 시간: ${Number(s.worldSeconds||0).toFixed(1)}초 · 마지막 수신: ${new Date(lastReceived).toLocaleTimeString('ko-KR')}`;
+ $('current').replaceChildren(el('span','플레이어 현재 위치','eyebrow'));
+ if(current){
+  $('current').append(el('h2',`${names.get(current.cityId)||current.cityId} · ${current.name}`));
+  const facts=el('div',undefined,'facts');for(const [label,v] of [['3D 건물',index.byDistrict.get(current.id)?.features.length||0],['현재 NPC',current.npcCount],['생존 몹',current.monsterCount],['발생 사건',s.events.filter(e=>e.districtId===current.id).length]]){const fact=el('div',label,'fact');fact.append(el('strong',value(v)));facts.append(fact)}$('current').append(facts);
+  $('current').append(el('p',`적대 NPC ${value(current.hostileNpcCount)} · ${choice==='@current'?'현재 구 자동 추적 중':'다른 구 상세 열람 중'}`));
+  if(currentCity)$('current').append(el('p',`소속 도시 공동 자원: 식량 ${value(currentCity.food)} · 자재 ${value(currentCity.materials)} · 개선 ${value(currentCity.improvements)} · 도시 간 적대: ${currentCity.hostileTo===null?(currentCity.hostilityStatus||'미구현'):(currentCity.hostileTo||[]).map(id=>names.get(id)||id).join(', ')||'없음'}`));
+ }else{
+  const outside=s.player&&s.player.districtId===null;
+  $('current').append(el('h2',outside?'도시 외곽 · 소속 구 없음':'현재 구 정보 수신 대기'),el('p',outside?'도시 안으로 이동하면 현재 구를 자동으로 표시합니다. 아래에서 다른 구를 살펴볼 수 있습니다.':'현재 위치 정보가 포함된 새 게임 상태를 기다리고 있습니다.'));
+ }
+ $('focusTitle').textContent=focused?`${names.get(focused.cityId)||focused.cityId} · ${focused.name} 상세${choice==='@current'?' — 현재 구':''}`:choice==='@all'?'전체 구 상세':'현재 구 상세 — 위치 정보 없음';
+ $('follow').disabled=choice==='@current';
+ const npcs=s.npcs.filter(n=>!missingCurrent&&(!focus||n.districtId===focus)&&(!$('hostile').checked||(n.hostileTo||[]).length>0)&&[n.name,n.id,n.role,...(n.knownNews||[])].join(' ').toLocaleLowerCase().includes(query));
+ $('shown').textContent=`${npcs.length}명 표시`;$('npcs').replaceChildren();
+ for(const n of npcs){const row=el('tr');row.append(el('td',`${n.name||n.id} (${n.id})\n${value(n.role)}`),el('td',`${names.get(n.cityId)||n.cityId}\n${districtNames.get(n.districtId)||'구 미수신'}`),el('td',`${value(n.state)} · 작업 ${value(n.workDone)}`),el('td',`${value(n.relationship)} / ${(n.hostileTo||[]).join(', ')||'없음'}`));const cell=el('td'),details=el('details');details.dataset.npcId=n.id;details.open=expanded.has(n.id);cell.append(el('div',`개인 지식 ${value(n.knowledge)}`));details.append(el('summary',`알고 있는 소식 ${(n.knownNews||[]).length}건`));for(const news of n.knownNews||[])details.append(el('p',news));if(!(n.knownNews||[]).length)details.append(el('p','기록된 전언 없음'));cell.append(details);row.append(cell);$('npcs').append(row)}
+ if(!npcs.length){const row=el('tr'),cell=el('td',missingCurrent?'현재 구 정보가 없어 목록을 표시할 수 없습니다.':'조건에 맞는 NPC가 없습니다.','empty');cell.colSpan=5;row.append(cell);$('npcs').append(row)}
+ $('events').replaceChildren();const events=s.events.filter(e=>!missingCurrent&&(!focus||e.districtId===focus)).slice().reverse();$('eventShown').textContent=`${events.length}건`;for(const e of events){const card=el('div',undefined,'event');card.append(el('span',`${names.get(e.cityId)||e.cityId} · ${districtNames.get(e.districtId)||'구 미수신'} · ${Number(e.time||0).toFixed(1)}초 · ${value(e.type)}`,'muted'),el('p',value(e.message)));$('events').append(card)}if(!events.length)$('events').append(el('div','기록된 사건이 없습니다.','empty'));
+ $('buildingTypeCount').textContent=index.catalog.length||'—';
+ renderCities(s,ds,current,focus,index);
+ if(typeof renderDeveloper==='function')renderDeveloper(s,focus,missingCurrent,index,names,districtNames);
+}
+function renderCities(s,ds,current,focus,index){
+ const districtFields=ds.map(d=>{
+  const places=index.byDistrict.get(d.id);
+  return [d.id,d.name,d.cityId,d.buildingCount,d.facilityCount,places?.features.length,places?.facilityNames];
+ });
+ const key=JSON.stringify([current?.id,current?.cityId,focus,
+  s.cities.map(c=>[c.id,c.name,index.cityCounts.get(c.id)]),districtFields]);
+ if(key===cityOverviewKey)return;
+ cityOverviewKey=key;
+ const byCity=new Map();
+ for(const d of ds){
+  if(!byCity.has(d.cityId))byCity.set(d.cityId,[]);
+  byCity.get(d.cityId).push(d);
+ }
+ $('cities').replaceChildren();
+ const cities=s.cities.slice().sort((a,b)=>Number(b.id===current?.cityId)-Number(a.id===current?.cityId));
+ for(const c of cities){
+  const details=el('details',undefined,'city'),summary=el('summary',c.name||c.id);
+  details.dataset.cityId=c.id;
+  details.open=expandedCities.get(c.id)??(c.id===current?.cityId);
+  if(c.id===current?.cityId)summary.append(el('span','현재 도시','badge'));
+  const districts=byCity.get(c.id)||[];
+  summary.append(el('small',`${districts.map(d=>d.name).join(' · ')} · 건물·시설 ${index.cityCounts.get(c.id)||0}곳`));
+  details.append(summary);
+  const cards=el('div',undefined,'districts');
+  for(const d of districts){
+   const here=d.id===current?.id;
+   const card=el('article',undefined,`district${here?' current':''}${d.id===focus?' selected':''}`);
+   card.append(el('h3',`${d.name}${here?' · 현재 위치':''}`));
+   const places=index.byDistrict.get(d.id);
+   card.append(el('p',`3D 건물 ${places?.features.length||0}곳`));
+   for(const name of places?.facilityNames||[])card.append(el('p',name));
+   if(places?.features.length>5)card.append(el('p',`외 ${places.features.length-5}곳 · 상세 목록에서 확인`));
+   const button=el('button','이 구 건물·시설 보기');
+   button.onclick=()=>selectDistrict(d.id);
+   card.append(button);
+   cards.append(card);
+  }
+  if(!cards.childElementCount)cards.append(el('p','구 정보 미수신'));
+  details.append(cards);
+  details.addEventListener('toggle',()=>{if(details.isConnected)expandedCities.set(c.id,details.open)});
+  $('cities').append(details);
+ }
+}
+function stateStatus(text,cls=''){$('status').textContent=text;$('status').className='status '+cls}
+function updateOptions(){
+ const districts=snapshot.districts||[];
+ const key=JSON.stringify([snapshot.cities.map(c=>[c.id,c.name]),districts.map(d=>[d.id,d.cityId,d.name])]);
+ if(key===districtOptionsKey)return;
+ districtOptionsKey=key;
+ const select=$('district'),selected=select.value;
+ select.replaceChildren(new Option('현재 구 자동 추적','@current'),new Option('전체 구','@all'));
+ for(const city of snapshot.cities){
+  const group=el('optgroup');
+  group.label=city.name||city.id;
+  for(const d of districts)if(d.cityId===city.id)group.append(new Option(d.name||d.id,d.id));
+  select.append(group);
+ }
+ select.value=selected==='@all'||selected==='@current'||districts.some(d=>d.id===selected)?selected:'@current';
+}
+async function poll(){
+ if(polling||paused||document.hidden)return;
+ clearTimeout(pollTimer);
+ polling=true;
+ try{
+  const headers=lastTag?{'If-None-Match':lastTag}:{};
+  if(worldRevision)headers['X-World-Revision']=worldRevision;
+  const response=await fetch('/api/snapshot',{cache:'no-store',headers});
+  if(response.status!==304){
+   if(!response.ok)throw Error(`HTTP ${response.status}`);
+   if(paused||document.hidden)return;
+   const data=await response.json();
+   if(paused||document.hidden)return;
+   const tag=response.headers.get('ETag');
+   if(response.headers.get('X-World-Cached')==='1'){
+    data.snapshot.features=snapshot.features;
+    data.snapshot.worldMap=snapshot.worldMap;
+   }
+   worldRevision=response.headers.get('X-World-Revision');
+   const changed=tag?tag!==lastTag:data.receivedAt!==lastReceived;
+   lastTag=tag;
+   lastReceived=data.receivedAt;
+   const oldServer=(data.snapshot?.source==='game'&&data.snapshot.schemaVersion===1)||
+    data.error?.startsWith('schemaVersion=1,');
+   lastError=oldServer?'이전 모니터링 서버가 응답하고 있습니다. 게임 실행 시 열리는 새 모니터링 탭을 사용하세요.':
+    data.error?`JSON 읽기 오류: ${data.error}`:'';
+   hasSnapshot=Boolean(data.snapshot);
+   if(hasSnapshot&&(!snapshot||changed)){snapshot=data.snapshot;updateOptions();render()}
+  }
+  if(paused||document.hidden)return;
+  $('error').textContent=lastError;
+  if(!hasSnapshot)stateStatus('JSON 수신 대기');else if(Date.now()-lastReceived>5000)stateStatus('수신 중단 · 마지막 상태 표시','stale');else stateStatus('수신 중 · 1초 간격','live');
+ }catch(e){if(!paused&&!document.hidden){stateStatus('로컬 서버 연결 끊김','stale');$('error').textContent=e.message}}
+ finally{polling=false;if(!paused&&!document.hidden)pollTimer=setTimeout(poll,1000)}
+}
+for(const id of ['district','search','hostile'])$(id).addEventListener('input',render);$('follow').onclick=()=>{$('district').value='@current';render()};
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'화면 갱신 재개':'화면 갱신 일시정지';if(paused){clearTimeout(pollTimer);stateStatus('화면 갱신 일시정지','stale')}else poll()};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(pollTimer);else poll()});
+poll();
+</script>
+<script src="/map.js"></script>
+</html>
