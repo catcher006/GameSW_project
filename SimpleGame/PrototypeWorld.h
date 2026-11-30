@@ -56,6 +56,7 @@ public:
 	void CraftGatheringTool();
     void ShowWorkshopGuide();
     void ServiceWaterPump();
+    void BlockSupplyGuard();
     void CraftCropCrate();
     void TeachCropCrate();
     void UseCropCrate();
@@ -243,6 +244,12 @@ private:
     void InitializeVillageWalk();
     bool NearWaterPoint() const;
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
+    enum class GuardState { Idle, Warning, Pursuit, Windup, Recovering };
+    GuardState m_GuardState=GuardState::Idle;
+    float m_GuardTimer=0.f, m_GuardOffset=0.f;
+    bool HasSupplyGuard() const { return m_FieldPath.size()>=3; }
+    std::array<float,2> SupplyGuardPosition() const;
+    void UpdateSupplyGuard(float dt);
     WalkTile m_WaterPoint{};
     int m_WaterServings=8;
     bool m_WaterInspected=false;

@@ -342,6 +342,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
 	if (key == GLFW_KEY_G) g_World->GatherResource();
 	if (key == GLFW_KEY_B) g_World->ShowResources();
+    if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
 	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
     if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();

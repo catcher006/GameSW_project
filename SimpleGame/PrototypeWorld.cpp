@@ -726,6 +726,7 @@ void PrototypeWorld::Update(float deltaTime)
 	{
 		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f);
 	}
+    UpdateSupplyGuard(motionDt);
     m_PlayerMotion=m_PlayerMoving?(m_RunHeld?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
     if((previousMotion==PlayerMotion::Idle)!=(m_PlayerMotion==PlayerMotion::Idle)) {
         m_PlayerGaitPhase=0.f;
@@ -1441,6 +1442,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     trail(m_FieldPath,7);
     trail(m_WorkshopPath,8);
     villageMarker(m_WaterPoint,6);
+    if(HasSupplyGuard()) {
+        const auto guard=SupplyGuardPosition();
+        if(std::abs(guard[0]-centerX)<=radius && std::abs(guard[1]-centerY)<=radius)
+            actors.push_back({guard[0],guard[1],9,0,actors.size()});
+    }
     const bool photo=m_Renderer->HasPhotoAssets();
     const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
     if(cacheDecorations && m_TerrainDecorations.empty())
@@ -1625,7 +1631,12 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             const RenderActor& entry=actors[nextActor++];
             if(entry.x+entry.y>farEdge) continue;
             paintAt(entry.x,entry.y,[&](float sx,float sy) {
-                if(entry.kind==6) {
+                if(entry.kind==9) {
+                    DrawCharacter(sx,sy,true,m_GuardState==GuardState::Pursuit);
+                    const float head=sy+WorldContent::kNpcScreenHeight+6;
+                    const bool strike=m_GuardState==GuardState::Windup;
+                    m_Renderer->DrawDiamond(sx,head,strike?15.f:9.f,strike?12.f:7.f,1.f,strike?.15f:.58f,.14f);
+                } else if(entry.kind==6) {
                     m_Renderer->DrawRect(sx,sy+9,17,18,.10f,.47f,.55f);
                     m_Renderer->DrawRect(sx,sy+20,21,5,.34f,.86f,.89f);
                     m_Renderer->DrawRect(sx+10,sy+9,7,3,.73f,.80f,.77f);
@@ -1643,7 +1654,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 else if(entry.kind==4)
                     DrawCharacter(sx,sy,false,m_PlayerMoving,true);
                 else DrawLevelObject(entry.kind,entry.index,elapsedSeconds);
-            },entry.kind==4 || (entry.kind==2 && !m_Residents[entry.index].usesBuildingSurface),entry.kind==4);
+            },entry.kind==4 || entry.kind==9 || (entry.kind==2 && !m_Residents[entry.index].usesBuildingSurface),entry.kind==4);
         }
     }
     m_Renderer->ResetWorldLight();
@@ -3826,6 +3837,8 @@ std::wstring PrototypeWorld::GetEquipmentText() const
 {
 	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
 	if(m_Reloading) text+=L" · 장전 중";
+    if(m_GuardState==GuardState::Windup) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
+    else if(m_GuardState!=GuardState::Idle) text+=L"\n보급처 경계 중 · 거리를 벌리세요";
 	const auto prompt=GetInteractionPrompt();
 	if(m_Interior.model>=0) {
 		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";

@@ -418,7 +418,31 @@ struct WorldExplorationTests
             assert(drank && w.FindNearbyFacility()==w.m_LocalField);
             w.InspectFacility(); w.GatherResource();
             assert(w.m_Resources[5]==2);
+            if(w.HasSupplyGuard()) {
+                using State=PrototypeWorld::GuardState;
+                auto waitForWindup=[&] {
+                    for(int i=0;i<70 && w.m_GuardState!=State::Windup;++i) w.Update(.1f);
+                    assert(w.m_GuardState==State::Windup);
+                };
+                waitForWindup();
+                const float health=w.m_Health;
+                w.BlockSupplyGuard();
+                for(int i=0;i<15;++i) w.Update(.1f);
+                assert(w.m_Health==health && w.m_GuardState==State::Recovering);
+                assert(w.SaveGame(name));
+                {
+                    auto resumed=PrototypeWorld::LoadGame(name,nullptr,1280,720);
+                    assert(resumed && resumed->m_GuardState==State::Recovering &&
+                           resumed->m_GuardTimer==w.m_GuardTimer && resumed->m_Resources[5]==2);
+                }
+                waitForWindup();
+                for(int i=0;i<14;++i) w.Update(.1f);
+                assert(w.m_Health==health-8 && w.m_Resources[5]==2);
+                waitForWindup();
+                w.BlockSupplyGuard();
+            }
             for(auto it=w.m_FieldPath.rbegin();it!=w.m_FieldPath.rend();++it) WalkTile(w,*it);
+            assert(w.m_GuardState==PrototypeWorld::GuardState::Idle && w.m_Resources[5]==2);
             for(const auto& tile:w.m_WorkshopPath) WalkTile(w,tile);
             assert(w.FindNearbyFacility()==workshop);
             w.CraftCropCrate();

@@ -1931,10 +1931,86 @@ void PrototypeWorld::ServiceWaterPump()
                 std::to_string(m_WaterServings)+"회분. "+PumpNote());
 }
 
+// The guard follows the last traversable approach segment and never leaves the supply site.
+std::array<float,2> PrototypeWorld::SupplyGuardPosition() const
+{
+    const auto& home=m_FieldPath.back();
+    const auto& approach=m_FieldPath[m_FieldPath.size()-2];
+    return {{home[0]+(approach[0]-home[0])*m_GuardOffset,
+             home[1]+(approach[1]-home[1])*m_GuardOffset}};
+}
+
+void PrototypeWorld::UpdateSupplyGuard(float dt)
+{
+    if(!HasSupplyGuard()) return;
+    const auto& home=m_FieldPath.back();
+    const float homeDistance=hypotf(m_PlayerX-home[0],m_PlayerY-home[1]);
+    if(homeDistance>3.f || m_Interior.model>=0) {
+        m_GuardState=GuardState::Idle;
+        m_GuardTimer=0.f;
+        m_GuardOffset=fmaxf(0.f,m_GuardOffset-dt*.5f);
+        return;
+    }
+    const auto pos=SupplyGuardPosition();
+    const float dx=m_PlayerX-pos[0],dy=m_PlayerY-pos[1];
+    // A wall breaks sight and prevents a hit across adjacent buildings.
+    for(int i=1;i<=12;++i) {
+        if(!CanWalk(pos[0]+dx*i/12.f,pos[1]+dy*i/12.f)) {
+            m_GuardState=GuardState::Idle;
+            m_GuardTimer=0.f;
+            return;
+        }
+    }
+    m_GuardTimer=fmaxf(0.f,m_GuardTimer-dt);
+    if(m_GuardState==GuardState::Idle) {
+        m_GuardState=GuardState::Warning;
+        m_GuardTimer=1.5f;
+        SetDialogue("[재배지 경계인] 거기까지야. 더 다가오지 마.");
+        return;
+    }
+    if(m_GuardTimer>0.f) return;
+    const float reach=.85f;
+    const float distance=hypotf(dx,dy);
+    if(m_GuardState==GuardState::Windup) {
+        if(distance<=reach) {
+            m_Health=fmaxf(0.f,m_Health-8.f);
+            SetDialogue("[부상] 경계인의 공격에 맞았습니다. 물자를 챙겨 물러나세요.");
+        }
+        m_GuardState=GuardState::Recovering;
+        m_GuardTimer=2.f;
+        return;
+    }
+    if(homeDistance>1.9f) {
+        m_GuardState=GuardState::Warning;
+        m_GuardOffset=fmaxf(0.f,m_GuardOffset-dt*.5f);
+        return;
+    }
+    if(distance<=reach) {
+        m_GuardState=GuardState::Windup;
+        m_GuardTimer=1.2f;
+        SetDialogue("[경계인] 공격하려고 팔을 듭니다. 왼쪽 Ctrl로 막거나 거리를 벌리세요.");
+        return;
+    }
+    m_GuardState=GuardState::Pursuit;
+    const auto& approach=m_FieldPath[m_FieldPath.size()-2];
+    const float along=(m_PlayerX-home[0])*(approach[0]-home[0])+(m_PlayerY-home[1])*(approach[1]-home[1]);
+    const float target=fmaxf(0.f,fminf(1.f,along));
+    m_GuardOffset+=fmaxf(-dt*.6f,fminf(dt*.6f,target-m_GuardOffset));
+}
+
+void PrototypeWorld::BlockSupplyGuard()
+{
+    if(m_GuardState!=GuardState::Windup) return;
+    m_GuardState=GuardState::Recovering;
+    m_GuardTimer=5.f;
+    SetDialogue("[방어] 공격을 막았습니다. 경계인이 주춤하는 동안 물자를 챙기거나 물러나세요.");
+}
+
 void PrototypeWorld::ShowWorkshopGuide()
 {
     std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
         " · Q 조사 후 F 마시기. 녹색 말뚝은 재배지(Q 조사·G 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
+    text+="\n재배지의 경계인을 조심하세요. 공격 예고 때 왼쪽 Ctrl로 막거나 뒤로 물러나세요.";
     if(m_WaterInspected) text+="\n[급수 설비] "+PumpNote();
     text+="\n제작·정비공방 입구에서 Q 조사 → K 도면 학습 → G로 목재 채집 → L로 작물 보관 상자 제작.";
     text+="\n목재 4개를 더 모아 V로 공동 보관한 뒤 같은 마을 주민 곁에서 O로 제작법을 전수하세요.";

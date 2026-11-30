@@ -106,10 +106,12 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
     if(!path.empty() && ArchiveProgress(archive)) {
         int pumpState=static_cast<int>(m_PumpState);
         archive(m_WaterInspected,m_WaterServings,pumpState,m_PumpReserve);
+        int guard=static_cast<int>(m_GuardState);
+        archive(guard,m_GuardTimer,m_GuardOffset);
         const auto data=payload.str();
         const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        file<<"REASCEND-3 "<<Checksum(data)<<'\n'<<data;
+        file<<"REASCEND-4 "<<Checksum(data)<<'\n'<<data;
         file.close();
         ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
         if(!ok) DeleteFileW(temporary.c_str());
@@ -125,7 +127,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     file.seekg(0);
     std::string version;
     uint32_t hash=0,seed=0;
-    if(!(file>>version>>hash) || (version!="REASCEND-1" && version!="REASCEND-2" && version!="REASCEND-3") || file.get()!='\n') return {};
+    if(!(file>>version>>hash) || (version!="REASCEND-1" && version!="REASCEND-2" && version!="REASCEND-3" && version!="REASCEND-4") || file.get()!='\n') return {};
     std::string data((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
     if(Checksum(data)!=hash) return {};
     std::istringstream input(data);
@@ -137,12 +139,20 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         archive(world->m_WaterInspected,world->m_WaterServings);
         if(!archive.good() || world->m_WaterServings<0 || world->m_WaterServings>8) return {};
     }
-    if(version=="REASCEND-3") {
+    if(version=="REASCEND-3" || version=="REASCEND-4") {
         int state=0;
         archive(state,world->m_PumpReserve);
         if(!archive.good() || state<0 || state>static_cast<int>(PumpState::Operational) ||
            world->m_PumpReserve<0 || world->m_PumpReserve>8) return {};
         world->m_PumpState=static_cast<PumpState>(state);
+    }
+    if(version=="REASCEND-4") {
+        int guard=0;
+        archive(guard,world->m_GuardTimer,world->m_GuardOffset);
+        if(!archive.good() || guard<0 || guard>static_cast<int>(GuardState::Recovering) ||
+           !(world->m_GuardTimer>=0.f && world->m_GuardTimer<=5.f) ||
+           !(world->m_GuardOffset>=0.f && world->m_GuardOffset<=1.f)) return {};
+        world->m_GuardState=static_cast<GuardState>(guard);
     }
     if(!(input>>std::ws).eof()) return {};
     world->m_CameraX=world->m_PlayerX;
