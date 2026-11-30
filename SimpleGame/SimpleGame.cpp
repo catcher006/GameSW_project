@@ -1,30 +1,41 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 
 #include <Windows.h>
 #include <gdiplus.h>
 #pragma comment(lib, "gdiplus.lib")
 #include <iostream>
+#include <fstream>
+#include <iomanip>
+#include <chrono>
 #include <cerrno>
 #include <cstdlib>
+#include <cmath>
 #include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "Dependencies\glew.h"
-#include "Dependencies\freeglut.h"
+#include "GlfwWindow.h"
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include "Dependencies/GLFW/include/GLFW/glfw3native.h"
 #include "PrototypeWorld.h"
+#include "MonitoringLaunch.h"
+#include "GameLayout.h"
 #include "Renderer.h"
+#include "Win32EventProfile.h"
 
 namespace
 {
 	Renderer* g_Renderer = nullptr;
 	PrototypeWorld* g_World = nullptr;
-	int g_LastFrameTime = 0;
 	HWND g_DialogueWindow = nullptr;
 	HWND g_StatusWindow = nullptr;
 	HWND g_EquipmentWindow = nullptr;
 	HWND g_LogoWindow = nullptr;
 	WNDPROC g_OriginalLogoWindowProc = nullptr;
 	Gdiplus::Bitmap* g_LogoBitmap = nullptr;
+	std::unique_ptr<Gdiplus::Bitmap> g_ScaledLogoBitmap;
 	ULONG_PTR g_LogoGdiplusToken = 0;
 	HICON g_LogoIconBig = nullptr;
 	HICON g_LogoIconSmall = nullptr;
@@ -35,6 +46,49 @@ namespace
 	std::wstring g_EquipmentText;
 	WNDPROC g_OriginalDialogueWindowProc = nullptr;
 	std::wstring g_VisibleDialogue;
+	int g_WindowWidth=1280,g_WindowHeight=720;
+	float g_UiScale=1.f;
+}
+
+Gdiplus::Bitmap* PrepareGameLogo(int width,int height)
+{
+    if(!g_LogoBitmap || width<=0 || height<=0) return nullptr;
+    if(g_ScaledLogoBitmap && int(g_ScaledLogoBitmap->GetWidth())==width &&
+        int(g_ScaledLogoBitmap->GetHeight())==height) return g_ScaledLogoBitmap.get();
+    std::unique_ptr<Gdiplus::Bitmap> scaled(new Gdiplus::Bitmap(width,height,PixelFormat32bppPARGB));
+    if(scaled->GetLastStatus()!=Gdiplus::Ok) return nullptr;
+    {
+        Gdiplus::Graphics graphics(scaled.get());
+        graphics.Clear(Gdiplus::Color(0,0,0,0));
+        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        if(graphics.DrawImage(g_LogoBitmap,Gdiplus::Rect(0,0,width,height),0,0,
+            int(g_LogoBitmap->GetWidth()),int(g_LogoBitmap->GetHeight()),
+            Gdiplus::UnitPixel)!=Gdiplus::Ok) return nullptr;
+    }
+    g_ScaledLogoBitmap=std::move(scaled);
+    return g_ScaledLogoBitmap.get();
+}
+
+void LayoutHudWindows()
+{
+    const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
+    g_UiScale=layout.scale;
+    const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
+    const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,layout.dialogue};
+    if(g_LogoWindow) PrepareGameLogo(layout.logo.width,layout.logo.height);
+    for(int i=0;i<4;++i) if(windows[i]) {
+        const auto& r=rects[i];
+        SetWindowPos(windows[i],nullptr,r.x,r.y,r.width,r.height,SWP_NOZORDER|SWP_NOACTIVATE);
+        InvalidateRect(windows[i],nullptr,FALSE);
+    }
+}
+void ResizeGame(int width,int height)
+{
+    if(width<=0 || height<=0) return;
+    g_WindowWidth=width;g_WindowHeight=height;
+    if(g_Renderer) g_Renderer->Resize(width,height);
+    if(g_World) g_World->Resize(width,height);
+    LayoutHudWindows();
 }
 
 LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -49,13 +103,14 @@ LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         if(g_LogoBitmap && g_LogoBitmap->GetLastStatus()==Gdiplus::Ok)
         {
             Gdiplus::Graphics graphics(dc);
-            graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            const int w=int(g_LogoBitmap->GetWidth()),h=int(g_LogoBitmap->GetHeight());
-            // Preserve every edge of the supplied square artwork.
-            graphics.DrawImage(g_LogoBitmap,
-                Gdiplus::Rect(0,0,bounds.right,bounds.bottom),
-                0,0,w,h,
-                Gdiplus::UnitPixel);
+            if(auto* logo=PrepareGameLogo(bounds.right,bounds.bottom))
+                graphics.DrawImage(logo,Gdiplus::Rect(0,0,bounds.right,bounds.bottom),
+                    0,0,bounds.right,bounds.bottom,Gdiplus::UnitPixel);
+            else {
+                graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                graphics.DrawImage(g_LogoBitmap,Gdiplus::Rect(0,0,bounds.right,bounds.bottom),
+                    0,0,int(g_LogoBitmap->GetWidth()),int(g_LogoBitmap->GetHeight()),Gdiplus::UnitPixel);
+            }
             Gdiplus::Pen edge(Gdiplus::Color(220,61,73,78));
             graphics.DrawRectangle(&edge,0,0,bounds.right-1,bounds.bottom-1);
         }
@@ -126,16 +181,18 @@ void DrawInspectionPanel(HDC dc)
         start=end+1;
     }
     const wchar_t* labels[]={L"[건물]",L"[유형]",L"[위치]",L"[자원]",L"[지식]",L"[자료]",L"[행동]"};
-    const int xs[]={18,508,18,508,858,858,18};
+    const float width=float(g_WindowWidth-2*GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,true).dialogue.x);
+    const float columns=width/g_UiScale/1100.f;
+    const int xs[]={18,int(508*columns),18,int(508*columns),int(858*columns),int(858*columns),18};
     const int ys[]={8,8,78,78,8,78,148};
-    const int rights[]={488,838,488,838,1082,1082,1082};
+    const int rights[]={int(488*columns),int(838*columns),int(488*columns),int(838*columns),int(1082*columns),int(1082*columns),int(1082*columns)};
     for(int i=0;i<7;++i)
     {
         const int right=rights[i];
         if(i==6)
         {
             SelectObject(dc,g_DetailFont); SetTextColor(dc,RGB(183,202,202));
-            RECT footer={18,148,1082,172};
+            RECT footer={18,148,rights[6],172};
             const std::wstring text=std::wstring(labels[i])+L" "+values[i]+L" · Esc 닫기";
             DrawTextW(dc,text.c_str(),-1,&footer,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
             continue;
@@ -159,6 +216,13 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		PAINTSTRUCT paint;
 		HDC dc=BeginPaint(window,&paint);
 		RECT area; GetClientRect(window,&area);
+		const int savedDc=SaveDC(dc);
+		const int logicalWidth=(std::max)(1,int(std::lround(area.right/g_UiScale)));
+		const int logicalHeight=(std::max)(1,int(std::lround(area.bottom/g_UiScale)));
+		SetMapMode(dc,MM_ANISOTROPIC);
+		SetWindowExtEx(dc,logicalWidth,logicalHeight,nullptr);
+		SetViewportExtEx(dc,area.right,area.bottom,nullptr);
+		area.right=logicalWidth;area.bottom=logicalHeight;
 		HBRUSH background=CreateSolidBrush(RGB(16,23,28));
 		FillRect(dc,&area,background); DeleteObject(background);
 		HPEN pen=CreatePen(PS_SOLID,1,RGB(55,73,78));
@@ -208,6 +272,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
 		}
 		SelectObject(dc,oldFont);
+		RestoreDC(dc,savedDc);
 		EndPaint(window,&paint);
 		return 0;
 	}
@@ -223,6 +288,17 @@ void UpdateHudWindows()
 	if(equipment!=g_EquipmentText) {g_EquipmentText=equipment;InvalidateRect(g_EquipmentWindow,nullptr,FALSE);}
 
 }
+
+void SetDialogueVisibility(bool visible)
+{
+	const UINT positionFlags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE;
+	// The caller invalidates the newly shown child. When hiding, let the
+	// exposed parent area repaint normally without a synchronous paint.
+	const UINT change=visible?(SWP_SHOWWINDOW|SWP_NOREDRAW):(SWP_HIDEWINDOW|SWP_DEFERERASE);
+	if(!SetWindowPos(g_DialogueWindow,nullptr,0,0,0,0,positionFlags|change))
+		ShowWindow(g_DialogueWindow,visible?SW_SHOWNA:SW_HIDE);
+}
+
 void UpdateDialogueWindow()
 {
 	if (g_DialogueWindow == nullptr || g_World == nullptr) return;
@@ -230,146 +306,192 @@ void UpdateDialogueWindow()
 
 	if (dialogue.empty())
 	{
+		if(g_VisibleDialogue.empty()) return;
 		g_VisibleDialogue.clear();
-		ShowWindow(g_DialogueWindow, SW_HIDE);
+		SetDialogueVisibility(false);
 		return;
 	}
     const bool inspection=g_World->IsInspectionPanel();
     if(dialogue==g_VisibleDialogue && inspection==g_InspectionVisible) return;
-    g_InspectionVisible=inspection;
-    SetWindowPos(g_DialogueWindow,nullptr,90,inspection?524:548,1100,inspection?176:152,SWP_NOZORDER|SWP_NOACTIVATE);
-
-	g_VisibleDialogue = dialogue;
-	ShowWindow(g_DialogueWindow, SW_SHOW);
-	InvalidateRect(g_DialogueWindow, nullptr, TRUE);
-}
-
-void RenderScene()
-{
-	if (g_World != nullptr)
-	{
-		g_World->Render(static_cast<float>(glutGet(GLUT_ELAPSED_TIME)) * 0.001f);
+	const bool wasVisible=!g_VisibleDialogue.empty();
+	g_VisibleDialogue=dialogue;
+	if(inspection!=g_InspectionVisible) {
+		g_InspectionVisible=inspection;
+		const auto panel=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,inspection).dialogue;
+		SetWindowPos(g_DialogueWindow,nullptr,panel.x,panel.y,panel.width,panel.height,SWP_NOZORDER|SWP_NOACTIVATE);
 	}
-	glutSwapBuffers();
-	UpdateDialogueWindow();
-	UpdateHudWindows();
+	if(!wasVisible) SetDialogueVisibility(true);
+	InvalidateRect(g_DialogueWindow, nullptr, FALSE);
 }
 
-void Idle()
+void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
-	const int currentTime = glutGet(GLUT_ELAPSED_TIME);
-	const float deltaTime = g_LastFrameTime == 0 ? 0.f : static_cast<float>(currentTime - g_LastFrameTime) * 0.001f;
-	g_LastFrameTime = currentTime;
-
-	if (g_World != nullptr)
-	{
-        const HWND active=GetForegroundWindow();
-        DWORD owner=0;GetWindowThreadProcessId(active,&owner);
-        g_World->SetRunKey(owner==GetCurrentProcessId() && (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0);
-		g_World->Update(deltaTime > 0.1f ? 0.1f : deltaTime);
-	}
-	glutPostRedisplay();
-}
-
-void KeyInput(unsigned char key, int, int)
-{
-	if (g_World == nullptr) return;
-	if (key == 'n' || key == 'N')
+	if (action != GLFW_PRESS) return;
+	if (key == GLFW_KEY_N)
 	{
 		delete g_World;
-		g_World = new PrototypeWorld(g_Renderer, 1280, 720);
+		g_World = new PrototypeWorld(g_Renderer, g_WindowWidth, g_WindowHeight);
+		g_World->EnableBackgroundPrefetch();
 		g_StatusValues = {{-1,-1,-1,-1}};
 		g_EquipmentText.clear();
-		g_VisibleDialogue.clear();
         std::cout << "[월드 생성] 새 시드 " << g_World->GetWorldSeed() << "\n";
 		return;
 	}
 
-	if (key == 'a' || key == 'A') g_World->SetMoveKey(0, true);
+	if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
+	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
+	if (key == GLFW_KEY_G) g_World->GatherResource();
+	if (key == GLFW_KEY_B) g_World->ShowResources();
+	if (key == GLFW_KEY_V) g_World->StoreResources();
+	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
+    if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();
+    if (key == GLFW_KEY_L) g_World->CraftCropCrate();
+    if (key == GLFW_KEY_O) g_World->TeachCropCrate();
+    if (key == GLFW_KEY_J && (mods & GLFW_MOD_SHIFT)) {
+        g_World->UseCropCrate();
+        return;
+    }
+    if (key == GLFW_KEY_F5 || key == GLFW_KEY_F9) {
+        wchar_t directory[32768];
+        DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",directory,32768);
+        std::wstring path;
+        if(length && length<32768) {
+            path=std::wstring(directory)+L"\\Reascend";
+            CreateDirectoryW(path.c_str(),nullptr);
+            path+=L"\\world.save";
+        }
+        if(key==GLFW_KEY_F5) g_World->SaveGame(path);
+        else {
+            auto restored=PrototypeWorld::LoadGame(path,g_Renderer,g_WindowWidth,g_WindowHeight);
+            if(!restored) g_World->ReportLoadFailure();
+            else {
+                delete g_World;
+                g_World=restored.release();
+                g_World->EnableBackgroundPrefetch();
+            }
+        }
+        return;
+    }
+    if (key == GLFW_KEY_T) g_World->CraftGatheringTool();
+	if (key == GLFW_KEY_Q) g_World->InspectFacility();
+	if (key == GLFW_KEY_K) g_World->StudyFacility();
+	if (key == GLFW_KEY_J) g_World->ShowJournal();
+	if (key == GLFW_KEY_H) g_World->ShowLocation();
+	if (key == GLFW_KEY_M) g_World->ReceiveMorse();
 
-	if (key == 'd' || key == 'D') g_World->SetMoveKey(1, true);
+	if (key == GLFW_KEY_E) g_World->Interact();
+	if (key == GLFW_KEY_I) g_World->ShowVillage();
+	if (key == GLFW_KEY_Y) g_World->HelpResident();
+	if (key == GLFW_KEY_P) g_World->PioneerKnowledge();
+	if (key == GLFW_KEY_U) g_World->ShareKnowledge();
 
-	if (key == 'w' || key == 'W') g_World->SetMoveKey(2, true);
+	if (key == GLFW_KEY_R) g_World->BroadcastSignal();
 
-	if (key == 's' || key == 'S') g_World->SetMoveKey(3, true);
+	if (key == GLFW_KEY_F) g_World->Pickup();
 
-	if (key == 27) g_World->DismissDialogue();
-	if (key == ' ') g_World->NextDialoguePage();
-	if (key == 'g' || key == 'G') g_World->GatherResource();
-	if (key == 'b' || key == 'B') g_World->ShowResources();
-	if (key == 'v' || key == 'V') g_World->StoreResources();
-	if (key == 't' || key == 'T') g_World->CraftGatheringTool();
-	if (key == 'q' || key == 'Q') g_World->InspectFacility();
-	if (key == 'k' || key == 'K') g_World->StudyFacility();
-	if (key == 'j' || key == 'J') g_World->ShowJournal();
-	if (key == 'h' || key == 'H') g_World->ShowLocation();
-	if (key == 'm' || key == 'M') g_World->ReceiveMorse();
+	if (key == GLFW_KEY_Z) g_World->MeleeAttack();
 
-	if (key == 'e' || key == 'E') g_World->Interact();
-	if (key == 'i' || key == 'I') g_World->ShowVillage();
-	if (key == 'y' || key == 'Y') g_World->HelpResident();
-	if (key == 'p' || key == 'P') g_World->PioneerKnowledge();
-	if (key == 'u' || key == 'U') g_World->ShareKnowledge();
+	if (key == GLFW_KEY_X) g_World->RangedAttack();
 
-	if (key == 'r' || key == 'R') g_World->BroadcastSignal();
-
-	if (key == 'f' || key == 'F') g_World->Pickup();
-
-	if (key == 'z' || key == 'Z') g_World->MeleeAttack();
-
-	if (key == 'x' || key == 'X') g_World->RangedAttack();
-
-	if (key == 'c' || key == 'C') g_World->Reload();
+	if (key == GLFW_KEY_C) g_World->Reload();
 }
 
-void KeyUp(unsigned char key, int, int)
+void UpdateMovement(GLFWwindow* window)
 {
-	if (g_World == nullptr) return;
+    const int keys[][2] = {
+        {GLFW_KEY_A, GLFW_KEY_LEFT}, {GLFW_KEY_D, GLFW_KEY_RIGHT},
+        {GLFW_KEY_W, GLFW_KEY_UP}, {GLFW_KEY_S, GLFW_KEY_DOWN}
+    };
+    for (int direction = 0; direction < 4; ++direction)
+        g_World->SetMoveKey(direction, glfwGetKey(window, keys[direction][0]) == GLFW_PRESS ||
+            glfwGetKey(window, keys[direction][1]) == GLFW_PRESS);
 
-	if (key == 'a' || key == 'A') g_World->SetMoveKey(0, false);
-
-	if (key == 'd' || key == 'D') g_World->SetMoveKey(1, false);
-
-	if (key == 'w' || key == 'W') g_World->SetMoveKey(2, false);
-
-	if (key == 's' || key == 'S') g_World->SetMoveKey(3, false);
+    g_World->SetRunKey(glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
 }
 
-void SpecialKeyInput(int key, int, int)
+struct MovementPollSample {
+    double queueMs = 0.0;
+    double dispatchMs = 0.0;
+    double glfwMs = 0.0;
+    unsigned movementKeydowns = 0;
+};
+
+static bool IsMovementKeydown(const MSG& message, HWND gameWindow)
 {
-	if (g_World == nullptr) return;
-
-	if (key == GLUT_KEY_LEFT) g_World->SetMoveKey(0, true);
-
-	if (key == GLUT_KEY_RIGHT) g_World->SetMoveKey(1, true);
-
-	if (key == GLUT_KEY_UP) g_World->SetMoveKey(2, true);
-
-	if (key == GLUT_KEY_DOWN) g_World->SetMoveKey(3, true);
+    return message.hwnd == gameWindow && message.message == WM_KEYDOWN &&
+        (message.wParam == 'W' || message.wParam == 'A' ||
+         message.wParam == 'S' || message.wParam == 'D');
 }
 
-void SpecialKeyUp(int key, int, int)
+static void PollGameEvents(HWND gameWindow, double& nextIdlePoll, MovementPollSample* sample)
 {
-	if (g_World == nullptr) return;
-
-	if (key == GLUT_KEY_LEFT) g_World->SetMoveKey(0, false);
-
-	if (key == GLUT_KEY_RIGHT) g_World->SetMoveKey(1, false);
-
-	if (key == GLUT_KEY_UP) g_World->SetMoveKey(2, false);
-
-	if (key == GLUT_KEY_DOWN) g_World->SetMoveKey(3, false);
+    const double started = glfwGetTime();
+    const DWORD pending = HIWORD(GetQueueStatus(QS_ALLINPUT));
+    // GLFW also maintains modifier and cursor state. Service that work on a
+    // short deadline when idle, and process all pending Windows input immediately.
+    if (!pending && started < nextIdlePoll) {
+        if (sample) sample->queueMs = (glfwGetTime() - started) * 1000.0;
+        return;
+    }
+    nextIdlePoll = started + 0.004;
+    // The game window accepts physical keys only. Movement keydowns do not
+    // need TranslateMessage to post an extra WM_CHAR back to this thread.
+    // Process only a contiguous prefix, leaving other windows, shortcuts,
+    // IME and quit messages, as well as platform housekeeping, to GLFW.
+    if (pending & (QS_KEY | QS_POSTMESSAGE)) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE) &&
+               IsMovementKeydown(message, gameWindow)) {
+            if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) break;
+            if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) break;
+            // Peeking may deliver sent messages reentrantly. If one posted
+            // quit, hand it back to the GLFW quit handler.
+            if (message.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(message.wParam));
+                break;
+            }
+            const double dispatchStarted = sample ? glfwGetTime() : 0.0;
+            if (IsMovementKeydown(message, gameWindow)) {
+                if (sample) ++sample->movementKeydowns;
+            } else {
+                TranslateMessage(&message);
+            }
+            DispatchMessageW(&message);
+            if (sample) sample->dispatchMs += (glfwGetTime() - dispatchStarted) * 1000.0;
+        }
+    }
+    const double beforeGlfw = sample ? glfwGetTime() : 0.0;
+    glfwPollEvents();
+    if (sample) {
+        sample->queueMs = (beforeGlfw - started) * 1000.0 - sample->dispatchMs;
+        sample->glfwMs = (glfwGetTime() - beforeGlfw) * 1000.0;
+    }
 }
 
 int main(int argc, char** argv)
 {
+	using StartupClock=std::chrono::steady_clock;
+	const auto startupBegin=StartupClock::now();
 	SetConsoleOutputCP(CP_UTF8);
 	SetConsoleCP(CP_UTF8);
     uint32_t requestedSeed=0;
     bool useSeed=false;
+    bool monitoring=true;
+    bool launchMonitoring=true;
+    bool profileGpu=false;
+    bool profilePresent=false;
+    bool profileStages=false;
+    std::string frameProfilePath;
     for(int argument=1;argument<argc;++argument)
     {
         const std::string option(argv[argument]);
+        if(option=="--no-monitoring") monitoring=false;
+        if(option=="--no-monitoring-launch") launchMonitoring=false;
+        if(option=="--profile-gpu") profileGpu=true;
+        if(option=="--profile-present") profilePresent=true;
+        if(option=="--profile-stages") profileStages=true;
+        if(option.find("--frame-profile=")==0) frameProfilePath=option.substr(16);
         if(option.find("--seed=")!=0) continue;
         char* end=nullptr;
         errno=0;
@@ -382,16 +504,36 @@ int main(int argc, char** argv)
         }
         requestedSeed=static_cast<uint32_t>(parsed);
         useSeed=true;
-        for(int next=argument;next+1<argc;++next) argv[next]=argv[next+1];
-        --argc;
-        --argument;
     }
-	glutInit(&argc, argv);
-	glutInitDisplayMode(GLUT_DEPTH | GLUT_DOUBLE | GLUT_RGBA);
-	glutInitWindowPosition(80, 80);
-	glutInitWindowSize(1280, 720);
-	glutCreateWindow("RE:ASCEND");
-	HWND gameWindow = WindowFromDC(wglGetCurrentDC());
+	std::ofstream frameProfile;
+	if(!frameProfilePath.empty()) {
+		frameProfile.open(frameProfilePath);
+		if(!frameProfile) {
+			std::cerr << "Could not open frame profile: " << frameProfilePath << '\n';
+			return 2;
+		}
+	}
+	GlfwWindow context(1280, 720, "RE:ASCEND", false, 80, 80);
+	GLFWwindow* window = context.Get();
+	if (!window) return 1;
+	const auto windowCreated=StartupClock::now();
+	glewExperimental = GL_TRUE;
+
+	if (glewInit() != GLEW_OK || !glewIsSupported("GL_VERSION_3_3"))
+	{
+		std::cout << "OpenGL 3.3 환경을 초기화하지 못했습니다.\n";
+		return 1;
+	}
+
+	g_Renderer = new Renderer(1280, 720, Renderer::VertexArrayState::Owned);
+
+	if (!g_Renderer->IsInitialized())
+	{
+		std::cout << "렌더러를 초기화하지 못했습니다. 셰이더와 그래픽 드라이버를 확인하세요.\n";
+		delete g_Renderer;
+		return 1;
+	}
+	HWND gameWindow = glfwGetWin32Window(window);
 	InitializeGameLogo(gameWindow);
 	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
@@ -403,34 +545,312 @@ int main(int argc, char** argv)
 	g_EquipmentWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,928,18,334,180,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	SetWindowLongPtrW(g_StatusWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	SetWindowLongPtrW(g_EquipmentWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
-	glewExperimental = GL_TRUE;
 
-	if (glewInit() != GLEW_OK || !glewIsSupported("GL_VERSION_3_3"))
-	{
-		std::cout << "OpenGL 3.3 환경을 초기화하지 못했습니다.\n";
-		return 1;
-	}
-
-	g_Renderer = new Renderer(1280, 720);
-
-	if (!g_Renderer->IsInitialized())
-	{
-		std::cout << "렌더러를 초기화하지 못했습니다. 셰이더와 그래픽 드라이버를 확인하세요.\n";
-		delete g_Renderer;
-		return 1;
-	}
     g_World = useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
         new PrototypeWorld(g_Renderer, 1280, 720);
+    g_World->EnableBackgroundPrefetch();
+    for(int argument=1;argument<argc;++argument) {
+        const std::string option(argv[argument]);
+        if(option=="--background-pilot") g_World->FocusBackgroundPilot();
+        if(option=="--background-reference-look") g_World->SetBackgroundReferenceLook(true);
+    }
     std::cout << "[월드 생성] 시드 " << g_World->GetWorldSeed()
               << " | N: 새 월드 | --seed=숫자: 월드 재현\n";
-	glutDisplayFunc(RenderScene);
-	glutIdleFunc(Idle);
-	glutKeyboardFunc(KeyInput);
-	glutKeyboardUpFunc(KeyUp);
-	glutSpecialFunc(SpecialKeyInput);
-	glutSpecialUpFunc(SpecialKeyUp);
-	glutIgnoreKeyRepeat(1);
-	glutMainLoop();
+	glfwSetFramebufferSizeCallback(window, [](GLFWwindow*, int width, int height) {
+		ResizeGame(width, height);
+	});
+	int width, height;
+	glfwGetFramebufferSize(window, &width, &height);
+	ResizeGame(width, height);
+	glfwSetKeyCallback(window, KeyInput);
+	UpdateDialogueWindow();
+	UpdateHudWindows();
+	// Prepare the first playable scene while the window is still hidden.
+	const auto firstFrameStart=StartupClock::now();
+	g_Renderer->SetWarmNearbyModels(true);
+	g_World->Render(static_cast<float>(glfwGetTime()));
+	g_Renderer->SetWarmNearbyModels(false);
+	glFinish();
+	glfwSwapBuffers(window);
+	const auto firstFrameReady=StartupClock::now();
+	glfwShowWindow(window);
+	const auto windowShown=StartupClock::now();
+	if(frameProfile.is_open()) {
+		auto startupMs=[startupBegin](StartupClock::time_point t) {
+			return std::chrono::duration<double,std::milli>(t-startupBegin).count();
+		};
+		std::cout << "[StartupProfile] window_created_ms=" << startupMs(windowCreated)
+			<< " first_render_started_ms=" << startupMs(firstFrameStart)
+			<< " first_frame_ready_ms=" << startupMs(firstFrameReady)
+			<< " window_shown_ms=" << startupMs(windowShown) << std::endl;
+	}
+    if(monitoring && launchMonitoring && !LaunchGameMonitoring())
+        std::cerr << "[모니터링] 자동 실행 실패. Python 3 설치와 tools/monitoring 폴더를 확인하세요.\n";
+	double lastFrame = glfwGetTime();
+	double nextSnapshot = lastFrame;
+	struct FrameSample {
+		double time, frame, events, update, render, swap, monitoring, hud;
+		std::array<float,4> positions;
+		unsigned backgroundRevision;
+		double gpuRenderMs=-1.0;
+		unsigned outstandingGpuQueries=0;
+		double presentProbeMs=0.0;
+		int previousGpuReadyAtRender=-1,previousGpuReadyAtSwap=-1;
+		int previousGpuReadyAfterSwap=-1,currentGpuReadyAfterSwap=-1;
+		int currentGpuReadyAtSwap=-1;
+		double queryReadbackMs=0,preSwapProbeMs=0,postSwapProbeMs=0;
+		double flushMs=0;
+		double swapStartIntervalMs=-1;
+		LONGLONG swapThreadCycles=-1;
+		int swapCpuBefore=-1,swapCpuAfter=-1;
+	};
+	std::vector<FrameSample> frameSamples;
+	struct StageSample {
+		PrototypeWorld::RenderStageProfile world;
+		double gpuBackgroundMs=-1.0;
+		std::size_t backgroundTriangles=0;
+		unsigned modelDraws=0,modelTriangles=0;
+		Renderer::SubmissionProfile submission;
+		Win32EventProfile::Sample events,hud;
+		MovementPollSample movementPoll;
+		double dialogueMs=0,statusMs=0;
+		bool dialogueChanged=false;
+	};
+	std::vector<StageSample> stageSamples;
+	const double loopStart=lastFrame;
+	const bool profiling=frameProfile.is_open();
+	profilePresent=profiling && profilePresent;
+	profileStages=profiling && profileStages;
+	profileGpu=profiling && (profileGpu || profilePresent);
+	constexpr size_t gpuQueryCount=16;
+	std::array<GLuint,gpuQueryCount> gpuQueries{};
+	std::array<size_t,gpuQueryCount> gpuSampleIndices{};
+	std::array<GLuint,gpuQueryCount*2> backgroundGpuQueries{};
+	std::array<bool,gpuQueryCount> hasBackgroundGpuQueries{};
+	size_t gpuRead=0,gpuWrite=0,gpuPending=0;
+	auto collectGpuTimes=[&] {
+		while(gpuPending) {
+			GLint available=0;
+			glGetQueryObjectiv(gpuQueries[gpuRead],GL_QUERY_RESULT_AVAILABLE,&available);
+			if(!available) break;
+			GLuint64 elapsed=0;
+			glGetQueryObjectui64v(gpuQueries[gpuRead],GL_QUERY_RESULT,&elapsed);
+			const auto index=gpuSampleIndices[gpuRead];
+			frameSamples[index].gpuRenderMs=elapsed/1000000.0;
+			if(hasBackgroundGpuQueries[gpuRead]) {
+				GLuint64 begin=0,end=0;
+				glGetQueryObjectui64v(backgroundGpuQueries[gpuRead*2],GL_QUERY_RESULT,&begin);
+				glGetQueryObjectui64v(backgroundGpuQueries[gpuRead*2+1],GL_QUERY_RESULT,&end);
+				if(end>=begin) stageSamples[index].gpuBackgroundMs=(end-begin)/1000000.0;
+			}
+			gpuRead=(gpuRead+1)%gpuQueryCount;
+			--gpuPending;
+		}
+	};
+	if(profiling) {
+		frameSamples.reserve(60000);
+		const auto ticks=glfwGetTimerValue();
+		const auto elapsedNs=std::llround((glfwGetTime()-loopStart)*1000000000.0);
+		std::cout << "[OpenGL] " << glGetString(GL_RENDERER) << '\n';
+		std::cout << "[FrameClock] ticks=" << ticks << " frequency=" << glfwGetTimerFrequency()
+			<< " elapsed_ns=" << elapsedNs << std::endl;
+	}
+	if(profileGpu) {
+		glGenQueries(static_cast<GLsizei>(gpuQueries.size()),gpuQueries.data());
+		if(profileStages) glGenQueries(static_cast<GLsizei>(backgroundGpuQueries.size()),backgroundGpuQueries.data());
+	}
+	Win32EventProfile windowsProfile;
+	StageSample stages;
+	if(profileStages) {
+		stageSamples.reserve(frameSamples.capacity());
+		windowsProfile.Attach(gameWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow);
+		std::cout << "[StageProfile] windows=" << windowsProfile.AttachedWindows()
+			<< " queue_hook=" << windowsProfile.HasQueueHook() << '\n';
+	}
+	GLsync previousDraw=nullptr;
+	double nextIdlePoll=0.0;
+	double previousSwapStart=-1;
+	const auto processorId=[]() {
+		PROCESSOR_NUMBER cpu{};
+		GetCurrentProcessorNumberEx(&cpu);
+		return (static_cast<int>(cpu.Group)<<8) | cpu.Number;
+	};
+	const auto fenceStatus=[](GLsync fence) {
+		if(!fence) return -1;
+		const GLenum status=glClientWaitSync(fence,0,0);
+		if(status==GL_TIMEOUT_EXPIRED) return 0;
+		return status==GL_ALREADY_SIGNALED || status==GL_CONDITION_SATISFIED ? 1 : -1;
+	};
+	while (!glfwWindowShouldClose(window))
+	{
+		const double start=profiling?glfwGetTime():0.0;
+		const bool captureSample=profiling && frameSamples.size()<frameSamples.capacity();
+		const bool captureStages=captureSample && profileStages;
+		if(captureStages) {
+			stages.movementPoll = {};
+			windowsProfile.Begin();
+		}
+		PollGameEvents(gameWindow,nextIdlePoll,captureStages ? &stages.movementPoll : nullptr);
+		if(captureStages) stages.events=windowsProfile.End();
+		if (glfwWindowShouldClose(window)) break;
+		if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
+		{
+			glfwWaitEvents();
+			lastFrame = glfwGetTime();
+			continue;
+		}
+		const double now = glfwGetTime();
+		const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
+		lastFrame = now;
+		UpdateMovement(window);
+		g_World->Update(delta);
+		const double updated=profiling?glfwGetTime():0.0;
+		const bool capturePresent=captureSample && profilePresent;
+		if(captureSample && profileGpu) collectGpuTimes();
+		const double queriesRead=capturePresent?glfwGetTime():updated;
+		const int readyAtRender=capturePresent?fenceStatus(previousDraw):-1;
+		const double renderStarted=capturePresent?glfwGetTime():updated;
+		const bool measureGpu=captureSample && profileGpu && gpuPending<gpuQueryCount;
+		const unsigned outstanding=static_cast<unsigned>(gpuPending);
+		if(measureGpu) glBeginQuery(GL_TIME_ELAPSED,gpuQueries[gpuWrite]);
+		const bool measureBackground=measureGpu && captureStages && g_Renderer->HasPhotoAssets();
+		if(measureBackground) g_Renderer->SetBackgroundGpuQueries(&backgroundGpuQueries[gpuWrite*2]);
+		if(captureStages) g_Renderer->SetSubmissionProfile(&stages.submission);
+		g_World->Render(static_cast<float>(now),captureStages?&stages.world:nullptr);
+		if(measureBackground) g_Renderer->SetBackgroundGpuQueries(nullptr);
+		if(captureStages) {
+			g_Renderer->SetSubmissionProfile(nullptr);
+			stages.gpuBackgroundMs=-1.0;
+			stages.backgroundTriangles=g_Renderer->WorldBackgroundStats().triangles;
+			const auto models=g_Renderer->ModelStats();
+			stages.modelDraws=models.models;
+			stages.modelTriangles=models.triangles;
+		}
+		if(measureGpu) {
+			glEndQuery(GL_TIME_ELAPSED);
+			gpuSampleIndices[gpuWrite]=frameSamples.size();
+			hasBackgroundGpuQueries[gpuWrite]=measureBackground && stages.backgroundTriangles!=0;
+			gpuWrite=(gpuWrite+1)%gpuQueryCount;
+			++gpuPending;
+		}
+		// Submit the completed frame before WGL hands the back buffer to the compositor.
+		const double flushStarted=capturePresent?glfwGetTime():0.0;
+		glFlush();
+		const double rendered=profiling?glfwGetTime():0.0;
+		int readyAtSwap=-1,previousReadyAfterSwap=-1,currentReadyAfterSwap=-1,currentReadyAtSwap=-1;
+		GLsync currentDraw=nullptr;
+		ULONG64 cyclesBefore=0,cyclesAfter=0;
+		LONGLONG swapThreadCycles=-1;
+		int cpuBefore=-1,cpuAfter=-1;
+		bool cyclesAvailable=false;
+		if(capturePresent) {
+			// Insert the fence after this frame's draw commands. Zero-timeout
+			// probes observe completion without flushing or waiting for the GPU.
+			currentDraw=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+			readyAtSwap=readyAtRender==1?1:fenceStatus(previousDraw);
+			currentReadyAtSwap=fenceStatus(currentDraw);
+			cpuBefore=processorId();
+			cyclesAvailable=QueryThreadCycleTime(GetCurrentThread(),&cyclesBefore)!=FALSE;
+		}
+		const double swapStarted=capturePresent?glfwGetTime():rendered;
+		glfwSwapBuffers(window);
+		const double swapped=profiling?glfwGetTime():0.0;
+		if(capturePresent) {
+			if(cyclesAvailable && QueryThreadCycleTime(GetCurrentThread(),&cyclesAfter) && cyclesAfter>=cyclesBefore)
+				swapThreadCycles=static_cast<LONGLONG>(cyclesAfter-cyclesBefore);
+			cpuAfter=processorId();
+			previousReadyAfterSwap=readyAtSwap==1?1:fenceStatus(previousDraw);
+			currentReadyAfterSwap=currentReadyAtSwap==1?1:fenceStatus(currentDraw);
+			if(previousDraw) glDeleteSync(previousDraw);
+			previousDraw=currentDraw;
+		}
+		const double probed=capturePresent?glfwGetTime():swapped;
+		if(monitoring && now>=nextSnapshot) {
+			g_World->PublishMonitoringSnapshot();
+			nextSnapshot=now+1.0;
+		}
+		const double published=profiling?glfwGetTime():0.0;
+		const bool dialogueWasVisible=captureStages && !g_VisibleDialogue.empty();
+		if(captureStages) windowsProfile.Begin();
+		UpdateDialogueWindow();
+		const double dialogueDone=captureStages?glfwGetTime():published;
+		UpdateHudWindows();
+		if(captureStages) {
+			stages.hud=windowsProfile.End();
+			stages.dialogueMs=(dialogueDone-published)*1000;
+			stages.statusMs=(glfwGetTime()-dialogueDone)*1000;
+			const bool dialogueVisible=!g_VisibleDialogue.empty();
+			stages.dialogueChanged=dialogueWasVisible!=dialogueVisible;
+			stageSamples.push_back(stages);
+		}
+		if(captureSample) {
+			const double end=glfwGetTime();
+			frameSamples.push_back({start-loopStart,end-start,now-start,updated-now,rendered-renderStarted,
+				swapped-swapStarted,published-probed,end-published,g_World->GetFrameProfilePositions(),
+				g_Renderer->WorldBackgroundStats().sceneRevision,-1.0,outstanding,
+				((renderStarted-updated)+(swapStarted-rendered)+(probed-swapped))*1000,
+				readyAtRender,readyAtSwap,previousReadyAfterSwap,currentReadyAfterSwap,currentReadyAtSwap});
+			if(capturePresent) {
+				auto& sample=frameSamples.back();
+				sample.queryReadbackMs=(queriesRead-updated)*1000;
+				sample.preSwapProbeMs=(swapStarted-rendered)*1000;
+				sample.flushMs=(rendered-flushStarted)*1000;
+				sample.postSwapProbeMs=(probed-swapped)*1000;
+				if(previousSwapStart>=0) sample.swapStartIntervalMs=(swapStarted-previousSwapStart)*1000;
+				previousSwapStart=swapStarted;
+				sample.swapThreadCycles=swapThreadCycles;
+				sample.swapCpuBefore=cpuBefore;
+				sample.swapCpuAfter=cpuAfter;
+			}
+		}
+	}
+	if(profiling) {
+		if(previousDraw) glDeleteSync(previousDraw);
+		if(profileGpu) {
+			collectGpuTimes();
+			glDeleteQueries(static_cast<GLsizei>(gpuQueries.size()),gpuQueries.data());
+			if(profileStages) glDeleteQueries(static_cast<GLsizei>(backgroundGpuQueries.size()),backgroundGpuQueries.data());
+		}
+		frameProfile << "seconds,frame_ms,events_ms,update_ms,render_ms,swap_ms,monitor_ms,hud_ms,player_x,player_y,camera_x,camera_y,background_revision,gpu_render_ms,outstanding_gpu_queries";
+		if(profilePresent)
+			frameProfile << ",present_probe_ms,prev_gpu_ready_at_render,prev_gpu_ready_at_swap,prev_gpu_ready_after_swap,gpu_ready_after_swap,gpu_ready_at_swap"
+				<< ",gpu_query_readback_ms,pre_swap_probe_ms,post_swap_probe_ms,swap_start_interval_ms,swap_thread_cycles,swap_cpu_before,swap_cpu_after,submit_flush_ms";
+		if(profileStages)
+			frameProfile << ",setup_ms,background_prepare_ms,ground_ms,background_draw_ms,actors_ms,frame_end_ms"
+				<< ",batch_setup_ms,vao_query_ms,vbo_upload_ms,batch_draw_ms,postprocess_ms"
+				<< ",event_wndproc_ms,event_max_message_ms,event_messages,event_queue_messages,event_max_msg,event_max_window,event_last_queued_msg"
+				<< ",event_movement_queue_ms,event_movement_dispatch_ms,event_glfw_poll_ms,event_movement_keydowns,event_queued_keys,event_queued_chars"
+				<< ",hud_wndproc_ms,hud_max_message_ms,hud_max_msg,hud_max_window,dialogue_update_ms,status_update_ms,dialogue_visibility_changed,gpu_background_ms,background_triangles,model_draws,model_triangles";
+		frameProfile << '\n' << std::fixed << std::setprecision(6);
+		for(size_t i=0;i<frameSamples.size();++i) {
+			const auto& s=frameSamples[i];
+			frameProfile << s.time << ',' << s.frame*1000 << ',' << s.events*1000 << ',' << s.update*1000 << ','
+				<< s.render*1000 << ',' << s.swap*1000 << ',' << s.monitoring*1000 << ',' << s.hud*1000;
+			for(float p:s.positions) frameProfile << ',' << p;
+			frameProfile << ',' << s.backgroundRevision << ',' << s.gpuRenderMs << ',' << s.outstandingGpuQueries;
+			if(profilePresent)
+				frameProfile << ',' << s.presentProbeMs << ',' << s.previousGpuReadyAtRender << ','
+					<< s.previousGpuReadyAtSwap << ',' << s.previousGpuReadyAfterSwap << ',' << s.currentGpuReadyAfterSwap
+					<< ',' << s.currentGpuReadyAtSwap << ',' << s.queryReadbackMs << ',' << s.preSwapProbeMs
+					<< ',' << s.postSwapProbeMs << ',' << s.swapStartIntervalMs << ',' << s.swapThreadCycles
+					<< ',' << s.swapCpuBefore << ',' << s.swapCpuAfter << ',' << s.flushMs;
+			if(profileStages) {
+				const auto& t=stageSamples[i];
+				frameProfile << ',' << t.world.setupMs << ',' << t.world.backgroundPreparationMs << ',' << t.world.groundMs
+					<< ',' << t.world.backgroundDrawMs << ',' << t.world.actorsMs << ',' << t.world.frameEndMs
+					<< ',' << t.submission.batchSetupMs << ',' << t.submission.vaoQueryMs << ',' << t.submission.bufferUploadMs
+					<< ',' << t.submission.batchDrawMs << ',' << t.submission.postMs
+					<< ',' << t.events.handledMs << ',' << t.events.slowestMs << ',' << t.events.messageCount << ',' << t.events.queuedCount
+					<< ',' << t.events.slowestMessage << ',' << t.events.slowestWindow << ',' << t.events.lastQueuedMessage
+					<< ',' << t.movementPoll.queueMs << ',' << t.movementPoll.dispatchMs << ',' << t.movementPoll.glfwMs
+					<< ',' << t.movementPoll.movementKeydowns << ',' << t.events.queuedKeys << ',' << t.events.queuedCharacters
+					<< ',' << t.hud.handledMs << ',' << t.hud.slowestMs << ',' << t.hud.slowestMessage << ',' << t.hud.slowestWindow
+					<< ',' << t.dialogueMs << ',' << t.statusMs << ',' << t.dialogueChanged
+					<< ',' << t.gpuBackgroundMs << ',' << t.backgroundTriangles << ',' << t.modelDraws << ',' << t.modelTriangles;
+			}
+			frameProfile << '\n';
+		}
+	}
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);
@@ -438,6 +858,7 @@ int main(int argc, char** argv)
 	if(g_LabelFont) DeleteObject(g_LabelFont);
 	if(g_LogoIconBig) DestroyIcon(g_LogoIconBig);
 	if(g_LogoIconSmall) DestroyIcon(g_LogoIconSmall);
+	g_ScaledLogoBitmap.reset();
 	delete g_LogoBitmap;
 	if(g_LogoGdiplusToken) Gdiplus::GdiplusShutdown(g_LogoGdiplusToken);
 	delete g_World;

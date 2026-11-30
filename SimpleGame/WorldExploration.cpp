@@ -3,18 +3,19 @@
 #include "Renderer.h"
 #include "FacilityCatalog.h"
 #include "FacilityBalance.h"
-#include "FacilityVisual.h"
+#include "UrbanPlanning.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
 #include <climits>
 #include <limits>
 #include <iostream>
+#include <iterator>
 #include <queue>
 
 namespace
 {
-	const int kExtent=1024, kSide=kExtent*2+1;
+	const int kExtent=WorldContent::kMapExtent, kSide=kExtent*2+1;
 	unsigned WorldHash(unsigned value) { value ^= value >> 16; value *= 0x7feb352du; value ^= value >> 15; value *= 0x846ca68bu; return value ^ (value >> 16); }
 	using WorldContent::kSites;
 	using WorldContent::SiteInfo;
@@ -31,16 +32,14 @@ namespace
 		{"태림도","청림시","청명",8},{"태림도","청림시","녹원",8},
 		{"태림도","도원시","도현",9},{"태림도","도원시","새림",9}
 	};
-	const int kCityBases[10][4]={
-		{-160,-75,182,5},{230,-345,155,4},{420,-730,77,2},{715,-480,76,2},
-		{-660,270,155,4},{-470,580,78,2},{-690,780,75,2},
-		{605,560,155,4},{650,-80,77,2},{825,225,76,2}
-	};
 	const int kCityFirstDistrict[10]={0,5,9,11,13,17,19,21,25,27};
-	const int kRequiredTypes[]={0,12,13,15,19,21,64,72,73};
-		const char* kDomains[]={"건축","기계","전기","생물","컴퓨터"};
+	using WorldContent::FacilityType;
+	using WorldContent::TypeId;
+	const char* kDomains[]={"건축","기계","전기","생물","컴퓨터"};
 	const char* kLevels[]={"미이해","기초 이해","구조 식별"};
 	const int kPrerequisites[]={-1,0,1,0,2};
+    const char* kResourceNames[]={"목재","석재","고철","광석","원수","작물","식물 섬유","점토","약초",
+        "의료 소모품","전자부품","기계부품","연료","건설자재","기록 매체","수산물","에너지 셀"};
 	std::string Morse(const std::string& text)
 	{
 		const char* letters[]={".-","-...","-.-.","-..",".","..-.","--.","....","..",".---","-.-",".-..","--","-.","---",".--.","--.-",".-.","...","-","..-","...-",".--","-..-","-.--","--.."};
@@ -56,12 +55,47 @@ namespace
 	}
 }
 
-std::string PrototypeWorld::DistrictName(int district) const
+std::string PrototypeWorld::DistrictName(int district)
 {
 	return std::string(kDistricts[district].stem)+"구";
 }
 
+std::string PrototypeWorld::MonitoringCityName(int firstDistrict) {
+    const auto& d=kDistricts[firstDistrict];
+    return *d.city?std::string(d.province)+" "+d.city:d.province;
+}
+
+int PrototypeWorld::MonitoringCityForDistrict(int district) const {
+    return MonitoringCityForDistrict(m_Cities,district);
+}
+
+int PrototypeWorld::MonitoringCityForDistrict(const std::array<City,10>& cities,int district) {
+    for(int i=0;i<int(cities.size());++i) {
+        const auto& c=cities[i];
+        if(district>=c.firstDistrict && district<c.firstDistrict+c.districtCount) return i;
+    }
+    return -1;
+}
+
+int PrototypeWorld::MonitoringDistrictAt(float x,float y,int city) const {
+    return MonitoringDistrictAt(m_Cities,x,y,city);
+}
+
+int PrototypeWorld::MonitoringDistrictAt(const std::array<City,10>& cities,float x,float y,int city) {
+    if(city<0) {
+        for(int i=0;i<int(cities.size());++i)
+            if(WorldContent::CityContains(i,x,y)) {city=i;break;}
+    }
+    if(city<0 || city>=int(cities.size())) return -1;
+    return cities[city].firstDistrict+WorldContent::DistrictLocalAt(city,x,y);
+}
+
 std::string PrototypeWorld::FacilityAddress(const Facility& site) const
+{
+    return FacilityAddress(site,m_RoadClasses);
+}
+
+std::string PrototypeWorld::FacilityAddress(const Facility& site,const std::vector<unsigned char>& roads)
 {
 	const DistrictDef& place=kDistricts[site.district];
 	static const char* endings[]={"길","길","로","대로"};
@@ -70,7 +104,7 @@ std::string PrototypeWorld::FacilityAddress(const Facility& site) const
     for(int dy=-search;dy<=search;++dy) for(int dx=-search;dx<=search;++dx) {
         const int x=site.x+dx,y=site.y+dy;
         if(std::abs(x)>kExtent || std::abs(y)>kExtent) continue;
-        const int cls=m_RoadClasses[(y+kExtent)*kSide+x+kExtent];
+        const int cls=roads[(y+kExtent)*kSide+x+kExtent];
         const int distance=dx*dx+dy*dy;
         if(cls>0 && distance<nearest) {nearest=distance;variant=unsigned(cls);}
     }
@@ -80,36 +114,41 @@ std::string PrototypeWorld::FacilityAddress(const Facility& site) const
 }
 
 std::string PrototypeWorld::BuildingAddress(const BuildingParcel& parcel) const {
+    return BuildingAddress(parcel,m_RoadClasses);
+}
+
+std::string PrototypeWorld::BuildingAddress(const BuildingParcel& parcel,const std::vector<unsigned char>& roads) {
     Facility address={parcel.x+parcel.facingX*parcel.roadDistance,
-        parcel.y+parcel.facingY*parcel.roadDistance,parcel.district,parcel.number,20};
-    return FacilityAddress(address);
+        parcel.y+parcel.facingY*parcel.roadDistance,parcel.district,parcel.number,parcel.appearance};
+    return FacilityAddress(address,roads);
 }
 int PrototypeWorld::FindNearbyBuilding() const {
+    if(m_Interior.model>=0) return -1;
     int nearest=-1;float best=2.5f;
     for(size_t i=0;i<m_Buildings.size();++i) {
         const auto& b=m_Buildings[i];
-        const float distance=hypotf(m_PlayerX-b.x-b.facingX,m_PlayerY-b.y-b.facingY);
+        const int step=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+        const float distance=hypotf(m_PlayerX-b.x-b.facingX*step,m_PlayerY-b.y-b.facingY*step);
         if(distance<best) {best=distance;nearest=int(i);}
     }
     return nearest;
 }
 std::string PrototypeWorld::FacilityName(const Facility& site) const
 {
+    return FacilityName(site,m_WorldSeed);
+}
+
+std::string PrototypeWorld::FacilityName(const Facility& site,uint32_t seed)
+{
     // A readable exterior sign is independent of the player's technical knowledge.
     const DistrictDef& place=kDistricts[site.district];
-    const auto& rule=WorldContent::kSiteBalance[site.type];
+    const char* typeName=kSites[site.type].name;
     static const char* brands[]={"한빛","새길","가온","미래","서림","동원","푸른","대성","삼우","나래","한결","정원"};
-    const unsigned variant=WorldHash(m_WorldSeed^unsigned(site.district*701+site.number*37+site.type*109));
-    if(site.type==77)
-        return std::string(*place.city?place.city:place.province)+"청";
-    if(site.type==78)
-        return std::string(place.province)+"청";
-    if(site.type==79)
-        return std::string(place.province)+" "+rule.signBase;
-    if(site.type==80 || site.type==139)
-        return std::string(*place.city?place.city:place.province)+" "+place.stem+rule.signBase;
-    std::string result=std::string(place.stem)+" "+brands[variant%12]+rule.signBase;
-    if(site.type==0 || site.type==12 || site.type==70 || site.type==71)
+    const unsigned variant=WorldHash(seed^unsigned(site.district*701+site.number*37+site.type*109));
+    if(site.type>=TypeId(FacilityType::CityAdministrationHall) && site.type<=TypeId(FacilityType::PeacetimeGarrison))
+        return std::string(*place.city?place.city:place.province)+" "+typeName;
+    std::string result=std::string(place.stem)+" "+brands[variant%12]+" "+typeName;
+    if(site.type==TypeId(FacilityType::DetachedResidence) || site.type==TypeId(FacilityType::SharedResidence))
         result+=" "+std::to_string(site.number/2)+"동";
     return result;
 }
@@ -134,18 +173,22 @@ std::string PrototypeWorld::FacilityTypeName(const Facility& site) const
     return kSites[site.type].name;
 }
 
+int PrototypeWorld::UrbanZoneAt(int x,int y,int city) const
+{
+    const auto& c=m_Cities[city];
+    return WorldContent::UrbanZone(x,y,c.x,c.y,c.radius,m_WorldSeed,
+        fabsf(float(y)-RiverCenterAt(x))-RiverHalfWidthAt(x));
+}
+
 void PrototypeWorld::InitializeExploration()
 {
+    m_MonitorMap.reset();
     m_Facilities.clear();
-    // A 2,049 tile side represents roughly 8.2 km at four meters per tile. The named administrative
-    // hierarchy is fixed; positions and streets are deterministic per seed.
+    // Regional placement changes independently of physical road and asset sizes.
     for(int city=0;city<10;++city)
     {
-        const unsigned h=WorldHash(m_WorldSeed^unsigned(0x9e3779b9u+city*104729u));
-        const int jitterX=int(h%45)-22;
-        const int jitterY=int(WorldHash(h^0x8643u)%45)-22;
-        m_Cities[city]={kCityBases[city][0]+jitterX,kCityBases[city][1]+jitterY,
-            kCityBases[city][2],kCityFirstDistrict[city],kCityBases[city][3]};
+        const auto& layout=WorldContent::kCityLayout[city];
+        m_Cities[city]={layout.x,layout.y,(std::max)(layout.halfWidth,layout.halfHeight),kCityFirstDistrict[city],layout.districts};
     }
     m_StartCity=int(WorldHash(m_WorldSeed^0x5191u)%10);
     m_StartX=m_Cities[m_StartCity].x;
@@ -155,7 +198,81 @@ void PrototypeWorld::InitializeExploration()
     m_Residents.clear();
     m_Villages.clear();
 
-    struct DistrictCenter { int x,y,streets; };
+    struct StreetGrid {std::vector<int> x,y;};
+    std::array<StreetGrid,10> cityStreets;
+    std::array<StreetGrid,10> arterialAxes;
+    for(int city=0;city<10;++city) {
+        const auto& layout=WorldContent::kCityLayout[city];
+        arterialAxes[city].x.push_back(layout.x);
+        arterialAxes[city].y.push_back(layout.y);
+        for(int district=0;district<layout.districts;++district) {
+            int x,y;WorldContent::DistrictCenter(city,district,x,y);
+            arterialAxes[city].x.push_back(x);
+            arterialAxes[city].y.push_back(y);
+        }
+    }
+    constexpr int linkCount=int(sizeof(WorldContent::kCityLinks)/sizeof(WorldContent::kCityLinks[0]));
+    struct RoadPorts {int firstX,firstY,secondX,secondY;};
+    std::array<RoadPorts,linkCount> roadPorts;
+    auto reserveAxis=[](std::vector<int>& axes,int line) {
+        for(int existing:axes) if(std::abs(existing-line)<10) return existing;
+        axes.push_back(line);
+        return line;
+    };
+    for(int link=0;link<linkCount;++link) {
+        const int from=WorldContent::kCityLinks[link][0],to=WorldContent::kCityLinks[link][1];
+        const auto a=WorldContent::CityBounds(from),b=WorldContent::CityBounds(to);
+        const bool separateX=a.maxX<b.minX || b.maxX<a.minX;
+        const bool separateY=a.maxY<b.minY || b.maxY<a.minY;
+        const float inset=separateX && separateY?2.f:32.f;
+        auto nearestAxis=[&](float firstLow,float firstHigh,float secondLow,float secondHigh) {
+            if(firstHigh<secondLow)
+                return std::pair<int,int>{int(std::lround(firstHigh-inset)),int(std::lround(secondLow+inset))};
+            if(secondHigh<firstLow)
+                return std::pair<int,int>{int(std::lround(firstLow+inset)),int(std::lround(secondHigh-inset))};
+            const int shared=int(std::lround(((std::max)(firstLow,secondLow)+
+                (std::min)(firstHigh,secondHigh))*.5f));
+            return std::pair<int,int>{shared,shared};
+        };
+        const auto x=nearestAxis(a.minX,a.maxX,b.minX,b.maxX);
+        const auto y=nearestAxis(a.minY,a.maxY,b.minY,b.maxY);
+        // Reserve close-facing entry roads before the local grid and parcels.
+        // Nearby arterial axes share one corridor.
+        roadPorts[link]={reserveAxis(arterialAxes[from].x,x.first),
+            reserveAxis(arterialAxes[from].y,y.first),
+            reserveAxis(arterialAxes[to].x,x.second),
+            reserveAxis(arterialAxes[to].y,y.second)};
+    }
+    auto makeLines=[&](int center,int halfSize,int city,int axis) {
+        const auto& mainAxes=axis==0?arterialAxes[city].x:arterialAxes[city].y;
+        std::vector<int> lines=mainAxes;
+        for(int direction:{-1,1}) {
+            int position=center;
+            for(int block=0;;++block) {
+                const unsigned variation=WorldHash(m_WorldSeed^unsigned(city*7919+axis*1009+block*173+direction*31));
+                // Individual blocks span 68–148 metres between street axes.
+                position+=direction*(17+int(variation%21));
+                if(std::abs(position-center)>=halfSize-3) break;
+                // Separate local streets from fixed arterials so their
+                // carriageways and sidewalks have an actual block between them.
+                if(std::any_of(mainAxes.begin(),mainAxes.end(),
+                    [&](int arterial) {return std::abs(position-arterial)<10;})) continue;
+                lines.push_back(position);
+            }
+        }
+        std::sort(lines.begin(),lines.end());
+        lines.erase(std::unique(lines.begin(),lines.end()),lines.end());
+        return lines;
+    };
+    for(int city=0;city<10;++city) {
+        const auto& layout=WorldContent::kCityLayout[city];
+        cityStreets[city].x=makeLines(layout.x,layout.halfWidth,city,0);
+        cityStreets[city].y=makeLines(layout.y,layout.halfHeight,city,1);
+    }
+    struct DistrictCenter {
+        int x,y;
+        std::vector<int> streetsX,streetsY,blocksX,blocksY;
+    };
     std::array<DistrictCenter,29> centers;
     for(int city=0;city<10;++city)
     {
@@ -163,13 +280,20 @@ void PrototypeWorld::InitializeExploration()
         for(int local=0;local<c.districtCount;++local)
         {
             const int district=c.firstDistrict+local;
-            const float angle=6.2831853f*float(local)/float(c.districtCount)+0.35f;
-            const int offset=int(c.radius*0.39f);
-            const int dx=int(cosf(angle)*offset),dy=int(sinf(angle)*offset);
-            const int cx=c.x+dx,cy=c.y+dy;
-            const int streets=c.radius>100?4:2;
-            centers[district]={cx,cy,streets};
-
+            int cx,cy;WorldContent::DistrictCenter(city,local,cx,cy);
+            const auto bounds=WorldContent::DistrictBounds(city,local);
+            auto& d=centers[district];d.x=cx;d.y=cy;
+            auto splitAxis=[](const std::vector<int>& lines,float low,float high,
+                std::vector<int>& streets,std::vector<int>& blocks) {
+                for(size_t i=0;i<lines.size();++i) {
+                    if(lines[i]>low+2 && lines[i]<high-2) streets.push_back(lines[i]);
+                    if(i+1==lines.size()) continue;
+                    const int midpoint=(lines[i]+lines[i+1])/2;
+                    if(midpoint>low+4 && midpoint<high-4) blocks.push_back(midpoint);
+                }
+            };
+            splitAxis(cityStreets[city].x,bounds.minX,bounds.maxX,d.streetsX,d.blocksX);
+            splitAxis(cityStreets[city].y,bounds.minY,bounds.maxY,d.streetsY,d.blocksY);
         }
     }
     const int homeDistrict=m_Cities[m_StartCity].firstDistrict;
@@ -188,10 +312,12 @@ void PrototypeWorld::InitializeExploration()
 
     auto stamp=[&](int x,int y,int width,bool rail,bool crossing)
     {
-        if(std::abs(x)>=kExtent-width-1 || std::abs(y)>=kExtent-width-1) return;
+        if(std::abs(x)>=kExtent-width-1 || std::abs(y)>=kExtent-width-1) return false;
+        // A crossing can span a river. The current regional links do not cross open sea.
+        if(WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(width+.5f))) return false;
         if(!crossing)
             for(int oy=-width;oy<=width;++oy) for(int ox=-width;ox<=width;++ox)
-                if(GetBaseTerrain(x+ox,y+oy)==Terrain::Water) return;
+                if(GetBaseTerrain(x+ox,y+oy)==Terrain::Water) return false;
         if(!rail && width>0) m_RoadCorridors.push_back({x,y,width,width*2});
         for(int dy=-width;dy<=width;++dy)
             for(int dx=-width;dx<=width;++dx)
@@ -209,6 +335,7 @@ void PrototypeWorld::InitializeExploration()
                 }
             }
         if(rail) m_RailTiles[(y+kExtent)*kSide+x+kExtent]=1;
+        return true;
     };
     auto route=[&](int ax,int ay,int bx,int by,int salt,int width,bool rail)
     {
@@ -239,7 +366,7 @@ void PrototypeWorld::InitializeExploration()
             leg(ax,ay,mx,my);leg(mx,my,bx,by);return;
         }
         const int steps=(std::max)(std::abs(bx-ax),std::abs(by-ay))*2;
-        const float bend=float(int(WorldHash(m_WorldSeed^unsigned(salt))%61)-30);
+        const float bend=float(int(WorldHash(unsigned(salt))%61)-30);
         const float len=hypotf(float(bx-ax),float(by-ay));
         const int bankA=ay>=RiverCenterAt(ax)?1:-1;
         const int bankB=by>=RiverCenterAt(bx)?1:-1;
@@ -251,20 +378,21 @@ void PrototypeWorld::InitializeExploration()
             int y=int(roundf(ay+(by-ay)*t+(bx-ax)/len*curve));
             // A route whose ends share a riverbank follows that bank. It
             // must not make a pointless bridge spur into the water.
-            if(bankA==bankB && x>-900 && x<850 &&
+            if(bankA==bankB && x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
                (y-RiverCenterAt(x))*bankA<RiverHalfWidthAt(x)+2.f)
                 y=int(roundf(RiverCenterAt(x)+bankA*(RiverHalfWidthAt(x)+2.f)));
-            stamp(x,y,width,rail,true);
-            m_ProtectedRoads[(y+kExtent)*kSide+x+kExtent]=1;
+            if(stamp(x,y,width,rail,true)) m_ProtectedRoads[(y+kExtent)*kSide+x+kExtent]=1;
         }
     };
     // A redundant national road graph gives every city at least two exits.
-    const int links[][2]={{0,1},{0,4},{0,5},{0,7},{1,2},{1,3},{2,3},
-        {3,8},{8,7},{8,9},{7,9},{7,6},{6,4},{4,5},{5,7}};
-    for(int i=0;i<int(sizeof(links)/sizeof(links[0]));++i)
+    for(int i=0;i<linkCount;++i)
     {
-        const City& a=m_Cities[links[i][0]],&b=m_Cities[links[i][1]];
-        route(a.x,a.y,b.x,b.y,1000+i,2,false);
+        const auto& link=WorldContent::kCityLinks[i];
+        const City& a=m_Cities[link[0]],&b=m_Cities[link[1]];
+        const auto& ports=roadPorts[i];
+        route(a.x,a.y,ports.firstX,ports.firstY,1000+i,2,false);
+        route(ports.firstX,ports.firstY,ports.secondX,ports.secondY,1000+i,2,false);
+        route(ports.secondX,ports.secondY,b.x,b.y,1000+i,2,false);
     }
     // The capital and the three major cities retain a damaged rail spine.
     for(int major : {1,4,7})
@@ -272,32 +400,137 @@ void PrototypeWorld::InitializeExploration()
         const City& a=m_Cities[0],&b=m_Cities[major];
         route(a.x,a.y,b.x,b.y,3000+major,0,true);
     }
+    constexpr int districtStreetInset=2;
+    struct DistrictStreet { int district,line,first,last,width; bool alongX; };
     for(int city=0;city<10;++city)
     {
         const City& c=m_Cities[city];
+        std::vector<DistrictStreet> streets;
         stamp(c.x,c.y,3,false,true);
+        auto streetFits=[&](int x,int y,int width) {
+            const float footprint=1.42f*(width+.5f);
+            // Leave room for a planted verge. Narrow side streets recede first.
+            const float coastVerge=width==1?4.f:1.5f;
+            return WorldContent::UrbanFootprintClearance(city,float(x),float(y))>=footprint &&
+                !WorldContent::WithinCoastalSetback(float(x),float(y),footprint+coastVerge);
+        };
+        auto districtAt=[&](int x,int y) {
+            return WorldContent::CityContains(city,float(x),float(y)) ?
+                c.firstDistrict+WorldContent::DistrictLocalAt(city,float(x),float(y)) : -1;
+        };
         for(int district=c.firstDistrict;district<c.firstDistrict+c.districtCount;++district)
         {
             const DistrictCenter& d=centers[district];
             route(c.x,c.y,d.x,d.y,5000+district,3,false);
-            const int reach=d.streets*23+6;
-            auto owns=[&](int x,int y) {
-                int nearest=c.firstDistrict,best=INT_MAX;
-                for(int candidate=c.firstDistrict;candidate<c.firstDistrict+c.districtCount;++candidate) {
-                    const int dx=x-centers[candidate].x,dy=y-centers[candidate].y;
-                    const int score=dx*dx+dy*dy;
-                    if(score<best) {best=score;nearest=candidate;}
+            const auto bounds=WorldContent::DistrictBounds(city,district-c.firstDistrict);
+            auto layStreet=[&](int line,int lo,int hi,int width,bool alongX) {
+                int first=lo;
+                for(int along=lo;along<=hi;++along) {
+                    const int x=alongX?along:line,y=alongX?line:along;
+                    if(districtAt(x,y)==district && streetFits(x,y,width) && stamp(x,y,width,false,false)) continue;
+                    if(first<along-1) streets.push_back({district,line,first,along-1,width,alongX});
+                    first=along+1;
                 }
-                return nearest==district;
+                if(first<hi) streets.push_back({district,line,first,hi,width,alongX});
             };
-            for(int row=-d.streets;row<=d.streets;++row)
-                for(int x=d.x-reach;x<=d.x+reach;++x)
-                    if(owns(x,d.y+row*23)) stamp(x,d.y+row*23,row==0?3:row%2==0?2:1,false,false);
-            for(int col=-d.streets;col<=d.streets;++col)
-                for(int y=d.y-reach;y<=d.y+reach;++y)
-                    if(owns(d.x+col*23,y)) stamp(d.x+col*23,y,col==0?3:col%2==0?2:1,false,false);
+            auto streetWidth=[](const std::vector<int>& lines,int line,int center) {
+                if(line==center) return 3;
+                const int ordinal=int(std::lower_bound(lines.begin(),lines.end(),line)-lines.begin());
+                return ordinal%2==0?2:1;
+            };
+            for(int line:d.streetsY)
+                layStreet(line,int(bounds.minX)+districtStreetInset,int(bounds.maxX)-districtStreetInset,
+                    streetWidth(cityStreets[city].y,line,c.y),true);
+            for(int line:d.streetsX)
+                layStreet(line,int(bounds.minY)+districtStreetInset,int(bounds.maxY)-districtStreetInset,
+                    streetWidth(cityStreets[city].x,line,c.x),false);
+        }
+        auto streetCell=[](const DistrictStreet& street,int along,int offset) {
+            const int x=street.alongX?along:street.line+offset;
+            const int y=street.alongX?street.line+offset:along;
+            return (y+kExtent)*kSide+x+kExtent;
+        };
+        auto approachWidth=[&](const DistrictStreet& street,bool before) {
+            // A regional road can already share this centerline. Require its
+            // extra pavement along the approach, including outside the seam.
+            constexpr int widestStreet=3;
+            constexpr int sampleLength=4;
+            int width=widestStreet;
+            for(int step=0;step<sampleLength && width>street.width;++step) {
+                const int along=before?street.last-step:street.first+step;
+                if(along<street.first || along>street.last) return street.width;
+                if(m_RoadClasses[streetCell(street,along,-widestStreet-1)] ||
+                   m_RoadClasses[streetCell(street,along,widestStreet+1)]) return street.width;
+                for(int edge=street.width+1;edge<=width;++edge) {
+                    if(!m_RoadClasses[streetCell(street,along,-edge)] ||
+                       !m_RoadClasses[streetCell(street,along,edge)]) width=edge-1;
+                }
+            }
+            return width;
+        };
+        auto atIntersection=[&](const DistrictStreet& street,int along,int width) {
+            return std::any_of(streets.begin(),streets.end(),[&](const DistrictStreet& cross) {
+                return street.alongX!=cross.alongX && along==cross.line &&
+                    cross.first<=street.line && cross.last>=street.line &&
+                    (cross.first<street.line-width || cross.last>street.line+width);
+            });
+        };
+        // Opposing streets share one full carriageway across the setbacks,
+        // including seams where their old footprints already happened to touch.
+        for(const auto& before:streets) for(const auto& after:streets) {
+            const int gap=after.first-before.last;
+            if(before.district==after.district || before.alongX!=after.alongX || before.line!=after.line ||
+               gap<=0 || gap>2*districtStreetInset) continue;
+            auto canPave=[&](int along,int width) {
+                const int x=before.alongX?along:before.line,y=before.alongX?before.line:along;
+                const int district=districtAt(x,y);
+                if((district!=before.district && district!=after.district) || !streetFits(x,y,width)) return false;
+                for(int offset=-width;offset<=width;++offset) {
+                    const int cell=streetCell(before,along,offset);
+                    if((m_RailTiles[cell] && !m_RoadClasses[cell]) ||
+                       m_Terrain[cell]==Terrain::Water || m_Terrain[cell]==Terrain::Bridge)
+                        return false;
+                }
+                return true;
+            };
+            const int beforeWidth=approachWidth(before,true),afterWidth=approachWidth(after,false);
+            auto carryWidth=[&](int width) {
+                // Check the seam as a unit before changing any pavement.
+                for(int along=before.last;along<=after.first;++along)
+                    if(!canPave(along,width)) return false;
+                // Keep a wider carriageway through the narrower block up to
+                // the first cross street, where a change of width can occur.
+                auto continueApproach=[&](const DistrictStreet& street,int from,int to,int direction,int oldWidth) {
+                    int along=from;
+                    if(oldWidth>=width) return along;
+                    while(along!=to && !atIntersection(street,along,width) && canPave(along+direction,width))
+                        along+=direction;
+                    return along;
+                };
+                const int first=continueApproach(before,before.last,before.first,-1,beforeWidth);
+                const int last=continueApproach(after,after.first,after.last,1,afterWidth);
+                for(int along=first;along<=last;++along) {
+                    bool widened=false;
+                    for(int offset=-width;offset<=width;++offset) {
+                        const int cell=streetCell(before,along,offset);
+                        widened=widened || !m_RoadClasses[cell];
+                        m_Terrain[cell]=Terrain::Road;
+                        m_ProtectedRoads[cell]=1;
+                        m_RoadClasses[cell]=(std::max)(int(m_RoadClasses[cell]),width);
+                    }
+                    if(widened) {
+                        const int x=before.alongX?along:before.line,y=before.alongX?before.line:along;
+                        m_RoadCorridors.push_back({x,y,width,width*2});
+                    }
+                }
+                return true;
+            };
+            const int width=(std::max)(beforeWidth,afterWidth);
+            if(!carryWidth(width) && before.width==after.width && width>before.width)
+                carryWidth(before.width);
         }
     }
+    ReserveRiverRoadEnds();
     // Discard isolated street fragments cut off by water/territory boundaries.
     // Only the component reachable from the starting city is a valid street graph.
     {
@@ -322,53 +555,67 @@ void PrototypeWorld::InitializeExploration()
             m_ProtectedRoads[cell]=0;m_RoadClasses[cell]=0;
         }
         m_RoadCorridors.erase(std::remove_if(m_RoadCorridors.begin(),m_RoadCorridors.end(),
-            [&](const RoadCorridor& road) {return !reachable[(road.y+kExtent)*kSide+road.x+kExtent];}),m_RoadCorridors.end());
+            [&](const RoadCorridor& road) {
+                // Corridor records describe complete paved stamps. A river
+                // landing or seam edge can leave only part of an old stamp.
+                for(int dy=-road.halfWidth;dy<=road.halfWidth;++dy)
+                    for(int dx=-road.halfWidth;dx<=road.halfWidth;++dx) {
+                        const int cell=(road.y+dy+kExtent)*kSide+road.x+dx+kExtent;
+                        if(!reachable[cell] || !m_ProtectedRoads[cell]) return true;
+                    }
+                return false;
+            }),m_RoadCorridors.end());
     }
     // Join adjacent bridge lanes and close one-tile water holes in the deck.
     // The frozen geography remains available through GetBaseTerrain.
     for(int pass=0;pass<2;++pass)
     {
-        std::vector<int> deckGaps;
+        std::vector<std::pair<int,int>> deckGaps;
         for(int y=-kExtent+4;y<kExtent-4;++y)
             for(int x=-kExtent+4;x<kExtent-4;++x)
             {
                 const int cell=(y+kExtent)*kSide+x+kExtent;
-                if(m_Terrain[cell]!=Terrain::Water) continue;
+                if(m_Terrain[cell]!=Terrain::Water || WorldContent::WithinCoast(float(x),float(y),.75f)) continue;
                 const bool left=m_Terrain[cell-1]==Terrain::Bridge;
                 const bool right=m_Terrain[cell+1]==Terrain::Bridge;
                 const bool up=m_Terrain[cell-kSide]==Terrain::Bridge;
                 const bool down=m_Terrain[cell+kSide]==Terrain::Bridge;
-                if(int(left)+int(right)+int(up)+int(down)>=2)
-                    deckGaps.push_back(cell);
+                if(int(left)+int(right)+int(up)+int(down)<2) continue;
+                int vehicleNeighbors=0,roadClass=0;
+                for(int adjacent:{cell-1,cell+1,cell-kSide,cell+kSide}) {
+                    if(m_Terrain[adjacent]!=Terrain::Bridge || !m_RoadClasses[adjacent]) continue;
+                    ++vehicleNeighbors;
+                    roadClass=(std::max)(roadClass,int(m_RoadClasses[adjacent]));
+                }
+                // Fill a vehicle lane only from the existing vehicle deck.
+                // A nearby dry street does not turn a foot/rail bridge into a road.
+                deckGaps.emplace_back(cell,vehicleNeighbors>=2?roadClass:0);
             }
-        for(int cell:deckGaps) {
+        for(const auto& gap:deckGaps) {
+            const int cell=gap.first,cls=gap.second;
             m_Terrain[cell]=Terrain::Bridge;
-            const int cls=(std::max)((std::max)(int(m_RoadClasses[cell-1]),int(m_RoadClasses[cell+1])),
-                (std::max)(int(m_RoadClasses[cell-kSide]),int(m_RoadClasses[cell+kSide])));
             m_RoadClasses[cell]=static_cast<unsigned char>(cls);
             if(cls>0) m_ProtectedRoads[cell]=1;
         }
     }
-    // Parcel candidates are chosen only after geography, streets and crossings exist.
-    std::vector<int> sampledCounts(WorldContent::kSiteTypeCount,0);
+    // Reserve authored footprints after geography, roads and crossings exist.
+    std::array<int,WorldContent::kSiteTypeCount> counts={};
+    std::vector<unsigned char> occupied(kSide*kSide,0);
     auto eligible=[&](int type,int x,int y,int city)
     {
         const auto& rule=WorldContent::kSiteBalance[type];
         if(!(rule.cityMask&(1u<<city)) ||
-           (rule.maxWorld>0 && sampledCounts[type]>=rule.maxWorld)) return false;
+           (rule.maxWorld>0 && counts[type]>=rule.maxWorld)) return false;
         const int startDx=x-m_StartX,startDy=y-m_StartY;
-        if(rule.minStartDistance>0 &&
-           startDx*startDx+startDy*startDy<rule.minStartDistance*rule.minStartDistance) return false;
+        if(startDx*startDx+startDy*startDy<rule.minStartDistance*rule.minStartDistance) return false;
         const City& home=m_Cities[city];
         const int dx=x-home.x,dy=y-home.y;
         switch(rule.affinity)
         {
         case WorldContent::CoastalSite:
-            // Ports need a real shoreline within roughly 75 map tiles.
-            return ((x<-735 && y>190 && GetBaseTerrain(x-65,y)==Terrain::Water) ||
-                    (y>780 && (x<-290 || x>420) && GetBaseTerrain(x,y+75)==Terrain::Water));
+            return WorldContent::WithinCoast(float(x),float(y),75.f);
         case WorldContent::RiverSite:
-            return x>-900 && x<850 &&
+            return x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
                 fabsf(float(y)-RiverCenterAt(x))<RiverHalfWidthAt(x)+75.f;
         case WorldContent::HighlandSite:
             return GetBaseTerrain(x+28,y)==Terrain::Mountain ||
@@ -382,231 +629,158 @@ void PrototypeWorld::InitializeExploration()
         default: return true;
         }
     };
-    for(int city=0;city<10;++city)
+    auto fits=[&](int x,int y,int city,int type)
     {
-        const City& c=m_Cities[city];
-        for(int local=0;local<c.districtCount;++local)
-        {
-            const int district=c.firstDistrict+local;
-            const DistrictCenter& d=centers[district];
-            const int cx=d.x,cy=d.y,streets=d.streets;
-            int slot=0;
-            for(int row=-streets;row<=streets;++row)
-                for(int col=-streets;col<=streets;++col,++slot)
-                {
-                    const unsigned h=WorldHash(m_WorldSeed^unsigned(district*1009+slot*7919));
-                    const int x=cx+col*23+10+int(h%3);
-                    const int y=cy+row*23+10+int((h>>4)%3);
-                    int type=0;
-                    if(local==0 && slot<int(sizeof(kRequiredTypes)/sizeof(kRequiredTypes[0])))
-                        type=kRequiredTypes[slot];
-                    else
-                    {
-                        int total=0;
-                        for(int candidate=0;candidate<int(WorldContent::kSiteTypeCount);++candidate)
-                            if(eligible(candidate,x,y,city))
-                                total+=WorldContent::kSiteBalance[candidate].weight;
-                        if(total>0)
-                        {
-                            int roll=int(WorldHash(h^0x15eau)%unsigned(total));
-                            for(int candidate=0;candidate<int(WorldContent::kSiteTypeCount);++candidate)
-                                if(eligible(candidate,x,y,city))
-                                {
-                                    roll-=WorldContent::kSiteBalance[candidate].weight;
-                                    if(roll<0) {type=candidate;break;}
-                                }
-                        }
-                    }
-                    ++sampledCounts[type];
-                    const int number=2*(slot+1)+(row>=0?1:0);
-                    m_Facilities.push_back({x,y,district,number,type});
-                    Facility& generated=m_Facilities.back();
-                    const unsigned evidence=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u)^unsigned(type*83492791u));
-                    const unsigned signRoll=evidence%100;
-                    generated.signCondition=signRoll<WorldContent::kReadableSignPercent?SignCondition::Readable:
-                        signRoll<WorldContent::kReadableSignPercent+WorldContent::kDamagedSignPercent?SignCondition::Damaged:SignCondition::Missing;
-                    generated.exteriorClues=WorldHash(evidence^0xa61c9u)%100<WorldContent::kExteriorCluePercent;
-                }
-        }
-    }
-    // Resolve parcel collisions before stamping entrances or footprints.
-    std::vector<Facility> accessible;
-    std::vector<unsigned char> occupied(kSide*kSide,0);
-    accessible.reserve(m_Facilities.size()+30);
-    auto fits=[&](int x,int y,int type)
-    {
-        const int radius=WorldContent::FacilityParcelRadius(type)+1;
-        if(std::abs(x)>=kExtent-radius-1 || std::abs(y)>=kExtent-radius-1) return false;
-        for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx)
+        const auto box=WorldContent::FacilityReservation(type);
+        const int radius=(std::max)((std::max)(-box.x0,box.x1),(std::max)(-box.y0,box.y1));
+        if(std::abs(x)>=kExtent-radius-1 || std::abs(y)>=kExtent-radius-1 ||
+           WorldContent::UrbanFootprintClearance(city,float(x),float(y))<radius+.5f ||
+           WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(radius+.5f))) return false;
+        for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
         {
             const int cell=(y+dy+kExtent)*kSide+x+dx+kExtent;
-            const Terrain natural=GetBaseTerrain(x+dx,y+dy);
-            if(occupied[cell] || m_ProtectedRoads[cell] ||
-               natural==Terrain::Water || natural==Terrain::Mountain ||
-               (x+dx>-900 && x+dx<850 &&
-                fabsf(float(y+dy)-RiverCenterAt(x+dx))<RiverHalfWidthAt(x+dx)+3.f) ||
-               m_Terrain[cell]==Terrain::Bridge ||
-               (std::abs(dx)<=1 && std::abs(dy)<=1 && m_Terrain[cell]==Terrain::Road)) return false;
+            if(occupied[cell] || m_ProtectedRoads[cell] || m_RiverRoadLandings[cell] ||
+               m_Terrain[cell]==Terrain::Water || m_Terrain[cell]==Terrain::Mountain ||
+               m_Terrain[cell]==Terrain::Bridge || m_Terrain[cell]==Terrain::Road ||
+               (x+dx>WorldContent::kRiverMinX && x+dx<WorldContent::kRiverMaxX &&
+                fabsf(float(y+dy)-RiverCenterAt(x+dx))<RiverHalfWidthAt(x+dx)+3.f)) return false;
         }
         return true;
     };
-    auto place=[&](const Facility& site)
+    auto place=[&](int type,int x,int y,int city,int number)
     {
-        accessible.push_back(site);
-        const int radius=WorldContent::FacilityParcelRadius(site.type)+1;
-        for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx)
-            occupied[(site.y+dy+kExtent)*kSide+site.x+dx+kExtent]=1;
+        const int district=MonitoringDistrictAt(float(x),float(y),city);
+        m_Facilities.push_back({x,y,district,number,type});
+        Facility& site=m_Facilities.back();
+        site.architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u)^unsigned(type*83492791u));
+        const unsigned signRoll=site.architectureSeed%100;
+        site.signCondition=signRoll<WorldContent::kReadableSignPercent?SignCondition::Readable:
+            signRoll<WorldContent::kReadableSignPercent+WorldContent::kDamagedSignPercent?SignCondition::Damaged:SignCondition::Missing;
+        site.exteriorClues=WorldHash(site.architectureSeed^0xa61c9u)%100<WorldContent::kExteriorCluePercent;
+        ++counts[type];
+        const auto box=WorldContent::FacilityReservation(type);
+        for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
+            occupied[(y+dy+kExtent)*kSide+x+dx+kExtent]=1;
     };
-    // Reserve the starting home before weighted facilities fill nearby lots.
-    bool homeReserved=false;
-    for(int radius=8;radius<=40 && !homeReserved;++radius)
-        for(int dy=-radius;dy<=radius && !homeReserved;++dy)
-            for(int dx=-radius;dx<=radius && !homeReserved;++dx) {
-                if(std::abs(dx)!=radius && std::abs(dy)!=radius) continue;
-                const int x=m_StartX+dx,y=m_StartY+dy;
-                if(fits(x,y,20)) {place({x,y,homeDistrict,801,20});homeReserved=true;}
+    auto findLot=[&](int type,int city,int cx,int cy,int limit,int step,bool honorAffinity,int district,int number)
+    {
+        auto tryLot=[&](int x,int y)
+        {
+            if((honorAffinity && !eligible(type,x,y,city)) ||
+               (district>=0 && MonitoringDistrictAt(float(x),float(y),city)!=district) ||
+               !fits(x,y,city,type)) return false;
+            place(type,x,y,city,number);
+            return true;
+        };
+        if(tryLot(cx,cy)) return true;
+        for(int r=step;r<=limit;r+=step) {
+            for(int d=-r;d<=r;d+=step)
+                if(tryLot(cx+d,cy-r) || tryLot(cx+d,cy+r)) return true;
+            for(int d=-r+step;d<r;d+=step)
+                if(tryLot(cx-r,cy+d) || tryLot(cx+r,cy+d)) return true;
+        }
+        return false;
+    };
+
+    const int workshop=TypeId(FacilityType::FabricationRepairWorkshop);
+    findLot(workshop,m_StartCity,m_StartX,m_StartY,40,1,false,homeDistrict,801);
+    const int starterTypes[]={TypeId(FacilityType::DetachedResidence),TypeId(FacilityType::ConstructionComponentsFactory),
+        TypeId(FacilityType::DailySupplyShop),TypeId(FacilityType::CropProduction)};
+    for(int type:starterTypes)
+        findLot(type,m_StartCity,m_StartX,m_StartY,64,2,false,-1,820+type*2);
+
+    // Place at least one of each type before allocating optional street lots.
+    // Large landmarks get first choice of lots that can hold their full yards.
+    std::array<int,WorldContent::kSiteTypeCount> types={};
+    for(int type=0;type<int(types.size());++type) types[type]=type;
+    auto area=[](int type) {
+        const auto box=WorldContent::FacilityReservation(type);
+        return (box.x1-box.x0+1)*(box.y1-box.y0+1);
+    };
+    std::stable_sort(types.begin(),types.end(),[&](int a,int b){return area(a)>area(b);});
+    for(int type:types) {
+        if(counts[type]) continue;
+        const int offset=int(WorldHash(m_WorldSeed^unsigned(type*1009u))%m_Cities.size());
+        for(bool honorAffinity:{true,false}) {
+            for(int n=0;n<int(m_Cities.size()) && !counts[type];++n) {
+                const int city=(n+offset)%int(m_Cities.size());
+                const City& c=m_Cities[city];
+                findLot(type,city,c.x,c.y,c.radius,2,honorAffinity,-1,1000+type*2);
             }
-    for(const Facility& site:m_Facilities)
-        if(fits(site.x,site.y,site.type)) place(site);
-
-    // Missing minimum functions are repaired in the same city, not by
-    // regenerating the entire world or by revealing their map positions.
-    for(int city=0;city<10;++city)
-    {
-        const City& c=m_Cities[city];
-        const DistrictCenter& d=centers[c.firstDistrict];
-        for(int type:kRequiredTypes)
-        {
-            bool found=false;
-            for(const Facility& site:accessible)
-                if(site.type==type && site.district>=c.firstDistrict &&
-                   site.district<c.firstDistrict+c.districtCount) {found=true;break;}
-            if(found) continue;
-            for(int row=-d.streets;row<=d.streets && !found;++row)
-                for(int col=-d.streets;col<=d.streets && !found;++col)
-                {
-                    const int x=d.x+col*23+11,y=d.y+row*23+11;
-                    if(!fits(x,y,type)) continue;
-                    place({x,y,c.firstDistrict,1000+type*2,type});
-                    found=true;
-                }
-            if(!found)
-                for(Facility& site:accessible)
-                {
-                    if(site.district<c.firstDistrict ||
-                       site.district>=c.firstDistrict+c.districtCount) continue;
-                    bool essential=false;
-                    for(int required:kRequiredTypes)
-                        if(site.type==required) essential=true;
-                    if(essential || site.type==20 || (site.type>=60 && site.type<70) || WorldContent::FacilityParcelRadius(type)>WorldContent::FacilityParcelRadius(site.type)) continue;
-                    site.type=type;
-                    found=true;
-                    break;
-                }
+            if(counts[type]) break;
+        }
+        for(int city=0;city<int(m_Cities.size()) && !counts[type];++city) {
+            const City& c=m_Cities[city];
+            findLot(type,city,c.x,c.y,c.radius,1,false,-1,1000+type*2);
         }
     }
-    // A coastal world needs at least one working waterfront parcel, but
-    // large ports and shipyards remain optional landmarks.
-    bool hasWaterfront=false;
-    for(const Facility& site:accessible)
-        if(WorldContent::kSiteBalance[site.type].affinity==WorldContent::CoastalSite)
-            {hasWaterfront=true;break;}
-    if(!hasWaterfront)
-    {
-        std::vector<int> spareCounts(WorldContent::kSiteTypeCount,0);
-        for(const Facility& site:accessible) ++spareCounts[site.type];
-        int best=-1;
-        unsigned bestScore=~0u;
-        for(int index=0;index<int(accessible.size());++index)
-        {
-            const Facility& site=accessible[index];
-            bool required=false;
-            for(int type:kRequiredTypes) if(site.type==type) required=true;
-            if(required || (site.type>=60 && site.type<70) ||
-               spareCounts[site.type]<=1 || WorldContent::FacilityParcelRadius(93)>WorldContent::FacilityParcelRadius(site.type) ||
-               WorldContent::kSiteBalance[site.type].maxWorld>0) continue;
-            const int city=kDistricts[site.district].cityIndex;
-            if(!eligible(93,site.x,site.y,city)) continue;
-            const unsigned score=WorldHash(m_WorldSeed^unsigned(index*419+93));
-            if(score<bestScore) {bestScore=score;best=index;}
-        }
-        if(best>=0) accessible[best].type=93; // small fishing harbor
 
-    }
-    auto starter=[&](int type,int number,int maxRadius)
-    {
-        for(const Facility& site:accessible)
-            if(site.type==type && site.district==homeDistrict &&
-               std::abs(site.x-m_StartX)<=maxRadius && std::abs(site.y-m_StartY)<=maxRadius) return;
-        for(int radius=8;radius<=maxRadius;radius+=4)
-            for(int dy=-radius;dy<=radius;++dy)
-                for(int dx=-radius;dx<=radius;++dx)
-                {
-                    if(std::abs(dx)!=radius && std::abs(dy)!=radius) continue;
-                    const int x=m_StartX+dx,y=m_StartY+dy;
-                    if(!fits(x,y,type)) continue;
-                    place({x,y,homeDistrict,number,type});
-                    return;
-                }
-        // Reuse an existing compatible parcel if all nearby lots are occupied.
-        for(Facility& site:accessible) {
-            if(site.district!=homeDistrict || std::abs(site.x-m_StartX)>maxRadius ||
-               std::abs(site.y-m_StartY)>maxRadius ||
-               WorldContent::FacilityParcelRadius(site.type)<WorldContent::FacilityParcelRadius(type)) continue;
-            bool essential=false;
-            for(int required:kRequiredTypes) if(site.type==required) essential=true;
-            if(essential || site.type==20 || (site.type>=60 && site.type<70)) continue;
-            site.type=type; return;
-        }
-    };
-    starter(20,801,40);
-    for(int type=60;type<70;++type)
-        starter(type,821+(type-60)*2,54);
-    // Every city has a small inhabited core. These are ordinary addressable
-    // facilities, placed before the entrance/road pass below.
-    for(int city=0;city<10;++city) {
+    // Keep the shelter, storage and food supply within reach of each inhabited core.
+    const int shelter=TypeId(FacilityType::PublicShelter);
+    const int communityTypes[]={shelter,TypeId(FacilityType::CommonStorage),TypeId(FacilityType::FoodProcessing),
+        TypeId(FacilityType::HealthCenter),TypeId(FacilityType::EducationArchive),
+        TypeId(FacilityType::SharedResidence),TypeId(FacilityType::DailySupplyShop)};
+    for(int city=0;city<int(m_Cities.size());++city) {
         const City& c=m_Cities[city];
         int hubX=c.x,hubY=c.y;
-        float closest=1e30f;
-        for(const Facility& site:accessible) if(site.type==23 &&
-            site.district>=c.firstDistrict && site.district<c.firstDistrict+c.districtCount) {
-            const float dx=float(site.x-c.x),dy=float(site.y-c.y);
-            if(dx*dx+dy*dy<closest) {closest=dx*dx+dy*dy;hubX=site.x;hubY=site.y;}
-        }
-        if(closest>32.f*32.f) {
-            bool placed=false;
-            for(int radius=12;radius<=76 && !placed;radius+=4)
-                for(int dy=-radius;dy<=radius && !placed;dy+=2)
-                    for(int dx=-radius;dx<=radius && !placed;dx+=2) {
-                        if(abs(dx)!=radius && abs(dy)!=radius) continue;
-                        const int x=c.x+dx,y=c.y+dy;
-                        if(fits(x,y,23)) {place({x,y,c.firstDistrict,900+city*10+3,23});hubX=x;hubY=y;placed=true;}
-                    }
-        }
-        for(int type=21;type<=22;++type) {
-            bool found=false;
-            for(const Facility& site:accessible)
-                if(site.type==type && site.district>=c.firstDistrict &&
-                   site.district<c.firstDistrict+c.districtCount &&
-                   abs(site.x-hubX)<=32 && abs(site.y-hubY)<=32) {found=true;break;}
-            if(found) continue;
-            for(int radius=12;radius<=76 && !found;radius+=4)
-                for(int dy=-radius;dy<=radius && !found;dy+=2)
-                    for(int dx=-radius;dx<=radius && !found;dx+=2) {
-                        if(abs(dx)!=radius && abs(dy)!=radius) continue;
-                        const int x=hubX+dx,y=hubY+dy;
-                        if(fits(x,y,type)) {place({x,y,c.firstDistrict,900+city*10+type-20,type});found=true;}
-                    }
+        for(int type:communityTypes) {
+            const auto nearby=std::find_if(m_Facilities.begin(),m_Facilities.end(),[&](const Facility& site) {
+                return site.type==type && MonitoringCityForDistrict(site.district)==city &&
+                    std::abs(site.x-hubX)<=32 && std::abs(site.y-hubY)<=32;
+            });
+            if(nearby!=m_Facilities.end()) {
+                if(type==shelter) {hubX=nearby->x;hubY=nearby->y;}
+                continue;
+            }
+            if(findLot(type,city,hubX,hubY,76,2,false,-1,1500+type*2) && type==shelter) {
+                hubX=m_Facilities.back().x;hubY=m_Facilities.back().y;
+            }
         }
     }
-    m_Facilities.swap(accessible);
+
+    for(int city=0;city<int(m_Cities.size());++city) {
+        const City& c=m_Cities[city];
+        for(int local=0;local<c.districtCount;++local) {
+            const int district=c.firstDistrict+local;
+            const DistrictCenter& d=centers[district];
+            int slot=0;
+            for(int y:d.blocksY) for(int x:d.blocksX) {
+                ++slot;
+                const int zone=UrbanZoneAt(x,y,city);
+                std::array<int,WorldContent::kSiteTypeCount> weights={};
+                int total=0;
+                for(int type:types) {
+                    if(!eligible(type,x,y,city)) continue;
+                    const auto box=WorldContent::FacilityReservation(type);
+                    if(!fits(x-(box.x0+box.x1)/2,y-(box.y0+box.y1)/2,city,type)) continue;
+                    const auto& rule=WorldContent::kSiteBalance[type];
+                    weights[type]=rule.weight*WorldContent::UrbanFacilityWeight(rule.basicType,zone);
+                    total+=weights[type];
+                }
+                if(!total) continue;
+                int roll=int(WorldHash(m_WorldSeed^unsigned(district*1009+slot*7919))%unsigned(total));
+                for(int type:types) {
+                    roll-=weights[type];
+                    if(roll>=0) continue;
+                    const auto box=WorldContent::FacilityReservation(type);
+                    place(type,x-(box.x0+box.x1)/2,y-(box.y0+box.y1)/2,city,2000+slot*2+(y>=d.y?1:0));
+                    break;
+                }
+            }
+        }
+    }
 
     // Trace each entrance to the connected street graph around all reserved
     // footprints. A nearest-road shortcut can lead to an isolated alley.
     std::vector<unsigned char> blocked(kSide*kSide,0);
-    for(const Facility& site:m_Facilities)
-        for(int dy=-WorldContent::FacilityParcelRadius(site.type);dy<=WorldContent::FacilityParcelRadius(site.type);++dy) for(int dx=-WorldContent::FacilityParcelRadius(site.type);dx<=WorldContent::FacilityParcelRadius(site.type);++dx)
-            blocked[(site.y+dy+kExtent)*kSide+site.x+dx+kExtent]=1;
+    for(const Facility& site:m_Facilities) {
+        const auto box=WorldContent::FacilityReservation(site.type);
+        for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx) {
+            const int cell=(site.y+dy+kExtent)*kSide+site.x+dx+kExtent;
+            if(WorldContent::FacilityGroundCell(site.type,dx,dy))blocked[cell]=1;
+            else m_FacilityAccess[cell]=1;
+        }
+    }
     std::vector<unsigned char> connected(kSide*kSide,0);
     std::queue<int> network;
     const int origin=(m_StartY+kExtent)*kSide+m_StartX+kExtent;
@@ -626,7 +800,8 @@ void PrototypeWorld::InitializeExploration()
     const int radius=192, width=radius*2+1;
     for(const Facility& site:m_Facilities)
     {
-        const int doorX=site.x,doorY=site.y-WorldContent::FacilityParcelRadius(site.type)-1;
+        const auto access=WorldContent::FacilityAccessOffset(site.type);
+        const int doorX=site.x+access.x,doorY=site.y+access.y;
         std::vector<int> parent(width*width,-1);
         const int start=radius*width+radius;
         auto findEntrance=[&](bool allowWater)
@@ -651,7 +826,8 @@ void PrototypeWorld::InitializeExploration()
                     const int gx=doorX+nx-radius,gy=doorY+ny-radius;
                     if(std::abs(gx)>=kExtent-3 || std::abs(gy)>=kExtent-3) continue;
                     const int global=(gy+kExtent)*kSide+gx+kExtent;
-                    if(blocked[global] || (!allowWater && m_Terrain[global]==Terrain::Mountain) ||
+                    if(blocked[global] || WorldContent::WithinCoastalSetback(float(gx),float(gy),.75f) ||
+                       (!allowWater && m_Terrain[global]==Terrain::Mountain) ||
                        (!allowWater && (m_Terrain[global]==Terrain::Water ||
                         IsRiverWater(float(gx)-0.50f,float(gy)-0.50f) ||
                         IsRiverWater(float(gx)+0.50f,float(gy)-0.50f) ||
@@ -700,11 +876,18 @@ void PrototypeWorld::InitializeExploration()
     {
         const Facility& site=m_Facilities[i];
         m_FacilityCenters[(site.y+kExtent)*kSide+site.x+kExtent]=int(i);
-        for(int dy=-WorldContent::FacilityParcelRadius(site.type);dy<=WorldContent::FacilityParcelRadius(site.type);++dy) for(int dx=-WorldContent::FacilityParcelRadius(site.type);dx<=WorldContent::FacilityParcelRadius(site.type);++dx)
+        const auto box=WorldContent::FacilityReservation(site.type);
+        for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
         {
             const int cell=(site.y+dy+kExtent)*kSide+site.x+dx+kExtent;
-            m_Terrain[cell]=Terrain::Ruin;
-            m_FacilityFootprints[cell]=true;
+            const bool ground=WorldContent::FacilityGroundCell(site.type,dx,dy);
+            if(ground) {m_Terrain[cell]=Terrain::Ruin;m_FacilityFootprints[cell]=true;}
+            else {
+                m_Terrain[cell]=Terrain::Rubble;
+                // The continuous yard remains walkable; only cells attached to
+                // the street graph are advertised as grid navigation routes.
+                m_FacilityAccess[cell]=connected[cell];
+            }
         }
     }
     // General buildings become fixed parcels after roads, bridge decks,
@@ -722,9 +905,16 @@ void PrototypeWorld::InitializeExploration()
             for(int x=city.x-city.radius;x<=city.x+city.radius;++x)
             {
                 if(std::abs(x)>=kExtent-5 || std::abs(y)>=kExtent-5 ||
-                   GetTerrain(x,y)!=Terrain::Ruin) continue;
+                   !WorldContent::CityContains(cityIndex,float(x),float(y)) || GetTerrain(x,y)!=Terrain::Ruin) continue;
+                if(WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y))<2.f ||
+                   WorldContent::WithinCoastalSetback(float(x),float(y),3.f)) continue;
                 const float prominence=Noise(x,y,390);
-                if(prominence<0.55f) continue;
+                const int zone=UrbanZoneAt(x,y,cityIndex);
+                const float radialDistance=float((x-city.x)*(x-city.x)+(y-city.y)*(y-city.y))/float(city.radius*city.radius);
+                const float density=zone==1?.43f:zone==2?.65f:.50f;
+                const float fringe=WorldContent::WithinCoast(float(x),float(y),36.f)?
+                    (36.f-WorldContent::CoastClearance(float(x),float(y)))*.006f:0.f;
+                if(prominence<density+radialDistance*.08f+fringe) continue;
                 bool landmark=true;
                 for(int oy=-1;oy<=1 && landmark;++oy)
                     for(int ox=-1;ox<=1;++ox)
@@ -733,39 +923,28 @@ void PrototypeWorld::InitializeExploration()
                         {landmark=false;break;}
                 if(!landmark) continue;
                 int facingX=0,facingY=0,distance=0;
-                if(!FindBuildingFrontage(x,y,&facingX,&facingY,&distance))
-                    continue;
-                int localDistrict=0,bestDistance=INT_MAX;
-                for(int local=0;local<city.districtCount;++local)
-                {
-                    const DistrictCenter& district=
-                        centers[city.firstDistrict+local];
-                    const int dx=x-district.x,dy=y-district.y;
-                    const int score=dx*dx+dy*dy;
-                    if(score<bestDistance)
-                        {bestDistance=score;localDistrict=local;}
-                }
+                const int localDistrict=WorldContent::DistrictLocalAt(cityIndex,float(x),float(y));
                 // 0 residential, 1 commercial, 2 industrial, 3 riverfront.
-                const float riverOffset=fabsf(float(y)-RiverCenterAt(x))-
-                    RiverHalfWidthAt(x);
-                const int zone=x>-900 && x<850 && riverOffset<22.f?
-                    3:localDistrict==0 || localDistrict%4==1?
-                    1:localDistrict%4==2?2:0;
                 const float choice=Noise(x,y,96);
-                int appearance=0;
-                if(zone==0) appearance=choice<0.48f?7:
-                    choice<0.72f?0:choice<0.88f?3:4;
-                else if(zone==1) appearance=choice<0.53f?8:
-                    choice<0.73f?4:choice<0.88f?2:5;
-                else if(zone==2) appearance=choice<0.18f?1:
-                    choice<0.30f?6:choice<0.40f?5:
-                    choice<0.56f?9:choice<0.72f?10:
-                    choice<0.86f?11:12;
-                else appearance=choice<0.43f?7:
-                    choice<0.69f?3:choice<0.85f?8:2;
+                FacilityType type;
+                if(zone==0) type=choice<.55f?FacilityType::DetachedResidence:
+                    choice<.80f?FacilityType::SharedResidence:FacilityType::DailySupplyShop;
+                else if(zone==1) type=choice<.45f?FacilityType::DailySupplyShop:
+                    choice<.72f?FacilityType::TextileWorkshop:
+                    choice<.86f?FacilityType::TradeMarket:FacilityType::PublicWash;
+                else if(zone==2) type=choice<.36f?FacilityType::FabricationRepairWorkshop:
+                    choice<.65f?FacilityType::PrecisionPartsWorks:
+                    choice<.85f?FacilityType::CommonStorage:FacilityType::ConstructionComponentsFactory;
+                else type=choice<.50f?FacilityType::DetachedResidence:
+                    choice<.76f?FacilityType::PublicWash:FacilityType::DailySupplyShop;
+                const int appearance=TypeId(type);
+                const unsigned architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u));
+                const auto frontage=WorldContent::OrdinaryFrontageRange(appearance,architectureSeed);
+                if(!FindBuildingFrontage(x,y,&facingX,&facingY,&distance,frontage.first,frontage.second))continue;
                 const int damage=(std::min)(2,int(Noise(x,y,97)*3.f));
                 BuildingParcel parcel={x,y,facingX,facingY,distance,appearance,zone,damage};
                 parcel.district=city.firstDistrict+localDistrict;
+                parcel.architectureSeed=architectureSeed;
                 candidates.push_back(parcel);
             }
     }
@@ -777,15 +956,26 @@ void PrototypeWorld::InitializeExploration()
             if(scoreA!=scoreB) return scoreA>scoreB;
             return a.y!=b.y?a.y<b.y:a.x<b.x;
         });
-    std::vector<unsigned char> reserved(kSide*kSide,0);
+    auto& reserved=occupied;
     for(const BuildingParcel& parcel:candidates)
     {
         bool clear=true;
-        const int spacing=parcel.zone==2 || parcel.zone==3?2:1;
-        for(int oy=-spacing;oy<=spacing && clear;++oy)
-            for(int ox=-spacing;ox<=spacing;++ox)
-                if(reserved[(parcel.y+oy+kExtent)*kSide+
-                    parcel.x+ox+kExtent] || m_FacilityAccess[(parcel.y+oy+kExtent)*kSide+parcel.x+ox+kExtent] || m_ProtectedRoads[(parcel.y+oy+kExtent)*kSide+parcel.x+ox+kExtent]) {clear=false;break;}
+        const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY);
+        const int x0=int(std::floor(bounds.minimum.x/WorldContent::kTileMetres+.5f)),x1=int(std::ceil(bounds.maximum.x/WorldContent::kTileMetres-.5f));
+        const int y0=int(std::floor(bounds.minimum.y/WorldContent::kTileMetres+.5f)),y1=int(std::ceil(bounds.maximum.y/WorldContent::kTileMetres-.5f));
+        const int radius=(std::max)((std::max)(-x0,x1),(std::max)(-y0,y1));
+        const int city=MonitoringCityForDistrict(parcel.district);
+        if(std::abs(parcel.x)>=kExtent-radius-1 || std::abs(parcel.y)>=kExtent-radius-1 ||
+            WorldContent::UrbanFootprintClearance(city,float(parcel.x),float(parcel.y))<radius+.5f ||
+            WorldContent::WithinCoastalSetback(float(parcel.x),float(parcel.y),1.42f*(radius+.5f)))continue;
+        for(int oy=y0;oy<=y1 && clear;++oy)
+            for(int ox=x0;ox<=x1;++ox) {
+                const int cell=(parcel.y+oy+kExtent)*kSide+parcel.x+ox+kExtent;
+                if(reserved[cell] || m_FacilityFootprints[cell] || m_FacilityAccess[cell] ||
+                   m_ProtectedRoads[cell] || m_RiverRoadLandings[cell] ||
+                   GetBaseTerrain(parcel.x+ox,parcel.y+oy)==Terrain::Water ||
+                   GetBaseTerrain(parcel.x+ox,parcel.y+oy)==Terrain::Mountain) {clear=false;break;}
+            }
         for(int step=1;step<parcel.roadDistance && clear;++step)
             if(reserved[(parcel.y+parcel.facingY*step+kExtent)*kSide+
                 parcel.x+parcel.facingX*step+kExtent]) clear=false;
@@ -794,16 +984,19 @@ void PrototypeWorld::InitializeExploration()
         m_BuildingCenters[center]=int(m_Buildings.size());
         m_Buildings.push_back(parcel);
         m_Buildings.back().number=10001+int(m_Buildings.size()-1)*2;
-        for(int oy=-1;oy<=1;++oy)
-            for(int ox=-1;ox<=1;++ox)
+        for(int oy=y0;oy<=y1;++oy)
+            for(int ox=x0;ox<=x1;++ox)
             {
                 const int cell=(parcel.y+oy+kExtent)*kSide+
                     parcel.x+ox+kExtent;
                 reserved[cell]=1;
-                if(ox!=parcel.facingX || oy!=parcel.facingY)
+                if(WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY,
+                    WorldContent::TilesToMetres(float(ox)),WorldContent::TilesToMetres(float(oy)),WorldContent::kTileMetres*.5f))
                     m_BuildingFootprints[cell]=1;
+                else {m_BuildingAccess[cell]=1;m_Terrain[cell]=Terrain::Rubble;}
             }
-        for(int step=1;step<parcel.roadDistance;++step)
+        const int entranceStep=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+        for(int step=entranceStep;step<parcel.roadDistance;++step)
         {
             const int cell=(parcel.y+parcel.facingY*step+kExtent)*kSide+
                 parcel.x+parcel.facingX*step+kExtent;
@@ -845,6 +1038,7 @@ void PrototypeWorld::InitializeExploration()
                 if(ground!=Terrain::Road && roadNeighbors>0 &&
                     (ground==Terrain::Ruin || ground==Terrain::Rubble ||
                      ground==Terrain::Field) &&
+                    !WorldContent::WithinCoastalSetback(float(x),float(y),.75f) &&
                     !m_BuildingFootprints[cell] &&
                     !m_FacilityFootprints[cell] &&
                     !IsRiverWater(float(x),float(y)))
@@ -908,7 +1102,8 @@ void PrototypeWorld::InitializeExploration()
             m_RoadPaintSegments.push_back({sx,sy,half,alongX,nearJunction,crossing});
             if(crossing) m_CrosswalkTiles[cell]=1;
         }
-    // Continue dashed lane guidance through measured T and four-arm junctions.
+    // Measure T and four-arm junction interiors; no road paint belongs here.
+    m_JunctionTiles.assign(kSide*kSide,0);
     {
         std::vector<int> xPaint(kSide*kSide,-1),yPaint(kSide*kSide,-1);
         for(size_t i=0;i<m_RoadPaintSegments.size();++i) {
@@ -942,19 +1137,22 @@ void PrototypeWorld::InitializeExploration()
                 return (std::min)(m_RoadPaintSegments[a].halfWidth,m_RoadPaintSegments[b].halfWidth);
             };
             const float halfX=armWidth(back,front),halfY=armWidth(left,right);
-            for(int direction=0;direction<2;++direction) {
-                if(direction==0 && !horizontalThrough) continue;
-                if(direction==1 && !verticalThrough) continue;
-                const float reach=direction?halfY:halfX;
-                const float width=direction?halfX:halfY;
-                for(int step=-int(ceilf(reach));step<=int(ceilf(reach));++step) {
-                    if(abs(float(step))+0.5f>reach) continue;
-                    if(!asphalt(x+(direction?0:step),y+(direction?step:0))) continue;
-                    m_RoadPaintSegments.push_back({float(x)+(direction?0.f:float(step)),
-                        float(y)+(direction?float(step):0.f),width,!direction,false,0,true});
+            for(int dy=-int(floorf(halfY));dy<=int(floorf(halfY));++dy)
+                for(int dx=-int(floorf(halfX));dx<=int(floorf(halfX));++dx) {
+                    const int tx=x+dx,ty=y+dy;
+                    if(asphalt(tx,ty)) m_JunctionTiles[(ty+kExtent)*kSide+tx+kExtent]=1;
                 }
-            }
         }
+    }
+    m_CrosswalkTiles.assign(kSide*kSide,0);
+    for(auto& paint:m_RoadPaintSegments) {
+        const int x=int(floorf(paint.x+.5f)),y=int(floorf(paint.y+.5f));
+        const int cell=(y+kExtent)*kSide+x+kExtent;
+        if(m_JunctionTiles[cell]) {
+            paint.nearJunction=true;paint.crossingDirection=0;
+        }
+        if(paint.crossingDirection)
+            m_CrosswalkTiles[(int(floorf(paint.y))+kExtent)*kSide+int(floorf(paint.x))+kExtent]=1;
     }
     m_StreetPropTiles.assign(kSide*kSide,0);
     for(int y=-kExtent+3;y<=kExtent-3;++y)
@@ -969,7 +1167,18 @@ void PrototypeWorld::InitializeExploration()
     // The terrain tiles remain authoritative for navigation; spans are the
     // visual surface and railing path, including smoothed diagonal edges.
     m_BridgeRunTiles.assign(kSide*kSide,0);
+    m_BridgeApproachPaving.assign(kSide*kSide,0);
     m_BridgeSpans.clear();
+    struct RoadSection { float center=0.f,halfWidth=0.f; };
+    std::vector<std::vector<size_t>> roadPaintByStation[2] = {
+        std::vector<std::vector<size_t>>(kSide),std::vector<std::vector<size_t>>(kSide)};
+    for(size_t i=0;i<m_RoadPaintSegments.size();++i) {
+        const auto& paint=m_RoadPaintSegments[i];
+        const int station=int(paint.alongX?paint.x:paint.y);
+        roadPaintByStation[paint.alongX][station+kExtent].push_back(i);
+    }
+    std::vector<unsigned char> replacedBridgePaint(m_RoadPaintSegments.size(),0);
+    std::vector<RoadPaintSegment> bridgePaint;
     std::vector<unsigned char> bridgeVisited(kSide*kSide,0);
     const int neighbor[]={1,-1,kSide,-kSide};
     for(int y=-kExtent+3;y<=kExtent-3;++y)
@@ -1008,6 +1217,7 @@ void PrototypeWorld::InitializeExploration()
             if(first==last) continue;
             const int count=last-first+1;
             std::vector<float> low(count,10000.f),high(count,-10000.f);
+            std::vector<int> roadLow(count,kExtent),roadHigh(count,-kExtent),roadClass(count,0);
             for(int cell:component)
             {
                 const int px=cell%kSide-kExtent,py=cell/kSide-kExtent;
@@ -1015,22 +1225,178 @@ void PrototypeWorld::InitializeExploration()
                 const float lateral=float(alongX?py:px);
                 low[index]=(std::min)(low[index],lateral-0.5f);
                 high[index]=(std::max)(high[index],lateral+0.5f);
+                if(m_RoadClasses[cell]) {
+                    roadLow[index]=(std::min)(roadLow[index],int(lateral));
+                    roadHigh[index]=(std::max)(roadHigh[index],int(lateral));
+                    roadClass[index]=(std::max)(roadClass[index],int(m_RoadClasses[cell]));
+                }
                 m_BridgeRunTiles[cell]=1;
+            }
+            const auto roadAt=[&](int station,int lateral) {
+                return alongX?asphalt(station,lateral):asphalt(lateral,station);
+            };
+            const auto tileAt=[&](int station,int lateral) {
+                return alongX?GetTerrain(station,lateral):GetTerrain(lateral,station);
+            };
+            const auto bridgeCell=[&](int station,int lateral) {
+                const int x=alongX?station:lateral,y=alongX?lateral:station;
+                return (y+kExtent)*kSide+x+kExtent;
+            };
+            const auto supportsRoadSection=[&](int station,const RoadSection& section) {
+                const int low=int(std::ceil(section.center-section.halfWidth));
+                const int high=int(std::floor(section.center+section.halfWidth));
+                for(int lateral=low;lateral<=high;++lateral)
+                    if(!roadAt(station,lateral)) return false;
+                return true;
+            };
+            std::vector<RoadSection> sections(count);
+            for(int begin=0;begin<count;) {
+                if(!roadClass[begin]) { ++begin;continue; }
+                int end=begin;
+                while(end+1<count && roadClass[end+1]) ++end;
+                int wetLow=roadLow[begin],wetHigh=roadHigh[begin];
+                for(int index=begin;index<=end;++index) {
+                    wetLow=(std::min)(wetLow,roadLow[index]);
+                    wetHigh=(std::max)(wetHigh,roadHigh[index]);
+                }
+                const RoadSection wetSection={(wetLow+wetHigh)*.5f,(wetHigh-wetLow+1)*.5f};
+                struct Approach { RoadSection section;int distance; };
+                std::vector<Approach> approaches[2];
+                for(int bank=0;bank<2;++bank) for(int distance=1;distance<=8;++distance) {
+                    const int approachStation=first+(bank==0?begin-distance:end+distance);
+                    if(std::abs(approachStation)>=kExtent) break;
+                    for(size_t paintIndex:roadPaintByStation[alongX][approachStation+kExtent]) {
+                        const auto& paint=m_RoadPaintSegments[paintIndex];
+                        if(paint.nearJunction || paint.crossingDirection) continue;
+                        const float center=alongX?paint.y:paint.x;
+                        if(center-paint.halfWidth>wetLow-.5f || center+paint.halfWidth<wetHigh+.5f) continue;
+                        const int middle=int(floorf(center+.5f));
+                        if(tileAt(approachStation,middle)!=Terrain::Road) continue;
+                        bool connected=true;
+                        for(int along=(std::min)(first+begin,approachStation);
+                            along<=(std::max)(first+end,approachStation);++along) {
+                            if(!roadAt(along,middle)) { connected=false;break; }
+                        }
+                        const RoadSection section={center,paint.halfWidth};
+                        for(int index=begin;connected && index<=end;++index)
+                            connected=supportsRoadSection(first+index,section);
+                        if(connected) approaches[bank].push_back({section,distance});
+                    }
+                }
+                RoadSection deck=wetSection;
+                float bestCost=(std::numeric_limits<float>::max)();
+                for(int bank=0;bank<2;++bank) for(const auto& approach:approaches[bank]) {
+                    int oppositeDistance=10;
+                    for(const auto& opposite:approaches[1-bank]) {
+                        if(approach.section.center!=opposite.section.center ||
+                           approach.section.halfWidth!=opposite.section.halfWidth) continue;
+                        oppositeDistance=opposite.distance;
+                        break;
+                    }
+                    // Prefer the continuous cross-section recorded on both banks.
+                    const float cost=approach.distance+oppositeDistance+
+                        std::abs(approach.section.center-wetSection.center)*2.f+
+                        std::abs(approach.section.halfWidth-wetSection.halfWidth);
+                    if(cost<bestCost) { deck=approach.section;bestCost=cost; }
+                }
+                for(int index=begin;index<=end;++index) sections[index]=deck;
+                // Carry the road section through each straight land approach.
+                // Surplus pavement becomes sidewalk up to the next crossing or junction.
+                for(int direction:{-1,1}) for(int station=first+(direction<0?begin:end)+direction;
+                    std::abs(station)<kExtent;station+=direction) {
+                    if(std::abs(station)>=kExtent || tileAt(station,int(floorf(deck.center+.5f)))!=Terrain::Road ||
+                       !supportsRoadSection(station,deck)) break;
+                    size_t match=m_RoadPaintSegments.size();
+                    float closest=deck.halfWidth;
+                    for(size_t paintIndex:roadPaintByStation[alongX][station+kExtent]) {
+                        const auto& paint=m_RoadPaintSegments[paintIndex];
+                        const float lateral=std::abs((alongX?paint.y:paint.x)-deck.center);
+                        if(lateral<closest) {match=paintIndex;closest=lateral;}
+                    }
+                    if(match==m_RoadPaintSegments.size()) break;
+                    const auto& paint=m_RoadPaintSegments[match];
+                    if(paint.nearJunction || paint.crossingDirection || replacedBridgePaint[match]) break;
+                    if(closest==0.f && paint.halfWidth==deck.halfWidth) continue;
+                    const float center=alongX?paint.y:paint.x;
+                    const int firstPaved=int(std::ceil(center-paint.halfWidth));
+                    const int lastPaved=int(std::floor(center+paint.halfWidth));
+                    const float lowEdge=deck.center-deck.halfWidth,highEdge=deck.center+deck.halfWidth;
+                    bool ordinaryStreet=true;
+                    // Crossing and stop-line polygons extend beyond the marked row.
+                    for(int adjacent:{station-1,station+1}) {
+                        for(size_t paintIndex:roadPaintByStation[alongX][adjacent+kExtent]) {
+                            const auto& stripe=m_RoadPaintSegments[paintIndex];
+                            const float stripeCenter=alongX?stripe.y:stripe.x;
+                            if(stripe.crossingDirection && std::abs(stripeCenter-center)<paint.halfWidth) {
+                                ordinaryStreet=false;
+                                break;
+                            }
+                        }
+                    }
+                    if(!ordinaryStreet) break;
+                    for(int lateral=firstPaved;lateral<=lastPaved;++lateral) {
+                        const int cell=bridgeCell(station,lateral);
+                        if(tileAt(station,lateral)!=Terrain::Road || m_JunctionTiles[cell] || m_RailTiles[cell]) {
+                            ordinaryStreet=false;
+                            break;
+                        }
+                    }
+                    if(!ordinaryStreet) break;
+                    for(int lateral=firstPaved;lateral<=lastPaved;++lateral)
+                        if(lateral<lowEdge || lateral>highEdge)
+                            m_BridgeApproachPaving[bridgeCell(station,lateral)]=1;
+                    replacedBridgePaint[match]=1;
+                    bridgePaint.push_back({alongX?float(station):deck.center,
+                        alongX?deck.center:float(station),deck.halfWidth,alongX,false,0,false,true});
+                }
+                begin=end+1;
             }
             for(int index=0;index<count;++index)
             {
                 // A four-connected component cannot skip an axis column.
-                const float lowerA=index==0?low[index]:
+                float lowerA=index==0?low[index]:
                     (low[index-1]+low[index])*0.5f-0.30f;
-                const float upperA=index==0?high[index]:
+                float upperA=index==0?high[index]:
                     (high[index-1]+high[index])*0.5f+0.30f;
-                const float lowerB=index==count-1?low[index]:
+                float lowerB=index==count-1?low[index]:
                     (low[index]+low[index+1])*0.5f-0.30f;
-                const float upperB=index==count-1?high[index]:
+                float upperB=index==count-1?high[index]:
                     (high[index]+high[index+1])*0.5f+0.30f;
                 const float axisA=float(first+index)-0.5f;
                 const float axisB=float(first+index)+0.5f;
                 BridgeSpan span={};
+                span.vehicle=roadClass[index]!=0;
+                span.shoulderSides=3u;
+                if(span.vehicle) {
+                    const auto profile=sections[index];
+                    lowerA=lowerB=profile.center-profile.halfWidth;
+                    upperA=upperB=profile.center+profile.halfWidth;
+                    const int station=first+index;
+                    // Keep deck rails and optical strips out of live road arms.
+                    const int outerLow=int(std::ceil(lowerA-.5f));
+                    const int outerHigh=int(std::floor(upperA+.5f));
+                    for(int step=-1;step<=1;++step) {
+                        if(roadAt(station+step,outerHigh) && !m_BridgeApproachPaving[bridgeCell(station+step,outerHigh)])
+                            span.shoulderSides&=~1u;
+                        if(roadAt(station+step,outerLow) && !m_BridgeApproachPaving[bridgeCell(station+step,outerLow)])
+                            span.shoulderSides&=~2u;
+                    }
+                    const float paintX=alongX?float(station):profile.center;
+                    const float paintY=alongX?profile.center:float(station);
+                    const int paintCell=(int(floorf(paintY+.5f))+kExtent)*kSide+
+                        int(floorf(paintX+.5f))+kExtent;
+                    bool nearJunction=m_JunctionTiles[paintCell]!=0;
+                    bool crossing=false;
+                    for(size_t paintIndex:roadPaintByStation[alongX][station+kExtent]) {
+                        const auto& paint=m_RoadPaintSegments[paintIndex];
+                        const float center=alongX?paint.y:paint.x;
+                        if(std::abs(center-profile.center)>=(std::min)(paint.halfWidth,profile.halfWidth)) continue;
+                        if(paint.crossingDirection) { crossing=true;continue; }
+                        nearJunction=nearJunction || paint.nearJunction;
+                        replacedBridgePaint[paintIndex]=1;
+                    }
+                    if(!crossing) bridgePaint.push_back({paintX,paintY,profile.halfWidth,alongX,nearJunction,0,true});
+                }
                 if(alongX)
                 {
                     const float points[]={axisB,upperB,axisB,lowerB,
@@ -1047,6 +1413,13 @@ void PrototypeWorld::InitializeExploration()
                 m_BridgeSpans.push_back(span);
             }
         }
+    if(!bridgePaint.empty()) {
+        size_t retained=0;
+        for(size_t i=0;i<m_RoadPaintSegments.size();++i)
+            if(!replacedBridgePaint[i]) m_RoadPaintSegments[retained++]=m_RoadPaintSegments[i];
+        m_RoadPaintSegments.resize(retained);
+        m_RoadPaintSegments.insert(m_RoadPaintSegments.end(),bridgePaint.begin(),bridgePaint.end());
+    }
     // Attach people to the actual shared facilities after terrain and access
     // paths have been finalized. Each resident owns an independent goal/state.
     for(int city=0;city<10;++city) {
@@ -1058,7 +1431,7 @@ void PrototypeWorld::InitializeExploration()
                site.district>=m_Cities[city].firstDistrict+m_Cities[city].districtCount) continue;
             const float dx=float(site.x-m_Cities[city].x),dy=float(site.y-m_Cities[city].y);
             const float distance=dx*dx+dy*dy;
-            if(site.type==23 && distance<best) {
+            if(site.type==TypeId(FacilityType::PublicShelter) && distance<best) {
                 best=distance;village.square=i;village.hubX=site.x;village.hubY=site.y;
             }
         }
@@ -1070,7 +1443,7 @@ void PrototypeWorld::InitializeExploration()
                site.district>=m_Cities[city].firstDistrict+m_Cities[city].districtCount) continue;
             const float dx=float(site.x-village.hubX),dy=float(site.y-village.hubY);
             const float distance=dx*dx+dy*dy;
-            if(site.type==21 && distance<best) {best=distance;village.storage=i;}
+            if(site.type==TypeId(FacilityType::CommonStorage) && distance<best) {best=distance;village.storage=i;}
         }
         best=1e30f;
         for(int i=0;i<int(m_Facilities.size());++i) {
@@ -1079,7 +1452,7 @@ void PrototypeWorld::InitializeExploration()
                site.district>=m_Cities[city].firstDistrict+m_Cities[city].districtCount) continue;
             const float dx=float(site.x-village.hubX),dy=float(site.y-village.hubY);
             const float distance=dx*dx+dy*dy;
-            if(site.type==22 && distance<best) {best=distance;village.kitchen=i;}
+            if(site.type==TypeId(FacilityType::FoodProcessing) && distance<best) {best=distance;village.kitchen=i;}
         }
         m_Villages.push_back(village);
         for(int role=0;role<3;++role) {
@@ -1115,12 +1488,6 @@ void PrototypeWorld::InitializeExploration()
     RefreshLocation();
 }
 
-PrototypeWorld::Terrain PrototypeWorld::GetTerrain(int x,int y) const
-{
-	if(x<=-kExtent+2 || x>=kExtent-2 || y<=-kExtent+2 || y>=kExtent-2) return Terrain::Rubble;
-	return m_Terrain.empty()?GetBaseTerrain(x,y):m_Terrain[(y+kExtent)*kSide+x+kExtent];
-}
-
 int PrototypeWorld::FacilityAt(int x,int y) const
 {
 	if(std::abs(x)>kExtent || std::abs(y)>kExtent) return -1;
@@ -1129,6 +1496,7 @@ int PrototypeWorld::FacilityAt(int x,int y) const
 
 int PrototypeWorld::FindNearbyFacility() const
 {
+	if(m_Interior.model>=0) return -1;
 	int nearest=-1; float best=3.5f;
 	const int px=int(std::floor(m_PlayerX)),py=int(std::floor(m_PlayerY));
 	for(int y=py-22;y<=py+22;++y) for(int x=px-22;x<=px+22;++x)
@@ -1136,7 +1504,7 @@ int PrototypeWorld::FindNearbyFacility() const
 		const int i=FacilityAt(x,y);
 		if(i<0) continue;
 		const Facility& site=m_Facilities[i];
-		const float distance=hypotf(m_PlayerX-site.x,m_PlayerY-(site.y-WorldContent::FacilityParcelRadius(site.type)-1));
+		const float distance=hypotf(m_PlayerX-site.x-WorldContent::FacilityAccessOffset(site.type).x,m_PlayerY-site.y-WorldContent::FacilityAccessOffset(site.type).y);
 		if(distance<best) { best=distance; nearest=i; }
 	}
 	return nearest;
@@ -1172,13 +1540,24 @@ std::string PrototypeWorld::InspectionText(const Facility& site) const
 
 void PrototypeWorld::InspectFacility()
 {
+    if(NearWaterPoint() && (!m_WaterInspected || FindNearbyFacility()<0)) {
+        m_WaterInspected=true;
+        SetDialogue("[공동 급수] 주민들이 채워 둔 식수 탱크입니다. 원수와 따로 보관합니다. 남은 식수 "+
+                    std::to_string(m_WaterServings)+"회분 · F 마시기\n"+PumpNote());
+        return;
+    }
+	if(m_Interior.model>=0) {
+		SetDialogue(InteriorLocationText()+"\n열린 출입구는 걸어서 통과할 수 있습니다.");
+		return;
+	}
 	const int index=FindNearbyFacility();
 	if(index<0)
 	{
         const int building=FindNearbyBuilding();
         if(building>=0) {
             const auto& parcel=m_Buildings[building];
-            OpenInspectionText("[건물] 폐허 건물\n[유형] 용도 미상\n[위치] "+BuildingAddress(parcel)+
+            const std::string typeName=kSites[parcel.appearance].name;
+            OpenInspectionText("[건물] "+typeName+"\n[유형] "+typeName+"\n[위치] "+BuildingAddress(parcel)+
                 "\n[자원] 미조사\n[지식] 외형만 확인\n[자료] 쪽길 연결 · 입구 접근 가능\n[행동] H 가까운 주소");
             return;
         }
@@ -1216,7 +1595,9 @@ void PrototypeWorld::StudyFacility()
 	}
 	Facility& site=m_Facilities[index];
 	const SiteInfo& info=kSites[site.type];
-	if(site.studied) { SetDialogue("[자료 학습] 이미 학습한 자료입니다."); return; }
+	const std::string serviceLog=index==m_LocalWorkshop?
+        "\n[급수대 정비 기록] 밀폐 식수 비축조와 탱크 사이의 수동 펌프. 나무 손잡이가 갈라지면 목재 2개로 교체한다. 급수대에서 Enter로 상태를 대조한다.":"";
+    if(site.studied) { SetDialogue("[자료 학습] 이미 학습한 자료입니다."+serviceLog); return; }
 	const int prerequisite=kPrerequisites[info.domain];
 	if(prerequisite>=0 && m_Knowledge[prerequisite]==0)
 	{
@@ -1225,10 +1606,15 @@ void PrototypeWorld::StudyFacility()
 	}
 	site.studied=true;
 	m_Knowledge[info.domain]=(std::min)(2,m_Knowledge[info.domain]+1);
-	if(site.type==6) m_KnowsMorse=true;
-	if(site.type==1 || site.type==48) m_KnowsEnglish=true;
+	const bool morse=site.type==TypeId(FacilityType::TelecomExchangeControlStation) ||
+        site.type==TypeId(FacilityType::PublicBroadcastWarningStation);
+    const bool english=site.type==TypeId(FacilityType::EducationArchive) ||
+        site.type==TypeId(FacilityType::NationalArchive);
+	if(morse) m_KnowsMorse=true;
+	if(english) m_KnowsEnglish=true;
 	SetDialogue("[자료 학습] "+std::string(info.material)+"\n"+kDomains[info.domain]+" 지식: "+kLevels[m_Knowledge[info.domain]]+
-		(site.type==6?" · 모스 해독 가능":"")+((site.type==1 || site.type==48)?" · 기초 영어 해석 가능":"")+
+		(morse?" · 모스 해독 가능":"")+(english?" · 기초 영어 해석 가능":"")+
+        (site.type==TypeId(FacilityType::FabricationRepairWorkshop)?"\n작물 보관 상자 도면 · 목재 4개로 L 제작":"")+serviceLog+
 		"\nQ 시설 정보 확인");
 }
 
@@ -1254,8 +1640,23 @@ void PrototypeWorld::NextDialoguePage()
 		m_DialogueText+=L"["+std::to_wstring(m_DialoguePage+1)+L"/"+std::to_wstring(m_DialoguePages.size())+L"] Space: 다음 자막";
 	m_DialogueRemaining=(std::min)(12.f,(std::max)(5.f,static_cast<float>(m_DialogueText.size())*0.055f));
 }
+std::string PrototypeWorld::InteriorLocationText() const
+{
+    const std::string prefix="[실내 · "+std::to_string(m_PlayerFloor+1)+"층] ";
+    if(m_Interior.facility) {
+        const auto& site=m_Facilities[m_Interior.index];
+        return prefix+FacilitySignText(site)+"\n"+FacilityAddress(site);
+    }
+    const auto& parcel=m_Buildings[m_Interior.index];
+    return prefix+kSites[parcel.appearance].name+"\n"+BuildingAddress(parcel);
+}
+
 void PrototypeWorld::RefreshLocation()
 {
+    if(m_Interior.model>=0) {
+        m_LocationText=InteriorLocationText();
+        return;
+    }
     const int nearby=FindNearbyFacility();
     if(nearby>=0)
     {
@@ -1268,18 +1669,23 @@ void PrototypeWorld::RefreshLocation()
     for(size_t i=0;i<m_Facilities.size();++i)
     {
         const Facility& site=m_Facilities[i];
-        const float dx=m_PlayerX-site.x,dy=m_PlayerY-(site.y-WorldContent::FacilityParcelRadius(site.type)-1);
+        const float dx=m_PlayerX-site.x-WorldContent::FacilityAccessOffset(site.type).x,dy=m_PlayerY-site.y-WorldContent::FacilityAccessOffset(site.type).y;
         const float distance=dx*dx+dy*dy;
         if(distance<best) { best=distance; nearest=int(i); }
     }
     int building=-1;
     for(size_t i=0;i<m_Buildings.size();++i) {
         const auto& b=m_Buildings[i];
-        const float dx=m_PlayerX-b.x-b.facingX,dy=m_PlayerY-b.y-b.facingY;
+        const int step=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+        const float dx=m_PlayerX-b.x-b.facingX*step,dy=m_PlayerY-b.y-b.facingY*step;
         const float distance=dx*dx+dy*dy;
         if(distance<best) {best=distance;building=int(i);}
     }
-    if(building>=0) {m_LocationText="[가까운 주소]\n"+BuildingAddress(m_Buildings[building]);return;}
+    if(building>=0) {
+        const auto& parcel=m_Buildings[building];
+        m_LocationText="[가까운 주소]\n"+std::string(kSites[parcel.appearance].name)+"\n"+BuildingAddress(parcel);
+        return;
+    }
     m_LocationText=nearest>=0?"[가까운 주소]\n"+FacilityAddress(m_Facilities[nearest]):
         "[가까운 주소] 등록된 주소가 없습니다.";
 }
@@ -1320,6 +1726,13 @@ void PrototypeWorld::PrintGeneratedNpcDialogue()
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다.");return;}
 	Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
+	const std::string news=FacilityAddress(site)+" · "+reports[turn%8];
+	auto& known=m_Residents[npc].knownNews;
+	if(std::find(known.begin(),known.end(),news)==known.end()) {
+		if(known.size()>=20) known.erase(known.begin());
+		known.push_back(news);
+	}
+	RecordMonitorEvent(person.village,"news","주민 전언: "+news,MonitoringDistrictAt(person.worldX,person.worldY,person.village));
 	site.reported=true;
 	SetDialogue("["+std::string(names[npc%12])+" · "+roles[person.role]+" · "+bond+"] 목표: "+
 		(person.role==0?"보급 확보":person.role==1?"식량 유지":"공개 지식 개선")+"\n"+
@@ -1367,375 +1780,22 @@ void PrototypeWorld::ReceiveMorse()
 	SetDialogue(result);
 }
 
-void PrototypeWorld::DrawFacility(const Facility& site,float sx,float sy)
+void PrototypeWorld::DrawFacility(int index,float sx,float sy)
 {
-	float px,py;
-	WorldToScreen(m_PlayerX,m_PlayerY,&px,&py);
-	float alpha=1.f;
-	const int appearance=kSites[site.type].appearance;
-	const float shade=0.025f*(site.district%3);
-    if(m_Renderer->HasPhotoAssets())
-    {
-        const auto visual=WorldContent::FacilityVisualForType(site.type,
-            WorldHash(m_WorldSeed^unsigned(site.district*701+site.type*109))+unsigned(site.number/2+site.x*17+site.y*31),site.developmentStage);
-        const int layer=visual.layer,quadrant=visual.quadrant;
-        const float baseWidth=visual.width,baseHeight=visual.height;
-        const auto& physical=WorldContent::kFacilityArtRules[site.type];
-        const float groundDepth=(physical.lengthMeters+physical.widthMeters)*4.f;
-        const float frontY=sy-groundDepth*0.5f;
-        const float width=baseWidth;
-        const float height=baseHeight;
-        const bool mirror=layer==24;
-        alpha=m_PlayerX+m_PlayerY>float(site.x+site.y)+.05f &&
-            m_Renderer->SpriteCoversPlayer(layer,quadrant,sx,frontY,width,height,mirror,px,py-4.f)?.38f:1.f;
-        // A broad directional shadow and a tight contact shadow share
-        // the same upper-left daylight as the street props.
-        m_Renderer->DrawGroundShadow(sx+width*0.13f,sy-4.f,
-            width*0.81f,groundDepth*0.62f,0.25f*alpha);
-        m_Renderer->DrawGroundShadow(sx+8.f,sy-3.f,
-            width*0.76f,groundDepth*0.45f,0.66f*alpha);
-        const float tint=0.86f+0.10f*float((site.type*5)%9)/8.f;
-        m_Renderer->DrawSprite(layer,quadrant,sx,frontY,
-            width,height,tint,alpha,mirror);
-        return;
-    }
-    // A cast shadow and raised footprint anchor the facade to the ground.
-    m_Renderer->DrawDiamond(sx+18,sy-13,146,47,0.025f,0.04f,0.05f,0.38f*alpha);
-	m_Renderer->DrawDiamond(sx,sy,130,64,0.12f,0.18f+shade,0.21f,alpha);
-	if(appearance==0) DrawLandscapeLandmark(0,sx,sy);
-	else if(appearance==4) DrawLandscapeLandmark(1,sx,sy);
-	else if(appearance==2) DrawLandscapeLandmark(2,sx,sy);
-	else if(appearance==6 || appearance==11)
-	{
-		// Relay tower / observatory dish.
-		m_Renderer->DrawLine(sx-24,sy,sx-5,sy+150,7,0.29f,0.38f,0.42f,alpha);
-		m_Renderer->DrawLine(sx+24,sy,sx-5,sy+150,5,0.23f,0.32f,0.36f,alpha);
-		for(int i=0;i<4;++i)
-			m_Renderer->DrawLine(sx-19+i*4.f,sy+20+i*28.f,sx+19-i*4.f,sy+40+i*28.f,2,0.41f,0.45f,0.44f,alpha);
-		if(appearance==6)
-		{
-			for(int i=0;i<3;++i)
-				m_Renderer->DrawLine(sx-37+i*8.f,sy+105+i*19.f,sx+37-i*8.f,sy+96+i*19.f,4,0.32f,0.44f,0.48f,alpha);
-			m_Renderer->DrawCircle(sx-5,sy+153,4,8,0.74f,0.32f,0.16f,alpha);
-		}
-		else
-		{
-			m_Renderer->DrawCircle(sx+5,sy+109,37,16,0.38f,0.47f,0.48f,alpha);
-			m_Renderer->DrawCircle(sx+15,sy+120,30,16,0.13f,0.23f,0.29f,alpha);
-			m_Renderer->DrawLine(sx+6,sy+113,sx+49,sy+161,4,0.53f,0.55f,0.49f,alpha);
-		}
-	}
-	else if(appearance==8 || appearance==9)
-	{
-		// Pipe galleries / sealed biological bays.
-		for(int i=0;i<3;++i)
-		{
-			const float x=sx-40+i*36.f,y=sy+i*7.f;
-			m_Renderer->DrawRect(x,y+29,29,52,0.21f,0.31f,0.33f,alpha);
-			m_Renderer->DrawCircle(x,y+55,15,12,0.35f,0.45f,0.43f,alpha);
-			m_Renderer->DrawLine(x-10,y+14,x-10,y+45,3,appearance==9?0.45f:0.13f,0.52f,0.47f,alpha);
-			if(i<2) m_Renderer->DrawLine(x,y+5,x+36,y+12,7,0.36f,0.31f,0.24f,alpha);
-		}
-		if(appearance==9)
-		{
-			const float glass[]={sx-61,sy+7,sx+52,sy+34,sx+52,sy+103,sx-61,sy+76};
-			m_Renderer->DrawPolygon(glass,4,0.24f,0.49f,0.44f,0.2f*alpha);
-			m_Renderer->DrawLine(sx-61,sy+76,sx+52,sy+103,4,0.40f,0.47f,0.43f,alpha);
-		}
-	}
-	else if(appearance==7)
-	{
-		// Broad station canopy and a stranded capsule.
-		const float canopy[]={sx-77,sy+76,sx-24,sy+99,sx+76,sy+64,sx+31,sy+45};
-		m_Renderer->DrawPolygon(canopy,4,0.32f,0.41f,0.43f,alpha);
-		m_Renderer->DrawLine(sx-67,sy,sx-67,sy+73,6,0.25f,0.33f,0.36f,alpha);
-		m_Renderer->DrawLine(sx+56,sy,sx+56,sy+56,6,0.25f,0.33f,0.36f,alpha);
-		m_Renderer->DrawRect(sx,sy+23,90,24,0.38f,0.44f,0.43f,alpha);
-		for(int i=0;i<5;++i) m_Renderer->DrawRect(sx-34+i*17.f,sy+27,12,10,0.06f,0.17f,0.23f,alpha);
-	}
-	else if(appearance==12)
-	{
-		// Street-front kiosk: pharmacy display or fuel dispenser beneath a damaged canopy.
-		const float roof[]={sx-62,sy+55,sx-12,sy+73,sx+59,sy+52,sx+14,sy+35};
-		m_Renderer->DrawPolygon(roof,4,0.34f,0.39f,0.38f,alpha);
-		m_Renderer->DrawLine(sx-48,sy,sx-48,sy+53,4,0.28f,0.32f,0.33f,alpha);
-		m_Renderer->DrawLine(sx+44,sy,sx+44,sy+44,4,0.28f,0.32f,0.33f,alpha);
-		for(int i=0;i<3;++i)
-		{
-			m_Renderer->DrawRect(sx-30+i*30.f,sy+17,19,32,0.20f,0.29f,0.32f,alpha);
-			m_Renderer->DrawRect(sx-30+i*30.f,sy+24,12,9,0.08f,0.17f,0.21f,alpha);
-		}
-		if(site.type==15)
-		{
-			m_Renderer->DrawRect(sx,sy+58,20,5,0.58f,0.72f,0.62f,alpha);
-			m_Renderer->DrawRect(sx,sy+58,5,19,0.58f,0.72f,0.62f,alpha);
-		}
-		if(site.type==16) m_Renderer->DrawLine(sx+35,sy+27,sx+46,sy+2,3,0.10f,0.14f,0.17f,alpha);
-	}
-	else if(appearance==13)
-	{
-		// Fields or stacked growing trays; the city remains visible around them.
-		for(int row=0;row<4;++row)
-		{
-			const float y=sy+row*(site.type==56?22.f:9.f);
-			m_Renderer->DrawDiamond(sx,y,94,20,0.28f,0.24f,0.18f,alpha);
-			for(int plant=0;plant<5;++plant)
-				m_Renderer->DrawLine(sx-34+plant*17.f,y,sx-36+plant*17.f,y+7,3,0.35f,0.45f,0.25f,alpha);
-		}
-		if(site.type==56)
-		{
-			m_Renderer->DrawLine(sx-47,sy-10,sx-47,sy+81,4,0.33f,0.40f,0.39f,alpha);
-			m_Renderer->DrawLine(sx+47,sy-10,sx+47,sy+81,4,0.33f,0.40f,0.39f,alpha);
-		}
-	}
-	else if(appearance==14)
-	{
-		// Transformers, storage modules, heat exchangers and insulated bus bars.
-		for(int unit=0;unit<3;++unit)
-		{
-			const float x=sx-42+unit*40.f;
-			m_Renderer->DrawRect(x,sy+28,28,52,0.23f,0.31f,0.34f,alpha);
-			for(int fin=0;fin<4;++fin)
-				m_Renderer->DrawLine(x-10+fin*6.f,sy+8,x-10+fin*6.f,sy+45,2,0.39f,0.44f,0.43f,alpha);
-			m_Renderer->DrawLine(x,sy+54,x,sy+76,5,0.47f,0.47f,0.37f,alpha);
-		}
-		m_Renderer->DrawLine(sx-42,sy+74,sx+38,sy+74,3,0.46f,0.31f,0.20f,alpha);
-	}
-	else if(appearance==15)
-	{
-		const float shell[]={sx-65,sy,sx-48,sy+75,sx+31,sy+82,sx+65,sy+10};
-		m_Renderer->DrawPolygon(shell,4,0.24f,0.28f,0.28f,alpha);
-		m_Renderer->DrawRect(sx,sy+28,52,56,0.025f,0.055f,0.07f,alpha);
-		m_Renderer->DrawLine(sx-29,sy,sx-29,sy+58,5,0.42f,0.38f,0.29f,alpha);
-		m_Renderer->DrawLine(sx+29,sy,sx+29,sy+58,5,0.42f,0.38f,0.29f,alpha);
-		m_Renderer->DrawLine(sx-29,sy+58,sx+29,sy+58,5,0.42f,0.38f,0.29f,alpha);
-		if(site.type==39)
-		{
-			m_Renderer->DrawLine(sx-12,sy-17,sx-12,sy+19,3,0.38f,0.32f,0.23f,alpha);
-			m_Renderer->DrawLine(sx+12,sy-17,sx+12,sy+19,3,0.38f,0.32f,0.23f,alpha);
-		}
-		else m_Renderer->DrawLine(sx-1,sy,sx-1,sy+53,3,0.22f,0.32f,0.36f,alpha);
-	}
-	else if(appearance==16)
-	{
-		m_Renderer->DrawDiamond(sx,sy,136,57,0.09f,0.21f,0.26f,alpha);
-		m_Renderer->DrawLine(sx-47,sy,sx-40,sy+130,10,0.40f,0.34f,0.25f,alpha);
-		m_Renderer->DrawLine(sx-40,sy+130,sx+65,sy+141,8,0.44f,0.38f,0.27f,alpha);
-		m_Renderer->DrawLine(sx+56,sy+139,sx+56,sy+62,2,0.38f,0.42f,0.42f,alpha);
-		const float hull[]={sx-24,sy+18,sx+50,sy+7,sx+32,sy-9,sx-14,sy-5};
-		m_Renderer->DrawPolygon(hull,4,0.28f,0.35f,0.36f,alpha);
-		m_Renderer->DrawRect(sx+2,sy+22,27,19,0.32f,0.37f,0.35f,alpha);
-	}
-	else if(appearance==17)
-	{
-		m_Renderer->DrawDiamond(sx,sy,145,57,0.17f,0.22f,0.25f,alpha);
-		m_Renderer->DrawRect(sx-40,sy+65,20,130,0.25f,0.33f,0.37f,alpha);
-		m_Renderer->DrawRect(sx-40,sy+125,41,25,0.12f,0.25f,0.31f,alpha);
-		const float wing[]={sx-29,sy+27,sx+17,sy+42,sx+62,sy+22,sx+15,sy+29};
-		m_Renderer->DrawPolygon(wing,4,0.46f,0.49f,0.46f,alpha);
-		m_Renderer->DrawLine(sx+16,sy+6,sx+16,sy+57,9,0.39f,0.44f,0.44f,alpha);
-		m_Renderer->DrawLine(sx+6,sy+13,sx+27,sy+13,5,0.39f,0.44f,0.44f,alpha);
-	}
-	else if(appearance==18)
-	{
-		// Broken bridge decks remain separate; it is not a functional crossing.
-		for(int half=0;half<2;++half)
-		{
-			const float x=sx-44+half*88.f;
-			m_Renderer->DrawLine(x,sy-8,x,sy+47,12,0.26f,0.33f,0.36f,alpha);
-			m_Renderer->DrawDiamond(x,sy+48,70,28,0.40f,0.43f,0.40f,alpha);
-		}
-		m_Renderer->DrawLine(sx-14,sy+53,sx-4,sy+43,2,0.46f,0.30f,0.22f,alpha);
-	}
-	else if(appearance==19 || appearance==20)
-	{
-		for(int bench=0;bench<3;++bench)
-		{
-			const float x=sx-36+bench*36.f;
-			m_Renderer->DrawLine(x,sy,x,sy+19,4,0.34f,0.28f,0.21f,alpha);
-			m_Renderer->DrawLine(x-15,sy+23,x+15,sy+17,7,0.44f,0.33f,0.22f,alpha);
-		}
-		if(appearance==19)
-		{
-			m_Renderer->DrawRect(sx+39,sy+51,36,35,0.30f,0.29f,0.23f,alpha);
-			m_Renderer->DrawLine(sx+39,sy,sx+39,sy+34,3,0.43f,0.34f,0.23f,alpha);
-			if(site.type==22) m_Renderer->DrawCircle(sx-25,sy+23,13,12,0.24f,0.30f,0.31f,alpha);
-		}
-		else
-		{
-			m_Renderer->DrawLine(sx-21,sy+34,sx+24,sy+38,4,0.47f,0.46f,0.39f,alpha);
-			m_Renderer->DrawCircle(sx+15,sy+45,13,10,0.31f,0.36f,0.35f,alpha);
-		}
-	}
-	else if(appearance==21)
-	{
-		m_Renderer->DrawLine(sx-44,sy,sx-44,sy+174,8,0.26f,0.34f,0.38f,alpha);
-		for(int beam=0;beam<5;++beam)
-			m_Renderer->DrawLine(sx-44,sy+25+beam*30.f,sx+5,sy+35+beam*30.f,3,0.33f,0.40f,0.42f,alpha);
-		const float body[]={sx-12,sy+16,sx+21,sy+16,sx+20,sy+117,sx+5,sy+158,sx-11,sy+117};
-		m_Renderer->DrawPolygon(body,5,0.44f,0.49f,0.48f,alpha);
-		m_Renderer->DrawLine(sx-9,sy+58,sx+18,sy+58,6,0.16f,0.24f,0.29f,alpha);
-		m_Renderer->DrawLine(sx-9,sy+111,sx+18,sy+111,5,0.16f,0.24f,0.29f,alpha);
-	}	else
-	{
-		const float h=appearance==5?145.f:78.f;
-		const float wall[]={sx-55,sy,sx+25,sy-23,sx+25,sy+h-23,sx-55,sy+h};
-		const float side[]={sx+25,sy-23,sx+59,sy,sx+59,sy+h,sx+25,sy+h-23};
-		m_Renderer->DrawPolygon(wall,4,0.27f+shade,0.33f,0.35f,alpha);
-		m_Renderer->DrawPolygon(side,4,0.13f,0.22f,0.27f,alpha);
-		m_Renderer->DrawDiamond(sx+2,sy+h,114,45,0.37f,0.42f,0.40f,alpha);
-		if(appearance==5)
-		{
-			for(int row=0;row<5;++row)
-				for(int rack=0;rack<4;++rack)
-					m_Renderer->DrawRect(sx-42+rack*16.f,sy+20+row*23-rack*4,9,13,0.08f,0.28f,0.35f,alpha);
-		}
-		else if(appearance==3)
-		{
-			m_Renderer->DrawLine(sx-32,sy+20,sx-17,sy+110,12,0.43f,0.33f,0.21f,alpha);
-			m_Renderer->DrawLine(sx-17,sy+110,sx+33,sy+129,10,0.47f,0.38f,0.25f,alpha);
-			m_Renderer->DrawLine(sx+33,sy+129,sx+47,sy+102,5,0.25f,0.30f,0.32f,alpha);
-		}
-		else if(appearance==10)
-		{
-			for(int i=0;i<4;++i)
-				m_Renderer->DrawLine(sx-43+i*18.f,sy+7-i*4,sx-43+i*18.f,sy+60-i*4,8,0.13f,0.23f,0.27f,alpha);
-		}
-		else
-		{
-			for(int i=0;i<5;++i) m_Renderer->DrawRect(sx-43+i*13.f,sy+45-i*3,8,21,0.08f,0.16f,0.19f,alpha);
-			m_Renderer->DrawLine(sx-30,sy+70,sx+12,sy+59,4,0.48f,0.43f,0.27f,alpha);
-		}
-	}
-    // Type and parcel variations alter the roof silhouette and the visible facade.
-    const unsigned identity=WorldHash(m_WorldSeed^unsigned(site.x*73856093)^unsigned(site.y*19349663));
-    const int roof=site.type%7;
-    const int facade=site.type/7;
-    const float accentR=0.33f+0.06f*float(site.type%5);
-    const float accentG=0.38f+0.04f*float((site.type/5)%5);
-    const float accentB=0.38f+0.03f*float((site.type/11)%5);
-    const bool outdoor=appearance==0 || appearance==2 || appearance==4 ||
-        appearance==13 || appearance==18 || appearance==19 || appearance==20;
-    const float top=outdoor?36.f:(appearance==5 || appearance==6 || appearance==11 ||
-        appearance==17 || appearance==21?150.f:84.f);
-    const float anchorX=sx+float(int(identity%13)-6);
-    const float anchorY=sy+top;
-    // Seven roof structures combined with ten facade rhythms give every
-    // facility type a distinct architectural signature.
-    if(roof==0)
-    {
-        m_Renderer->DrawLine(anchorX-17,anchorY,anchorX-17,anchorY+23,4,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX+17,anchorY,anchorX+17,anchorY+23,4,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX-17,anchorY+23,anchorX+17,anchorY+23,4,accentR,accentG,accentB,alpha);
-    }
-    else if(roof==1)
-    {
-        m_Renderer->DrawCircle(anchorX,anchorY+13,13,12,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX,anchorY,anchorX,anchorY+30,3,0.14f,0.23f,0.26f,alpha);
-    }
-    else if(roof==2)
-    {
-        const float roofline[]={anchorX-23,anchorY,anchorX,anchorY+28,anchorX+23,anchorY};
-        m_Renderer->DrawPolygon(roofline,3,accentR,accentG,accentB,alpha);
-    }
-    else if(roof==3)
-    {
-        for(int i=0;i<3;++i)
-            m_Renderer->DrawLine(anchorX-19+i*18,anchorY,anchorX-19+i*18,anchorY+16+5*i,4,accentR,accentG,accentB,alpha);
-    }
-    else if(roof==4)
-    {
-        m_Renderer->DrawRect(anchorX,anchorY+11,44,15,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX-26,anchorY,anchorX+26,anchorY,3,0.13f,0.22f,0.24f,alpha);
-    }
-    else if(roof==5)
-    {
-        m_Renderer->DrawLine(anchorX-24,anchorY+5,anchorX+19,anchorY+21,7,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX+19,anchorY+21,anchorX+27,anchorY,3,accentR,accentG,accentB,alpha);
-    }
-    else
-    {
-        m_Renderer->DrawLine(anchorX,anchorY,anchorX,anchorY+36,4,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawLine(anchorX-16,anchorY+25,anchorX+16,anchorY+25,3,accentR,accentG,accentB,alpha);
-        m_Renderer->DrawCircle(anchorX,anchorY+36,4,8,0.73f,0.37f,0.18f,alpha);
-    }
-    if(!outdoor)
-    {
-        const int count=2+facade%4;
-        const float pitch=11.f+float(facade/4)*3.f;
-        for(int i=0;i<count;++i)
-        {
-            const float fx=sx-39+i*pitch;
-            const float fy=sy+21-float(i%2)*4.f+float(facade%3)*5.f;
-            if(facade%2==0)
-                m_Renderer->DrawRect(fx,fy,5.f+float(facade%3)*2.f,13.f+float(facade%4)*3.f,
-                    0.07f,0.17f+0.02f*float(facade%3),0.20f,alpha);
-            else
-                m_Renderer->DrawLine(fx,fy,fx+7,fy+19,2.5f,accentR,accentG,accentB,alpha);
-        }
-        m_Renderer->DrawLine(sx-46,sy+10+facade%5*6,sx+9,sy-4+facade%5*6,
-            2.5f,accentR,accentG,accentB,alpha);
-    }
-
-}
-
-void PrototypeWorld::DrawFacilitySign(const Facility& site)
-{
-    const auto resource=ResourceFor(site.type);
-    const bool available=resource.item>=0 &&
-        (site.resourceTaken<resource.stock ||
-        (resource.renewal>0 && site.resourceReadyAt>0 && m_WorldSeconds>=site.resourceReadyAt));
-    DrawAddressSign(float(site.x),float(site.y-WorldContent::FacilityParcelRadius(site.type)-1),site.number,available);
-}
-void PrototypeWorld::DrawAddressSign(float x,float y,int addressNumber,bool available)
-{
-    float ex,ey;WorldToScreen(x,y,&ex,&ey);
-    const std::string number=std::to_string(addressNumber);
-    if(m_Renderer->HasPhotoAssets())
-    {
-        const float width=(std::max)(52.f,17.f+float(number.size())*13.f);
-        m_Renderer->DrawGroundShadow(ex+2.f,ey-2.f,23.f,9.f,0.48f);
-        m_Renderer->DrawAddressSprite(addressNumber,available,ex,ey-4.f,width,56.f);
-        return;
-    }
-    else
-    {
-        m_Renderer->DrawDiamond(ex,ey,26,13,
-            available?0.26f:0.66f,available?0.72f:0.48f,
-            available?0.47f:0.21f,0.8f);
-        m_Renderer->DrawLine(ex,ey,ex,ey+29,3,0.54f,0.49f,0.34f);
-        m_Renderer->DrawRect(ex,ey+35,float(number.size())*13.f+12.f,
-            21,0.67f,0.58f,0.37f);
-        m_Renderer->DrawRect(ex,ey+35,float(number.size())*13.f+8.f,
-            17,0.05f,0.12f,0.15f);
-    }
-    const float pitch=m_Renderer->HasPhotoAssets()?11.f:13.f;
-    const float scale=m_Renderer->HasPhotoAssets()?1.12f:1.3f;
-    const float baseline=m_Renderer->HasPhotoAssets()?ey+55.f:ey+28.f;
-    const float numberLeft=ex-
-        (float(number.size()-1)*pitch+5.f*scale)*0.5f;
-    const unsigned masks[]={63,6,91,79,102,109,125,7,127,111};
-    const float lines[7][4]={{0,10,5,10},{5,10,5,5},{5,5,5,0},
-        {0,0,5,0},{0,5,0,0},{0,10,0,5},{0,5,5,5}};
-    for(size_t digit=0;digit<number.size();++digit)
-    {
-        const int value=number[digit]-'0';
-        for(int edge=0;edge<7;++edge)
-            if(masks[value]&(1<<edge))
-                m_Renderer->DrawLine(
-                    numberLeft+digit*pitch+lines[edge][0]*scale,
-                    baseline+lines[edge][1]*scale,
-                    numberLeft+digit*pitch+lines[edge][2]*scale,
-                    baseline+lines[edge][3]*scale,
-                    m_Renderer->HasPhotoAssets()?1.4f:1.7f,
-                    0.94f,0.78f,0.43f);
+    const auto& site=m_Facilities[index];
+    const int model=ModularBuildings::ForFacility(site.type);
+    m_Renderer->DrawBuildingModel(model,sx,sy,0,-1,
+        {WorldContent::TilesToMetres(m_PlayerX-site.x),WorldContent::TilesToMetres(m_PlayerY-site.y),
+         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,true));
+    if(site.crateCount>0) {
+        const auto access=WorldContent::FacilityAccessOffset(site.type);
+        float x,y;
+        WorldToScreen(float(site.x+access.x),float(site.y+access.y),&x,&y);
+        m_Renderer->DrawRect(x+10,y+5,18,12,.42f,.25f,.11f);
+        m_Renderer->DrawRect(x+10,y+9,20,3,.69f,.46f,.24f);
     }
 }
 
-namespace {
-const char* kResourceNames[]={"목재","석재","고철","광석","원수","작물","식물 섬유","점토","약초",
-    "의료 소모품","전자부품","기계부품","연료","건설자재","기록 매체","수산물","에너지 셀"};
-}
 PrototypeWorld::ResourceRule PrototypeWorld::ResourceFor(int type) const
 {
     if(type<0 || type>=int(WorldContent::kSiteTypeCount))
@@ -1763,6 +1823,7 @@ std::string PrototypeWorld::ResourceStatus(const Facility& site) const
 }
 void PrototypeWorld::GatherResource()
 {
+    if(m_Interior.model>=0) return;
     const int index=FindNearbyFacility();
     if(index<0) { SetDialogue("[채집] 주소판이 있는 시설 입구로 이동하세요. Q 조사 / B 배낭"); return; }
     Facility& site=m_Facilities[index];
@@ -1776,7 +1837,7 @@ void PrototypeWorld::GatherResource()
     }
     if(site.resourceTaken>=rule.stock) { SetDialogue("[채집]"+ResourceStatus(site)); return; }
     const int amount=(std::min)(rule.amount,(std::min)(rule.stock-site.resourceTaken,120-ResourceLoad()));
-    if(amount<=0) { SetDialogue("[배낭] 120개 한도에 도달했습니다. 개인 주거·작업대나 공동 식량저장고에서 V로 보관하세요."); return; }
+    if(amount<=0) { SetDialogue("[배낭] 120개 한도에 도달했습니다. 제작·정비공방이나 공동비축·물류창고에서 V로 보관하세요."); return; }
     if(m_Stamina<2.f) { SetDialogue("[채집] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
     m_Resources[rule.item]+=amount;
     site.resourceTaken+=amount;
@@ -1793,14 +1854,16 @@ void PrototypeWorld::ShowResources()
     for(int item=0;item<WorldContent::kResourceTypeCount;++item)
         text+=std::string(kResourceNames[item])+" "+std::to_string(m_Resources[item])+" / "+std::to_string(m_StoredResources[item])+"\n";
     text+=m_HasGatheringTool?"기본 채굴 도구 보유\n":"기본 채굴 도구 없음 · 목재 6 + 석재 6\n";
-    text+="G 채집 · V 보관/회수 · T 도구 제작\n개인 작업대 또는 공동 저장고에서 V. 배낭이 비면 회수합니다.";
+    text+="공방 Q 조사·K 도면 학습 · L 상자 제작 · O 주민 전수 · G 채집 · V 공동 보관\n";
+    text+="G 채집 · V 보관/회수 · T 도구 제작\n제작·정비공방 또는 공동비축·물류창고에서 V. 배낭이 비면 회수합니다.";
     SetDialogue(text);
 }
 void PrototypeWorld::StoreResources()
 {
     const int index=FindNearbyFacility();
-    if(index<0 || (m_Facilities[index].type!=20 && m_Facilities[index].type!=21)) {
-        SetDialogue("[보관] 개인 주거·작업대 또는 공동 식량저장고 입구에서 V를 누르세요."); return;
+    if(index<0 || (m_Facilities[index].type!=TypeId(FacilityType::FabricationRepairWorkshop) &&
+                  m_Facilities[index].type!=TypeId(FacilityType::CommonStorage))) {
+        SetDialogue("[보관] 제작·정비공방 또는 공동비축·물류창고 입구에서 V를 누르세요."); return;
     }
     const bool deposit=ResourceLoad()>0;
     for(int item=0;item<WorldContent::kResourceTypeCount;++item) {
@@ -1813,13 +1876,218 @@ void PrototypeWorld::StoreResources()
 void PrototypeWorld::CraftGatheringTool()
 {
     const int index=FindNearbyFacility();
-    if(index<0 || (m_Facilities[index].type!=20 && m_Facilities[index].type!=24)) {
-        SetDialogue("[도구 제작] 개인 주거·작업대 또는 목공 작업장에서 T를 누르세요."); return;
+    if(index<0 || m_Facilities[index].type!=TypeId(FacilityType::FabricationRepairWorkshop)) {
+        SetDialogue("[도구 제작] 제작·정비공방 입구에서 T를 누르세요."); return;
     }
     if(m_HasGatheringTool) { SetDialogue("[도구 제작] 이미 기본 채굴 도구를 가지고 있습니다."); return; }
     if(m_Knowledge[0]<1 || m_Resources[0]<6 || m_Resources[1]<6) {
         SetDialogue("[도구 제작] 건축 기초 지식과 배낭의 목재 6개, 석재 6개가 필요합니다."); return;
     }
     m_Resources[0]-=6; m_Resources[1]-=6; m_HasGatheringTool=true;
-    SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n노출 광맥 채굴장과 폐광산 입구에서 G로 표층 광석을 얻을 수 있습니다.\n깊은 갱도나 산업용 채굴 장비는 이용할 수 없습니다.");
+    SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n채굴·광물선별장 입구에서 G로 표층 광석을 얻을 수 있습니다.");
+}
+
+std::string PrototypeWorld::PumpNote() const
+{
+    switch(m_PumpState) {
+    case PumpState::Broken:
+        if(m_LocalWorkshop>=0 && m_Facilities[m_LocalWorkshop].studied)
+            return "공방 기록 확보 · 급수대에서 Enter로 펌프 손잡이를 점검하세요.";
+        return "보충 펌프 고장 · 주황 말뚝 끝 공방에서 Q 조사 후 K로 정비 기록을 읽으세요.";
+    case PumpState::Diagnosed:
+        return "손잡이 균열 확인 · 공방에서 G로 목재를 모아 배낭에 2개를 넣고 급수대에서 Enter로 교체하세요.";
+    case PumpState::Repaired:
+        return "손잡이 교체 완료 · 탱크에 빈자리가 있을 때 Enter로 시험 가동하세요.";
+    case PumpState::Operational:
+        return "보충 펌프 정상 · Enter로 비축 식수를 옮깁니다. 비축조 잔량 "+std::to_string(m_PumpReserve)+"회분.";
+    }
+    return {};
+}
+
+void PrototypeWorld::ServiceWaterPump()
+{
+    if(!NearWaterPoint()) { SetDialogue("[급수 설비] 시작 마을의 청록 물탱크 곁에서 점검합니다."); return; }
+    if(!m_WaterInspected) { SetDialogue("[급수 설비] Q로 설비 표지를 조사하세요."); return; }
+    if(m_PumpState==PumpState::Broken) {
+        if(m_LocalWorkshop>=0 && m_Facilities[m_LocalWorkshop].studied) m_PumpState=PumpState::Diagnosed;
+        SetDialogue(PumpNote()); return;
+    }
+    if(m_PumpState==PumpState::Diagnosed) {
+        if(m_Resources[0]<2) { SetDialogue(PumpNote()); return; }
+        m_Resources[0]-=2;
+        m_PumpState=PumpState::Repaired;
+        SetDialogue(PumpNote()); return;
+    }
+    const int amount=(std::min)(2,(std::min)(8-m_WaterServings,m_PumpReserve));
+    if(amount==0) {
+        SetDialogue(m_PumpReserve==0?"[급수 설비] 비축조가 비었습니다.":"[급수 설비] 탱크가 가득 찼습니다. 식수 사용 후 가동하세요.");
+        return;
+    }
+    const int before=m_WaterServings;
+    m_WaterServings+=amount;
+    m_PumpReserve-=amount;
+    m_PumpState=PumpState::Operational;
+    SetDialogue("[급수 설비 가동] 비축조의 식수를 옮겼습니다. 탱크 "+std::to_string(before)+" → "+
+                std::to_string(m_WaterServings)+"회분. "+PumpNote());
+}
+
+void PrototypeWorld::ShowWorkshopGuide()
+{
+    std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
+        " · Q 조사 후 F 마시기. 녹색 말뚝은 재배지(Q 조사·G 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
+    if(m_WaterInspected) text+="\n[급수 설비] "+PumpNote();
+    text+="\n제작·정비공방 입구에서 Q 조사 → K 도면 학습 → G로 목재 채집 → L로 작물 보관 상자 제작.";
+    text+="\n목재 4개를 더 모아 V로 공동 보관한 뒤 같은 마을 주민 곁에서 O로 제작법을 전수하세요.";
+    text+="\n재배 시설에서 Q 조사 후 G로 작물을 채집하세요. 공방 입구에서 Shift+J로 작물을 넣고, 배낭에 작물이 없을 때 같은 키로 회수합니다.";
+    if(m_CrateWorkshop>=0) {
+        const auto& site=m_Facilities[m_CrateWorkshop];
+        text+="\n[내 공방] "+FacilityAddress(site)+" · "+DirectionTo(float(site.x),float(site.y))+
+              " · 상자 "+std::to_string(site.crateCount)+"개 · 보관 작물 "+std::to_string(site.storedCrops)+"개";
+    }
+    text+="\nF5 저장 · F9 이어하기 · Space 다음 쪽";
+    SetDialogue(text);
+}
+
+void PrototypeWorld::CraftCropCrate()
+{
+    const int index=FindNearbyFacility();
+    if(m_Interior.model>=0 || index<0 || m_Facilities[index].type!=TypeId(FacilityType::FabricationRepairWorkshop)) {
+        SetDialogue("[상자 제작] 제작·정비공방 입구에서 Q 조사, K 도면 학습 후 L로 제작합니다.");
+        return;
+    }
+    auto& workshop=m_Facilities[index];
+    if(!workshop.studied) { SetDialogue("[상자 제작] 이 공방의 도면을 Q로 조사하고 K로 학습하세요."); return; }
+    if(m_Resources[0]<kCrateWood) { SetDialogue("[상자 제작] 배낭에 목재 4개가 필요합니다."); return; }
+    m_Resources[0]-=kCrateWood;
+    ++workshop.crateCount;
+    m_CrateWorkshop=index;
+    SetDialogue("[상자 제작] 공방 입구에 작물 보관 상자를 놓았습니다. Shift+J로 작물 보관/회수. 같은 마을 주민에게 O로 전수하고 V로 공동 보관함에 목재 4개를 맡기세요.");
+}
+
+void PrototypeWorld::TeachCropCrate()
+{
+    const int index=FindNearbyResident();
+    if(m_CrateWorkshop<0) { SetDialogue("[도면 전수] 먼저 공방에서 L로 상자를 만들어 보세요."); return; }
+    if(index<0) { SetDialogue("[도면 전수] 주민 가까이에서 O를 누르세요."); return; }
+    auto& npc=m_Residents[index];
+    if(npc.village!=MonitoringCityForDistrict(m_Facilities[m_CrateWorkshop].district)) {
+        SetDialogue("[도면 전수] 마지막으로 상자를 만든 공방과 같은 마을의 주민을 찾으세요."); return;
+    }
+    if(npc.crateWorkshop>=0) {
+        SetDialogue(npc.crateOrderPending?"[주민 작업] 다음 작업 시간에 공동 목재 4개를 사용합니다.":"[주민 작업] 상자를 이미 제작했습니다. 공방 입구에서 Shift+J로 확인하세요.");
+        return;
+    }
+    npc.crateWorkshop=m_CrateWorkshop;
+    npc.crateOrderPending=true;
+    SetDialogue("[도면 전수] 주민이 제작법을 배웠습니다. 공동 목재 4개가 준비되면 다음 작업 시간에 상자 하나를 만들어 공방에 놓습니다.");
+}
+
+void PrototypeWorld::UseCropCrate()
+{
+    const int index=FindNearbyFacility();
+    if(m_Interior.model>=0 || index<0 || !m_Facilities[index].crateCount) {
+        SetDialogue("[작물 상자] 상자가 설치된 공방 입구에서 Shift+J를 누르세요."); return;
+    }
+    auto& site=m_Facilities[index];
+    const bool deposit=m_Resources[5]>0;
+    const int amount=deposit?(std::min)(m_Resources[5],site.crateCount*12-site.storedCrops):
+        (std::min)(site.storedCrops,120-ResourceLoad());
+    site.storedCrops+=deposit?amount:-amount;
+    m_Resources[5]+=deposit?-amount:amount;
+    SetDialogue("[작물 상자] "+std::to_string(site.crateCount)+"개 · 작물 "+std::to_string(site.storedCrops)+"/"+
+        std::to_string(site.crateCount*12)+" · 이번 "+(deposit?"보관 ":"회수 ")+std::to_string(amount)+"개");
+}
+
+bool PrototypeWorld::NearWaterPoint() const
+{
+    return m_Interior.model<0 && hypotf(m_PlayerX-m_WaterPoint[0],m_PlayerY-m_WaterPoint[1])<1.35f;
+}
+
+// A tile centre alone does not establish that the intervening pavement is clear.
+std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start,WalkTile goal) const
+{
+    const int left=(std::min)(start[0],goal[0])-20, top=(std::min)(start[1],goal[1])-20;
+    const int width=abs(start[0]-goal[0])+41,height=abs(start[1]-goal[1])+41;
+    auto index=[&](WalkTile p){return (p[1]-top)*width+p[0]-left;};
+    auto point=[&](int i)->WalkTile{return {{left+i%width,top+i/width}};};
+    auto remaining=[&](WalkTile p){return abs(p[0]-goal[0])+abs(p[1]-goal[1]);};
+    using Entry=std::pair<int,int>;
+    std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> pending;
+    std::vector<int> parent(width*height,-1),distance(width*height,INT_MAX);
+    const int first=index(start),last=index(goal);
+    pending.emplace(remaining(start),first);
+    distance[first]=0;
+    const int steps[][2]={{1,0},{0,1},{-1,0},{0,-1}};
+    while(!pending.empty()) {
+        const auto entry=pending.top(); pending.pop();
+        const int current=entry.second;
+        const auto from=point(current);
+        if(current==last) {
+            std::vector<WalkTile> route;
+            for(int i=last;i>=0;i=parent[i]) route.push_back(point(i));
+            std::reverse(route.begin(),route.end());
+            return route;
+        }
+        if(entry.first!=distance[current]+remaining(from)) continue;
+        for(const auto& step:steps) {
+            WalkTile next={{from[0]+step[0],from[1]+step[1]}};
+            if(next[0]<left || next[0]>=left+width || next[1]<top || next[1]>=top+height) continue;
+            const int n=index(next);
+            if(distance[n]<=distance[current]+1) continue;
+            // Prefer room on either side of a marker so a player can round a turn
+            // without having to stand on the exact centre of the tile.
+            bool clear=true,wide=true;
+            for(int sample=1;sample<=10 && clear;++sample) {
+                const float x=from[0]+step[0]*sample*.1f,y=from[1]+step[1]*sample*.1f;
+                clear=CanWalk(x,y);
+                if(clear && wide) {
+                    const float margin=.38f;
+                    wide=CanWalk(x+step[1]*margin,y+step[0]*margin) &&
+                         CanWalk(x-step[1]*margin,y-step[0]*margin);
+                }
+            }
+            const int cost=distance[current]+(wide?1:12);
+            if(!clear || cost>=distance[n]) continue;
+            parent[n]=current;
+            distance[n]=cost;
+            pending.emplace(distance[n]+remaining(next),n);
+        }
+    }
+    return {};
+}
+
+void PrototypeWorld::InitializeVillageWalk()
+{
+    const WalkTile start={{m_StartX,m_StartY}};
+    auto connect=[&](FacilityType type,int& selected,std::vector<WalkTile>& route) {
+        std::vector<std::pair<int,int>> candidates;
+        for(int i=0;i<int(m_Facilities.size());++i) {
+            const auto& site=m_Facilities[i];
+            if(site.type!=TypeId(type) || MonitoringCityForDistrict(site.district)!=m_StartCity) continue;
+            const auto access=WorldContent::FacilityAccessOffset(site.type);
+            candidates.emplace_back(abs(site.x+access.x-m_StartX)+abs(site.y+access.y-m_StartY),i);
+        }
+        std::sort(candidates.begin(),candidates.end());
+        for(const auto& candidate:candidates) {
+            const auto& site=m_Facilities[candidate.second];
+            const auto access=WorldContent::FacilityAccessOffset(site.type);
+            route=VillagePath(start,{{site.x+access.x,site.y+access.y}});
+            if(!route.empty()) {selected=candidate.second; break;}
+        }
+    };
+    connect(FacilityType::FabricationRepairWorkshop,m_LocalWorkshop,m_WorkshopPath);
+    connect(FacilityType::CropProduction,m_LocalField,m_FieldPath);
+    const auto& path=m_FieldPath.empty()?m_WorkshopPath:m_FieldPath;
+    m_WaterPoint=start;
+    if(path.size()>5) m_WaterPoint=path[3];
+    if(m_LocalWorkshop<0) return;
+    for(size_t i=0;i<m_Residents.size();++i) {
+        auto& npc=m_Residents[i];
+        if(npc.village!=m_StartCity || npc.role!=0) continue;
+        m_LocalWorker=int(i);
+        const auto station=m_WorkshopPath.back();
+        npc.worldX=npc.goalX=float(station[0]);
+        npc.worldY=npc.goalY=float(station[1]);
+        break;
+    }
 }

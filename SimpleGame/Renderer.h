@@ -1,24 +1,60 @@
-#pragma once
+﻿#pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "Dependencies\glew.h"
+#include "BackgroundRenderer.h"
+#include "WorldScale.h"
+#include "LivingBuildingModel.h"
+
+enum class WaterBody { River=2048, Coast=2049, World=2051 };
 
 class Renderer
 {
 public:
-	Renderer(int windowSizeX, int windowSizeY);
+	enum class VertexArrayState { Preserve, Owned };
+	struct SubmissionProfile
+	{
+		double batchSetupMs = 0;
+		double vaoQueryMs = 0;
+		double bufferUploadMs = 0;
+		double batchDrawMs = 0;
+		double postMs = 0;
+	};
+	Renderer(int windowSizeX, int windowSizeY, VertexArrayState vertexArrayState = VertexArrayState::Preserve);
 	~Renderer();
 
 	bool IsInitialized() const;
+	void Resize(int width,int height);
 	void BeginFrame(float elapsedSeconds);
 	void EndFrame();
-    void SetTerrainCamera(float x,float y) { m_TerrainCameraX=x; m_TerrainCameraY=y; }
+	void SetSubmissionProfile(SubmissionProfile* profile) { m_SubmissionProfile = profile; }
+	void SetBackgroundGpuQueries(const GLuint* queries) { m_BackgroundGpuQueries = queries; }
+	void SetWarmNearbyModels(bool enabled) { m_WarmNearbyModels = enabled; }
+    void SetTerrainCamera(float x,float y,float halfHeight=WorldContent::kTileHalfHeightPixels) {
+        m_TerrainCameraX=x;m_TerrainCameraY=y;m_TerrainHalfHeight=halfHeight;
+        const float ratio=halfHeight/WorldContent::kTileHalfHeightPixels;
+        m_TerrainHalfWidth=WorldContent::kTileHalfWidthPixels*ratio;
+        m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
+    }
+    void UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY);
+    void StageWorldBackground(Background::RenderMesh mesh);
+    void AdvanceWorldBackgroundUpload();
+    bool IsWorldBackgroundUploadReady() const;
+    void CommitWorldBackground(float originX,float originY);
+    void SetLandLighting(bool enabled) { m_LandLighting=enabled; }
+    void DrawWorldBackground(const Background::RenderMesh* changedMesh,const CameraProjection::Camera& camera,float hour,
+        bool surfaceReflections=false);
+    Background::RendererStats WorldBackgroundStats() const { return m_WorldBackground?m_WorldBackground->Stats():Background::RendererStats{}; }
+    void SetWorldLight(const DayLighting::State& state);
+    void ResetWorldLight() {m_WorldTint={1,1,1};m_WorldShadows=false;m_DetailedGroundShadows=false;}
+    void SetDetailedGroundShadows(bool enabled) {m_DetailedGroundShadows=enabled;}
 	void SetObjectScale(float pivotX, float pivotY, float scale);
 	void ResetObjectScale();
 	void DrawPolygon(const float* points, int pointCount, float r, float g, float b, float a = 1.f);
@@ -27,6 +63,12 @@ public:
 	void DrawLine(float startX, float startY, float endX, float endY, float thickness, float r, float g, float b, float a = 1.f);
 	void DrawCircle(float centerX, float centerY, float radius, int segments, float r, float g, float b, float a = 1.f);
     bool HasPhotoAssets() const { return m_PhotoAssetsReady; }
+    bool HasLandCover(int firstX,int firstY,int side,unsigned seed) const;
+    void SetLandCover(const unsigned char* weights,int firstX,int firstY,int side,unsigned seed);
+    void DrawLandCoverQuad(const float* points);
+    void DrawWaterQuad(const float* points,WaterBody body);
+    void DrawCoastalGroundQuad(const float* points);
+    void DrawRoadPaintQuad(const float* points,float r,float g,float b,float a);
     void DrawTexturedQuad(const float* points, const float* uv, int layer,
         float r = 1.f, float g = 1.f, float b = 1.f, float a = 1.f);
     // Edge bits follow the projected tile: +X, -Y, -X, +Y.
@@ -35,20 +77,34 @@ public:
     // The visible alpha bounds, rather than the PNG canvas, touch groundY.
     void DrawSprite(int layer, int quadrant, float centerX, float groundY,
         float width, float height, float tint = 1.f, float alpha = 1.f,
-        bool mirror = false);
+        bool mirror = false, bool groundReflection = false);
     bool SpriteCoversPlayer(int layer,int quadrant,float cx,float ground,float width,float height,
         bool mirror,float px,float py) const;
     bool HasPlayerAnimation() const { return m_PlayerAnimationReady; }
     void SetPlayerAnimation(int state,int direction,int frame);
     void SetPlayerAnimation(int state,int direction,float phase,float entryBlend=1.f);
-    void DrawPlayerSprite(float cx,float ground,float height);
+    void DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres=0);
+    void DrawPlayerShadow(float cx,float ground,float height,bool castSunShadow=true);
+    bool HasFutureProps() const {return m_FuturePropsReady;}
+    void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
     void DrawAddressSprite(int number,bool available,float cx,float ground,float width,float height);
+    bool HasLivingModel(int id) const {return LivingBuildings::Get(id)!=nullptr;}
+    bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
+        CameraProjection::Point playerRelative,LivingBuildings::Visibility visibility={});
+    bool HasBuildingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
+    bool DrawBuildingModel(int id,float centerX,float groundY,int facingX,int facingY,
+        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={}) {
+        return DrawLivingModel(id,centerX,groundY,facingX,facingY,playerRelative,visibility);
+    }
+    struct LivingModelStats {unsigned models=0,parts=0,fadedParts=0,hiddenParts=0,triangles=0;};
+    LivingModelStats ModelStats() const {return m_LivingStats;}
     void DrawGroundShadow(float centerX, float centerY,
         float width, float height, float opacity);
 
 private:
     friend struct RendererAssetTests;
-    static const int kPhotoLayerCount=50, kSpriteCellCount=164, kSpriteLayerOffset=128;
+    static const int kPhotoLayerCount=52, kSpriteCellCount=28, kSpriteLayerOffset=128;
+    static const int kReflectionLayerOffset=12288;
     static const int kPlayerCellSize=192, kPlayerFramesPerDirection=17;
     static const int kPlayerLayerCount=3*8*kPlayerFramesPerDirection;
 	struct TriangleInstance
@@ -61,9 +117,11 @@ private:
 	};
 
 	void Initialize(int windowSizeX, int windowSizeY);
+	void InitializeUniforms();
+	bool CreateVertexArrays();
 	bool ReadFile(const char* filename, std::string* target) const;
 	bool AddShader(GLuint shaderProgram, const char* shaderText, GLenum shaderType) const;
-	GLuint CompileShaders(const char* filenameVS, const char* filenameFS) const;
+	GLuint CompileShaders(const char* filenameVS, const char* filenameFS, const char* fragmentDefine = nullptr) const;
 	bool CreateFrameBuffer();
 	void SubmitTriangle(float ax, float ay, float bx, float by, float cx, float cy,
         float r, float g, float b, float a,
@@ -79,8 +137,66 @@ private:
 	void DeleteGraphicsResources();
     bool LoadPhotoAssets();
     bool LoadPlayerAnimation();
+    bool LoadFutureProps();
+    void PrepareLivingModel(int id, const LivingBuildings::Model& model);
+    void PrepareBuildingMaterials();
+    struct LivingGpuModel {GLuint vao=0,vbo=0,ebo=0,basecolor=0;GLsizei indices=0;bool opaque=true,hasInteriorOnly=false;};
+    struct LivingProgram {
+        GLuint id=0;
+        GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
+        GLint useDoorMotion=-1;
+        GLint sunStrength=-1,sunColor=-1,ambient=-1;
+        GLint hasGroundColor=-1;
+        GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
+    };
+    std::array<LivingGpuModel,LivingBuildings::Count> m_LivingGpu;
+    LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
+    struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};
+    BuildingShadowProgram m_BuildingShadowProgram;
+    struct BuildingSunProgram {GLuint id=0;GLint lightFromLocal=-1,skipPartOpacity=-1,useDoorMotion=-1;};
+    BuildingSunProgram m_BuildingSunProgram;
+    struct BuildingSunShadow {
+        GLuint texture=0;
+        int model=-1,facingX=0,facingY=0;
+        std::array<int,3> sun={};
+        std::uint64_t casterMask=0,lastUsed=0;
+        std::array<float,16> lightFromLocal={};
+        float bias=0,doorProgress=0;
+    };
+    std::array<BuildingSunShadow,16> m_BuildingShadowCache;
+    GLuint m_BuildingSunFramebuffer=0;
+    std::uint64_t m_BuildingShadowClock=0;
+    bool m_BuildingSunShadowsEnabled=true,m_BuildingSurfaceEffects=true;
+    struct BuildingLightingStats {unsigned shadowMapsRendered=0,shadowCacheHits=0,shadowCasterTriangles=0;};
+    BuildingLightingStats m_BuildingLightingStats;
+    const BuildingSunShadow* PrepareBuildingSunShadow(int id,const LivingBuildings::Model& model,
+        int facingX,int facingY,bool usePartOpacity,float doorProgress,const LivingBuildings::Bounds& bounds);
+    void ClearBuildingShadowCache() {
+        for(auto& entry:m_BuildingShadowCache) {entry.model=-1;entry.lastUsed=0;}
+    }
+    GLuint m_LivingPartBuffer=0,m_LivingPartTexture=0;
+    GLuint m_DoorMotionBuffer=0,m_DoorMotionTexture=0;
+    GLuint m_BuildingAlbedoTexture=0,m_BuildingSurfaceTexture=0,m_ModelFallbackTexture=0;
+    std::array<float,36> m_BuildingTextureMeans={};
+    bool m_BuildingGroundReady=false;
+    std::vector<float> m_LivingOpacity;
+    std::vector<std::array<float,8>> m_DoorMotion;
+    LivingModelStats m_LivingStats;
 
 	float m_TerrainCameraX=0.f,m_TerrainCameraY=0.f;
+    float m_TerrainHalfHeight=WorldContent::kTileHalfHeightPixels;
+    float m_TerrainHalfWidth=WorldContent::kTileHalfWidthPixels;
+    float m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
+    CameraProjection::Point m_WorldTint={1,1,1},m_WorldSun={.1f,.2f,1};
+    CameraProjection::Point m_WaterAmbient={.30f,.34f,.39f},m_WaterSunColor={1.f,.96f,.87f};
+    float m_WorldSunStrength=1;
+    bool m_WorldShadows=false;
+    bool m_DetailedGroundShadows=false;
+    bool m_GroundReflectionReady=false;
+    bool m_LandLighting=false;
+    float m_LandLightBounds[4]={0,0,1,1};
+    std::unique_ptr<Background::BackgroundRenderer> m_WorldBackground;
+    void UpdateLandLightBounds(float originX,float originY);
 	float m_ObjectPivotX = 0.f;
 	float m_ObjectPivotY = 0.f;
 	float m_ObjectScale = 1.f;
@@ -90,19 +206,15 @@ private:
 	GLuint m_InstanceVbo = 0;
 	GLuint m_UnitTriangleVbo = 0;
 	std::vector<TriangleInstance> m_Instances;
-	GLint m_LocalPositionLocation = -1;
-	GLint m_TriangleALocation = -1;
-	GLint m_TriangleBLocation = -1;
-	GLint m_TriangleCLocation = -1;
-	GLint m_InstanceColorLocation = -1;
-    GLint m_UvALocation = -1;
-    GLint m_UvBLocation = -1;
-    GLint m_UvCLocation = -1;
-    GLint m_TextureLayerLocation = -1;
     GLuint m_PhotoTextureArray = 0;
+    GLuint m_LandCoverTexture = 0;
+    int m_LandCoverX=0,m_LandCoverY=0,m_LandCoverSide=0;
+    unsigned m_LandCoverSeed=0;
     GLuint m_SpriteTextureArray = 0;
     GLuint m_AddressTextureArray = 0;
     GLuint m_PlayerTextureArray=0;
+    GLuint m_FuturePropTextureArray=0;
+    bool m_FuturePropsReady=false;
     bool m_PlayerAnimationReady=false;
     int m_PlayerFrame=0;
     int m_PlayerNextFrame=1;
@@ -115,10 +227,24 @@ private:
     bool m_PhotoAssetsReady = false;
     struct SpriteBounds { float u0=0.f,v0=0.f,u1=1.f,v1=1.f; bool valid=false; int textureLayer=-1; };
     SpriteBounds m_SpriteBounds[kPhotoLayerCount][4];
+    SpriteBounds m_FuturePropBounds[12];
+    std::vector<unsigned char> m_FuturePropMasks[12];
 	std::unordered_map<int, std::vector<float>> m_CircleMeshCache;
 	GLuint m_FullscreenVbo = 0;
+	const VertexArrayState m_VertexArrayState;
+	SubmissionProfile* m_SubmissionProfile = nullptr;
+	const GLuint* m_BackgroundGpuQueries = nullptr;
+	bool m_WarmNearbyModels = false;
+	GLuint m_SceneVao = 0;
+	GLuint m_FullscreenVao = 0;
 	GLuint m_SolidShader = 0;
 	GLuint m_PostProcessShader = 0;
+	struct SceneUniforms {
+		GLint terrainCamera=-1, terrainHalfHeight=-1, terrainProjection=-1, useIsolatedGround=-1;
+		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1;
+		GLint viewport=-1, surfaceTime=-1, landCoverMapping=-1, hasLandLight=-1, landLightMapping=-1;
+		GLint playerNextFrame=-1, playerFrameBlend=-1;
+	} m_SceneUniforms;
 	GLuint m_SceneFrameBuffer = 0;
 	GLuint m_SceneTexture = 0;
 	GLuint m_DepthBuffer = 0;
@@ -138,6 +264,6 @@ private:
 	float m_CurrentFrameSeconds = 0.f;
 	float m_MinFrameSeconds = 0.f;
 	float m_MaxFrameSeconds = 0.f;
-	std::ofstream m_ProfileLog;
-	std::string m_ProfileSessionId;
+	struct ProfileOutput;
+	std::unique_ptr<ProfileOutput> m_ProfileOutput;
 };

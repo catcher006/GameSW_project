@@ -1,16 +1,24 @@
 @echo off
 setlocal
 pushd "%~dp0.."
+set "terrainVsPath=%TEMP%\world-background-toolchain-%RANDOM%.txt"
 set "terrainVsWhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-for /f "tokens=*" %%i in ('"%terrainVsWhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "terrainVsRoot=%%i"
+rem Match the game's v145 toolset and GLFW dependency.
+"%terrainVsWhere%" -latest -version "[18.0,19.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath >"%terrainVsPath%"
+for /f "usebackq tokens=*" %%i in ("%terrainVsPath%") do set "terrainVsRoot=%%i"
+del "%terrainVsPath%"
 if not defined terrainVsRoot exit /b 1
-call "%terrainVsRoot%\VC\Auxiliary\Build\vcvars32.bat" >nul
+call "%terrainVsRoot%\VC\Auxiliary\Build\vcvarsall.bat" amd64_x86 >nul
 if errorlevel 1 exit /b 1
-msbuild SimpleGame.sln /p:Configuration=Debug /p:Platform=x86 /m /v:minimal
+cl /nologo /EHsc /MDd /std:c++14 /utf-8 tests\AssetCacheTests.cpp /FoDebug\AssetCacheTests.obj /FeDebug\AssetCacheTests.exe
 if errorlevel 1 exit /b 1
-cl /nologo /EHsc /MDd /std:c++14 /utf-8 tests\ExplorationTests.cpp SimpleGame\Debug\PrototypeWorld.obj SimpleGame\Debug\WorldExploration.obj SimpleGame\Debug\Renderer.obj SimpleGame\Debug\Actor.obj SimpleGame\Debug\SceneGraph.obj SimpleGame\Debug\stdafx.obj /FoDebug\ExplorationTests.obj /FeDebug\ExplorationTests.exe /link /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib user32.lib gdi32.lib
+Debug\AssetCacheTests.exe
 if errorlevel 1 exit /b 1
-Debug\ExplorationTests.exe
+msbuild SimpleGame.sln /p:Configuration=Debug /p:Platform=x86 /p:PreferredToolArchitecture=x64 /m /v:minimal
+if errorlevel 1 exit /b 1
+cl /nologo /EHsc /MDd /std:c++14 /utf-8 tests\ExplorationTests.cpp SimpleGame\Debug\PrototypeWorld.obj SimpleGame\Debug\WorldExploration.obj SimpleGame\Debug\WorldSave.obj SimpleGame\Debug\Renderer.obj SimpleGame\Debug\BackgroundRenderer.obj SimpleGame\Debug\Actor.obj SimpleGame\Debug\SceneGraph.obj SimpleGame\Debug\stdafx.obj /FoDebug\ExplorationTests.obj /FeDebug\ExplorationTests.exe /link /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
+if errorlevel 1 exit /b 1
+Debug\ExplorationTests.exe %*
 set "terrainResult=%errorlevel%"
 popd
 exit /b %terrainResult%

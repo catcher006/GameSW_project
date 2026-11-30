@@ -6,7 +6,7 @@
 
 ActorId SceneGraph::AddActor(ActorType type, float worldX, float worldY, int renderLayer)
 {
-	const ActorId id = m_NextActorId++;
+	const ActorId id = static_cast<ActorId>(m_Actors.size()) + 1;
 	m_Actors.emplace_back(new Actor(id, type, worldX, worldY, renderLayer));
 	return id;
 }
@@ -15,7 +15,6 @@ void SceneGraph::Clear()
 {
 	m_Actors.clear();
 	m_ActiveActors.clear();
-	m_NextActorId = 1;
 }
 
 void SceneGraph::Update(float deltaTime)
@@ -29,11 +28,16 @@ void SceneGraph::Update(float deltaTime)
 void SceneGraph::Cull(float cameraX, float cameraY, int chunkTileSize, int activeChunkRadius)
 {
 	m_ActiveActors.clear();
+	const float chunkSize = static_cast<float>(chunkTileSize);
+	const int cameraChunkX = static_cast<int>(floorf(cameraX / chunkSize));
+	const int cameraChunkY = static_cast<int>(floorf(cameraY / chunkSize));
 
 	for (const std::unique_ptr<Actor>& actor : m_Actors)
 	{
-		const bool active = IsInActiveChunk(actor->GetWorldX(), actor->GetWorldY(), cameraX, cameraY,
-			chunkTileSize, activeChunkRadius);
+		const int actorChunkX = static_cast<int>(floorf(actor->GetWorldX() / chunkSize));
+		const int actorChunkY = static_cast<int>(floorf(actor->GetWorldY() / chunkSize));
+		const bool active = std::abs(actorChunkX - cameraChunkX) <= activeChunkRadius &&
+			std::abs(actorChunkY - cameraChunkY) <= activeChunkRadius;
 		actor->SetActive(active);
 
 		if (actor->IsActive())
@@ -50,28 +54,12 @@ void SceneGraph::Cull(float cameraX, float cameraY, int chunkTileSize, int activ
 
 Actor* SceneGraph::FindActor(ActorId id)
 {
-	for (const std::unique_ptr<Actor>& actor : m_Actors)
-	{
-		if (actor->GetId() == id)
-		{
-			return actor.get();
-		}
-	}
-
-	return nullptr;
+	return id > 0 && id <= m_Actors.size() ? m_Actors[static_cast<size_t>(id - 1)].get() : nullptr;
 }
 
 const Actor* SceneGraph::FindActor(ActorId id) const
 {
-	for (const std::unique_ptr<Actor>& actor : m_Actors)
-	{
-		if (actor->GetId() == id)
-		{
-			return actor.get();
-		}
-	}
-
-	return nullptr;
+	return id > 0 && id <= m_Actors.size() ? m_Actors[static_cast<size_t>(id - 1)].get() : nullptr;
 }
 
 bool SceneGraph::IsActorActive(ActorId id) const

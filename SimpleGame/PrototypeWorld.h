@@ -1,29 +1,49 @@
 #pragma once
+#include "WorldLayout.h"
 #include "PlayerAnimation.h"
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "SceneGraph.h"
 #include "AssetDevelopment.h"
 #include "FacilityArtRules.h"
+#include "AlleySurface.h"
+#include "WorldBackground.h"
+#include "BuildingModel.h"
 
 class Renderer;
 
 class PrototypeWorld
 {
 public:
+	void Resize(int width,int height);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed);
+	~PrototypeWorld();
 	uint32_t GetWorldSeed() const { return m_WorldSeed; }
+    std::array<int,2> BackgroundPilotLocation() const { return {{m_BackgroundPilotX,m_BackgroundPilotY}}; }
+    void FocusBackgroundPilot();
+    void SetBackgroundReferenceLook(bool enabled) { m_BackgroundReferenceLook=enabled; }
+    void EnableBackgroundPrefetch();
 
 	void Update(float deltaTime);
-	void Render(float elapsedSeconds);
+	std::string GetMonitoringJson() const;
+	void PublishMonitoringSnapshot();
+    struct RenderStageProfile {
+        double setupMs=0,backgroundPreparationMs=0,groundMs=0;
+        double backgroundDrawMs=0,actorsMs=0,frameEndMs=0;
+    };
+	void Render(float elapsedSeconds,RenderStageProfile* profile=nullptr);
+	std::array<float,4> GetFrameProfilePositions() const { return {{m_PlayerX,m_PlayerY,m_CameraX,m_CameraY}}; }
 	void SetMoveKey(int direction, bool pressed);
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
 	void Interact();
+	std::wstring GetInteractionPrompt() const;
 	void HelpResident();
 	void ShareKnowledge();
 	void PioneerKnowledge();
@@ -34,6 +54,15 @@ public:
 	void ShowResources();
 	void StoreResources();
 	void CraftGatheringTool();
+    void ShowWorkshopGuide();
+    void ServiceWaterPump();
+    void CraftCropCrate();
+    void TeachCropCrate();
+    void UseCropCrate();
+    bool SaveGame(const std::wstring& path);
+    static std::unique_ptr<PrototypeWorld> LoadGame(const std::wstring& path,Renderer* renderer,int width,int height);
+    void ReportLoadFailure();
+
 	void StudyFacility();
 	void ReceiveMorse();
 	void ShowJournal();
@@ -50,6 +79,7 @@ public:
 	bool IsInspectionPanel() const { return m_InspectionPanel; }
 
 private:
+	template<class Archive> bool ArchiveProgress(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -61,6 +91,10 @@ private:
 		ExperienceChip,
 	};
 
+    struct InteriorTarget {
+        int model=-1, x=0, y=0, facingX=0, facingY=-1, index=-1;
+        bool facility=false;
+    };
 	struct ResidentNpc
 	{
 		float worldX;
@@ -71,8 +105,15 @@ private:
 		int relationship=0;
 		int personalKnowledge=0;
 		int workDone=0;
+        int crateWorkshop=-1;
+        bool crateOrderPending=false;
 		float goalX=0.f,goalY=0.f;
 		float rethinkAt=0.f;
+		std::vector<std::string> knownNews;
+        InteriorTarget interior;
+        float elevation=0.f;
+        int floor=0;
+        bool usesBuildingSurface=false;
 	};
 	struct Village {
 		int city=0,hubX=0,hubY=0,food=3,materials=0,improvements=0;
@@ -87,32 +128,72 @@ private:
 		bool collected;
 	};
 
-	static const int kWorldExtent = 1024;
+	static const int kWorldExtent = WorldContent::kMapExtent;
 	static const int kWorldSide = kWorldExtent * 2 + 1;
-	enum class Terrain { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
+	enum class Terrain : unsigned char { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
 	struct City { int x, y, radius, firstDistrict, districtCount; };
     struct BuildingParcel {
-        int x,y,facingX,facingY,roadDistance,appearance,zone,damage;
+        int x,y,facingX,facingY,roadDistance,appearance,zone,damage; // appearance is a WorldContent facility type ID
         WorldContent::DevelopmentStage developmentStage = WorldContent::DevelopmentStage::Ruined;
         int district=0,number=0;
+        unsigned architectureSeed=0;
     };
+    struct DoorMotion {
+        InteriorTarget target;
+        float progress=0.f;
+        bool opening=false;
+    };
+    struct MovementLocation {
+        float x,y,elevation;
+        int floor;
+        bool usesBuildingSurface;
+        InteriorTarget interior;
+    };
+    InteriorTarget m_Interior;
+    std::unordered_map<unsigned,DoorMotion> m_InteriorDoors;
+    int m_PlayerFloor=0;
+    float m_PlayerElevation=0.f;
+    bool m_PlayerUsesBuildingSurface=false;
+    InteriorTarget FindInteriorEntrance(bool includeApproach=false) const;
+    InteriorTarget FindResidentEntrance(const ResidentNpc& npc) const;
+    static ModularBuildings::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
+    float DoorProgress(bool facility,int index) const;
+    bool IsInteriorDoorOpen(bool facility,int index) const;
+    bool DoorSweepBlocked(const InteriorTarget& target,float from,float to) const;
+    void AdvanceDoors(float deltaTime);
+    bool TryMoveCharacter(MovementLocation& location,float x,float y,const InteriorTarget& nearby) const;
+    bool TryMovePlayer(float x,float y,const InteriorTarget& nearby);
+    bool TryMoveResident(ResidentNpc& npc,float x,float y,const InteriorTarget& nearby);
+    std::string InteriorLocationText() const;
+    ModularBuildings::Visibility BuildingVisibility(int model,int index,bool facility) const;
+    float PlayerRenderElevation() const;
     struct BridgeSpan {
         float corners[8];
         bool approach;
+        bool vehicle;
+        unsigned char shoulderSides; // high side, low side across the bridge axis
     };
     struct StreetPropSpec {
         int layer,quadrant;
         float width,height,size;
         bool mirror;
         float lengthRadius,widthRadius;
+        int futureKind=-1;
     };
-	Terrain GetTerrain(int x, int y) const;
+	Terrain GetTerrain(int x, int y) const {
+		if(x<=-kWorldExtent+2 || x>=kWorldExtent-2 || y<=-kWorldExtent+2 || y>=kWorldExtent-2)
+			return Terrain::Rubble;
+		return m_Terrain.empty()?GetBaseTerrain(x,y):m_Terrain[(y+kWorldExtent)*kWorldSide+x+kWorldExtent];
+	}
 	Terrain GetBaseTerrain(int x, int y) const;
+    bool BridgeApproachPavingAt(int x,int y) const;
 	float RiverCenterAt(int x) const;
 	float RiverHalfWidthAt(int x) const;
     float RiverCenterSmooth(float x) const;
     float RiverHalfWidthSmooth(float x) const;
+    float RiverBankClearance(float x,float y) const;
     bool IsRiverWater(float x,float y) const;
+    void ReserveRiverRoadEnds();
 	enum class SignCondition { Readable, Damaged, Missing };
 	struct Facility
 	{
@@ -126,8 +207,10 @@ private:
 		bool reported = false;
 		bool studied = false;
 		int inspections = 0;
-		int resourceTaken = 0;
+		int crateCount=0, storedCrops=0;
+        int resourceTaken = 0;
 		float resourceReadyAt = 0.f;
+		unsigned architectureSeed=0;
 	};
 	struct ResourceRule { int item, stock, amount; float renewal; bool tool; };
 	ResourceRule ResourceFor(int type) const;
@@ -135,26 +218,58 @@ private:
 	int ResourceLoad() const;
 	std::array<int, 17> m_Resources = {{}};
 	std::array<int, 17> m_StoredResources = {{}};
-	bool m_HasGatheringTool = false;
+	int m_CrateWorkshop=-1;
+    static constexpr int kCrateWood=4;
+    bool m_HasGatheringTool = false;
 	float m_WorldSeconds = 0.f;
+	struct MonitorEvent { unsigned id; int city; float time; std::string type, message; int district; };
+	std::vector<MonitorEvent> m_MonitorEvents;
+	unsigned m_MonitorEventId=0;
+	void RecordMonitorEvent(int city, const std::string& type, const std::string& message, int district=-1);
+	int MonitoringDistrictAt(float x, float y, int city=-1) const;
+	static int MonitoringDistrictAt(const std::array<City,10>& cities, float x, float y, int city=-1);
+	int MonitoringCityForDistrict(int district) const;
+	static int MonitoringCityForDistrict(const std::array<City,10>& cities, int district);
+	static std::string MonitoringCityName(int firstDistrict);
+	struct MonitoringMap;
+	struct MonitoringSnapshot;
+	struct MonitoringPublisher;
+	MonitoringSnapshot CaptureMonitoringSnapshot() const;
+	mutable std::shared_ptr<MonitoringMap> m_MonitorMap;
+	std::unique_ptr<MonitoringPublisher> m_MonitorPublisher;
 	float m_GatherReadyAt = 0.f;
-	void InitializeExploration();
+	using WalkTile=std::array<int,2>;
+    std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal) const;
+    void InitializeVillageWalk();
+    bool NearWaterPoint() const;
+    int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
+    WalkTile m_WaterPoint{};
+    int m_WaterServings=8;
+    bool m_WaterInspected=false;
+    enum class PumpState { Broken, Diagnosed, Repaired, Operational };
+    PumpState m_PumpState=PumpState::Broken;
+    int m_PumpReserve=8;
+    std::string PumpNote() const;
+    std::vector<WalkTile> m_FieldPath,m_WorkshopPath;
+    void InitializeExploration();
+	int UrbanZoneAt(int x,int y,int city) const;
 	void RebuildSceneGraph();
 	void SyncSceneActors();
 	bool IsActorActive(ActorId id) const;
 	int FindNearbyFacility() const;
 	int FacilityAt(int x, int y) const;
 	std::string FacilityAddress(const Facility& site) const;
+	static std::string FacilityAddress(const Facility& site, const std::vector<unsigned char>& roads);
 	std::string FacilityName(const Facility& site) const;
+	static std::string FacilityName(const Facility& site, uint32_t seed);
 	std::string FacilitySignText(const Facility& site) const;
 	std::string FacilityTypeName(const Facility& site) const;
-	std::string DistrictName(int district) const;
+	static std::string DistrictName(int district);
 	std::string DirectionTo(float x, float y) const;
 	std::string InspectionText(const Facility& site) const;
-	void DrawFacility(const Facility& site, float x, float y);
-	void DrawFacilitySign(const Facility& site);
-    void DrawAddressSign(float x,float y,int number,bool available);
+	void DrawFacility(int index,float x,float y);
     std::string BuildingAddress(const BuildingParcel& parcel) const;
+    static std::string BuildingAddress(const BuildingParcel& parcel, const std::vector<unsigned char>& roads);
     int FindNearbyBuilding() const;
     void OpenInspectionText(const std::string& text);
 	void RefreshLocation();
@@ -172,9 +287,13 @@ private:
         float x,y,halfWidth;
         bool alongX,nearJunction;
         int crossingDirection;
-        bool junctionGuide=false;
+        bool bridgeDeck=false,bridgeApproach=false;
     };
+    bool IsRoadPaintVisible(const RoadPaintSegment& road) const;
     std::vector<RoadPaintSegment> m_RoadPaintSegments;
+    std::vector<size_t> m_RoadPaintByX;
+    std::vector<size_t> m_VisibleRoadPaint;
+    std::vector<unsigned char> m_JunctionTiles;
     std::vector<unsigned char> m_RoadClasses; // 0 pedestrian, 1 street, 2 road, 3 avenue
 	std::array<City, 10> m_Cities = {{}};
 	int m_StartCity = 0;
@@ -182,6 +301,9 @@ private:
 	std::vector<bool> m_FacilityFootprints;
     std::vector<BuildingParcel> m_Buildings;
     std::vector<int> m_BuildingCenters;
+    std::vector<std::vector<int>> m_RenderBuildingColumns;
+    std::vector<int> m_RenderBuildingCandidates;
+    const std::vector<int>& BuildingRenderCandidates(int centerX,int centerY,int radius);
     std::vector<unsigned char> m_BuildingFootprints;
     std::vector<unsigned char> m_BuildingAccess;
     std::vector<unsigned char> m_FacilityAccess;
@@ -189,6 +311,7 @@ private:
     std::vector<unsigned char> m_CrosswalkTiles;
     std::vector<unsigned char> m_UrbanZones;
     std::vector<unsigned char> m_BridgeRunTiles;
+    std::vector<unsigned char> m_BridgeApproachPaving;
     std::vector<BridgeSpan> m_BridgeSpans;
     std::vector<unsigned char> m_StreetPropTiles;
 	std::array<int, 5> m_Knowledge = {{1, 0, 0, 0, 0}};
@@ -199,7 +322,9 @@ private:
 	int m_JournalIndex = 0;
 	float m_LocationTimer = 0.f;
 	std::string m_LocationText;
-	bool CanWalk(float x, float y) const;
+	bool CanWalk(float x,float y,const InteriorTarget* doorway=nullptr) const;
+    bool BuildingBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
+    bool FacilityBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
 	float Noise(int x, int y, int salt) const;
 	bool IsChunkActive(int tileX, int tileY) const;
 	int FindNearbyResident() const;
@@ -211,15 +336,57 @@ private:
 	void DamageBoss(float damage, const char* action);
 	float PerspectiveScale(float worldX, float worldY) const;
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
-	void DrawGround();
-	void DrawTerrainDecoration(int x, int y, float screenX, float screenY);
-	void DrawLandscapeLandmark(int kind, float screenX, float screenY);
+    void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;
+    float AlleyHeightOffsetAt(float worldX,float worldY) const;
+    Background::AlleySurface::Profile AlleyProfileAt(int cell) const;
+	void DrawGround(double* backgroundDrawMs);
+    struct RenderActor { float x,y; int kind,index; std::size_t order; };
+    std::vector<RenderActor> m_VisibleRenderActors;
+    enum class TerrainDecorationState : unsigned char { Unknown, Absent, Present };
+    std::vector<TerrainDecorationState> m_TerrainDecorations;
+    struct LandCoverSamples {
+        int firstX=0,firstY=0,side=0;
+        std::vector<unsigned char> bytes;
+    };
+    LandCoverSamples m_LandCoverSamples;
+    void DrawLandCover(int centerX,int centerY,int radius);
+    void DrawWorldBackground();
+    void PrepareWorldBackground();
+    struct BackgroundRequest;
+    struct PreparedBackground;
+    struct BackgroundPreparer;
+    PreparedBackground BuildBackground(const BackgroundRequest& request) const;
+    void PrefetchBackground(BackgroundRequest request);
+    void QueueBackgroundPreparation(BackgroundRequest request);
+    std::unique_ptr<BackgroundPreparer> m_BackgroundPreparer;
+    void DrawFacadeShadows();
+    void InitializeBackgroundPilot();
+    void InitializeBlockGround();
+    void InitializeBlockAlleys();
+    void InitializeAlleySurfaces();
+    bool IsOpenLotGround(int x,int y,Terrain terrain) const;
+    bool IsBackgroundPilot(int x,int y) const;
+    int m_BackgroundPilotX=0,m_BackgroundPilotY=0;
+    int m_BackgroundPilotHalfX=0,m_BackgroundPilotHalfY=0;
+    std::vector<unsigned char> m_BackgroundCrossings;
+    std::vector<unsigned char> m_BlockGround,m_AlleyLinks;
+    std::vector<unsigned char> m_RiverRoadLandings;
+    std::vector<unsigned char> m_AlleySurfaceEdges,m_AlleyDepthCm;
+    bool m_BackgroundPilotEnabled=true;
+    bool m_BackgroundReferenceLook=false;
+    bool m_GroundLightingEnabled=true;
+    int m_BackgroundCenterX=999999,m_BackgroundCenterY=999999,m_BackgroundRadius=0;
+    unsigned m_BackgroundStageHash=0;
+    Background::RenderMesh m_BackgroundMesh;
+    std::vector<Background::GroundOccluder> m_BackgroundOccluders;
+	void DrawTerrainDecoration(float worldX, float worldY, float screenX, float screenY);
 	void DrawUrbanDebris(int x, int y, float screenX, float screenY, bool tree);
-	bool FindBuildingFrontage(int tileX, int tileY, int* facingX, int* facingY, int* distance) const;
+	bool FindBuildingFrontage(int tileX, int tileY, int* facingX, int* facingY, int* distance,int minimumDistance=2,int maximumDistance=4) const;
     int BuildingAt(int tileX,int tileY) const;
 	void DrawBuildingFootpath(int tileX, int tileY, int facingX, int facingY, int distance);
 	void DrawBuilding(int tileX, int tileY, float screenX, float screenY);
     bool StreetPropAt(int tileX,int tileY,StreetPropSpec* result) const;
+    int FuturePropStateAt(int x,int y) const;
 	void DrawStreetProp(int tileX, int tileY, float screenX, float screenY, float elapsedSeconds);
 	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player = false);
 	void DrawLevelObject(int kind, int index, float elapsedSeconds);
@@ -238,6 +405,8 @@ private:
 	std::array<ActorId, 8> m_LootActors = {{}};
 	int m_WindowWidth = 0;
 	int m_WindowHeight = 0;
+	int VisibleTileRadius() const;
+	int ActiveChunkRadius() const;
 	float m_PlayerX = 0.f;
 	float m_PlayerY = 0.f;
 	float m_CameraX = 0.f;

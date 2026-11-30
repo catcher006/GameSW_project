@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "PrototypeWorld.h"
 #include "ScreenScale.h"
+#include "BuildingDoors.h"
+#include "BuildingInterior.h"
+#include "BuildingModel.h"
 #include "Renderer.h"
 
 #include <Windows.h>
@@ -12,6 +15,507 @@
 #include <random>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <fstream>
+#include <future>
+#include <limits>
+#include <mutex>
+#include <sstream>
+#include <iomanip>
+#include <system_error>
+#include <thread>
+#include "FacilityCatalog.h"
+#include "FacilityBalance.h"
+#include "UrbanPlanning.h"
+#include "GroundMaterials.h"
+#include "BlockAlleys.h"
+#include "BridgeRoad.h"
+
+namespace {
+using WorldContent::FacilityType;
+using WorldContent::TypeId;
+constexpr float kCoastalYardMargin=9.f;
+constexpr float kRiverYardMargin=8.5f;
+constexpr float kBackgroundBoundaryMargin=.125f;
+constexpr float kDoorReach=2.f;
+constexpr float kDoorApproachDepth=6.f;
+constexpr float kDoorMotionSeconds=.55f;
+
+unsigned DoorKey(bool facility,int index) {
+    return unsigned(index)*2u+unsigned(facility);
+}
+
+std::string MonitorQuote(const std::string& text) {
+    std::ostringstream out; out << '"';
+    for(unsigned char c:text) {
+        if(c=='"' || c=='\\') out << '\\' << char(c);
+        else if(c<32) out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << int(c) << std::dec;
+        else out << char(c);
+    }
+    out << '"'; return out.str();
+}
+std::string InteriorId(uint32_t seed,const char* kind,int x,int y) {
+    return "interior-"+std::to_string(seed)+"-"+kind+"-"+std::to_string(x)+"-"+std::to_string(y);
+}
+const std::string& MonitoringBuildingCatalog() {
+    static const std::string catalog=[] {
+        std::ostringstream out;
+        out << '[';
+        for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
+            if(type) out << ',';
+            const int model=ModularBuildings::ForFacility(type);
+            out << "{\"typeId\":" << type << ",\"name\":" << MonitorQuote(WorldContent::kSites[type].name)
+                << ",\"category\":" << MonitorQuote(WorldContent::FacilityCategoryAt(type))
+                << ",\"modelSlug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug) << '}';
+        }
+        out << ']';
+        return out.str();
+    }();
+    return catalog;
+}
+
+}
+
+void PrototypeWorld::RecordMonitorEvent(int city,const std::string& type,const std::string& message,int district) {
+    // Keep a bounded recent history for each city, including quiet cities.
+    int count=0;
+    for(const auto& e:m_MonitorEvents) if(e.city==city) ++count;
+    if(count>=100) {
+        auto it=std::find_if(m_MonitorEvents.begin(),m_MonitorEvents.end(),[city](const MonitorEvent& e){return e.city==city;});
+        m_MonitorEvents.erase(it);
+    }
+    if(district<0) district=MonitoringDistrictAt(m_PlayerX,m_PlayerY,city);
+    m_MonitorEvents.push_back({++m_MonitorEventId,city,m_WorldSeconds,type,message,district});
+}
+
+struct PrototypeWorld::MonitoringMap {
+    std::vector<Terrain> terrain;
+    std::vector<unsigned char> roads;
+    std::once_flag metadataReady;
+    std::string terrainJson;
+    std::vector<std::string> featureMetadata;
+};
+
+struct PrototypeWorld::MonitoringSnapshot {
+    std::shared_ptr<MonitoringMap> map;
+    std::array<City,10> m_Cities;
+    std::vector<Village> m_Villages;
+    std::vector<ResidentNpc> m_Residents;
+    std::vector<MonitorEvent> m_MonitorEvents;
+    std::vector<Facility> m_Facilities;
+    std::vector<BuildingParcel> m_Buildings;
+    uint32_t m_WorldSeed;
+    float m_WorldSeconds, m_PlayerX, m_PlayerY;
+    int m_StartX, m_StartY, m_StartCity;
+    bool m_BossDefeated;
+    InteriorTarget m_Interior;
+    int m_PlayerFloor;
+    float m_PlayerElevation;
+    long long timestamp;
+
+    std::string ToJson() const;
+    void PrepareMetadata() const;
+};
+
+PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() const {
+    if(!m_MonitorMap) {
+        auto map=std::make_shared<MonitoringMap>();
+        map->terrain=m_Terrain;
+        map->roads=m_RoadClasses;
+        m_MonitorMap=std::move(map);
+    }
+    const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
+        m_WorldSeed,m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,m_Interior,
+        m_PlayerFloor,m_PlayerElevation,timestamp};
+}
+
+std::string PrototypeWorld::GetMonitoringJson() const {
+    return CaptureMonitoringSnapshot().ToJson();
+}
+
+std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
+    std::call_once(map->metadataReady,[this] { PrepareMetadata(); });
+    std::ostringstream out; out.imbue(std::locale::classic());
+    out << "{\"schemaVersion\":2,\"type\":\"snapshot\",\"source\":\"game\",\"timestamp\":" << timestamp
+        << ",\"coordinateUnit\":\"tile\",\"metersPerTile\":" << WorldContent::kTileMetres
+        << ",\"referencePlayerHeightMeters\":" << WorldContent::kPlayerHeightMetres
+        << ",\"worldSeed\":" << m_WorldSeed << ",\"worldSeconds\":" << m_WorldSeconds
+        << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << (m_BossDefeated?0:1) << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
+    const int playerDistrict=MonitoringDistrictAt(m_Cities,m_PlayerX,m_PlayerY);
+    const int playerCity=MonitoringCityForDistrict(m_Cities,playerDistrict);
+    out << (playerDistrict<0?"null":MonitorQuote("district-"+std::to_string(playerDistrict))) << ",\"cityId\":"
+        << (playerCity<0?"null":MonitorQuote("city-"+std::to_string(playerCity))) << ",\"interiorId\":"
+        << (m_Interior.model<0?"null":MonitorQuote(InteriorId(m_WorldSeed,
+            m_Interior.facility?"facility":"building",m_Interior.x,m_Interior.y)))
+        << ",\"floor\":" << (m_Interior.model<0?"null":std::to_string(m_PlayerFloor+1))
+        << ",\"elevationMeters\":" << m_PlayerElevation << "},\"cities\":[";
+    for(size_t i=0;i<m_Villages.size();++i) {
+        if(i) out << ',';
+        const auto& v=m_Villages[i]; int count=0,trust=0;
+        for(const auto& n:m_Residents) if(n.village==int(i)) {++count;trust+=n.relationship;}
+        const float average=count?float(trust)/count:0.f;
+        const auto cityBounds=WorldContent::CityBounds(int(i));
+        out << "{\"id\":" << MonitorQuote("city-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(MonitoringCityName(m_Cities[i].firstDistrict))
+            << ",\"mood\":" << MonitorQuote(average>=18?"우호":average< -12?"경계":"중립")
+            << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
+            << ",\"averageRelationship\":" << average << ",\"food\":" << v.food << ",\"materials\":" << v.materials
+            << ",\"improvements\":" << v.improvements << ",\"npcCount\":" << count
+            << ",\"monsterCount\":" << (int(i)==m_StartCity&&!m_BossDefeated?1:0)
+            << ",\"position\":{\"x\":" << m_Cities[i].x << ",\"y\":" << m_Cities[i].y << "},\"radius\":" << m_Cities[i].radius
+            << ",\"bounds\":{\"minX\":" << cityBounds.minX << ",\"minY\":" << cityBounds.minY
+            << ",\"maxX\":" << cityBounds.maxX << ",\"maxY\":" << cityBounds.maxY << '}'
+            << ",\"districtCount\":" << m_Cities[i].districtCount
+            << ",\"hostileTo\":null,\"hostilityStatus\":\"미구현\"}";
+    }
+    out << "],\"districts\":[";
+    bool firstDistrict=true;
+    const int bossDistrict=MonitoringDistrictAt(m_Cities,float(m_StartX+16),float(m_StartY),m_StartCity);
+    static const char* stages[]={"\"폐허\"","\"안정화\"","\"복구\"","\"고도화\""};
+    for(size_t city=0;city<m_Cities.size();++city) {
+        const auto& c=m_Cities[city];
+        for(int d=c.firstDistrict;d<c.firstDistrict+c.districtCount;++d) {
+            if(!firstDistrict) out << ',';firstDistrict=false;
+            int people=0,trust=0,hostile=0,buildings=0,facilities=0;int stageCounts[4]={};
+            for(const auto& n:m_Residents) if(n.village==int(city) && MonitoringDistrictAt(m_Cities,n.worldX,n.worldY,n.village)==d) {
+                ++people;trust+=n.relationship;if(n.relationship< -45) ++hostile;
+            }
+            for(const auto& b:m_Buildings) if(b.district==d) {++buildings;++stageCounts[int(b.developmentStage)];}
+            for(const auto& f:m_Facilities) if(f.district==d) {++facilities;++stageCounts[int(f.developmentStage)];}
+            int dominant=0;for(int j=1;j<4;++j) if(stageCounts[j]>stageCounts[dominant]) dominant=j;
+            const float average=people?float(trust)/people:0.f;
+            int districtX,districtY;WorldContent::DistrictCenter(int(city),d-c.firstDistrict,districtX,districtY);
+            const auto districtBounds=WorldContent::DistrictBounds(int(city),d-c.firstDistrict);
+            out << "{\"id\":" << MonitorQuote("district-"+std::to_string(d)) << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(city))
+                << ",\"name\":" << MonitorQuote(DistrictName(d)) << ",\"npcCount\":" << people
+                << ",\"position\":{\"x\":" << districtX << ",\"y\":" << districtY << '}'
+                << ",\"bounds\":{\"minX\":" << districtBounds.minX << ",\"minY\":" << districtBounds.minY
+                << ",\"maxX\":" << districtBounds.maxX << ",\"maxY\":" << districtBounds.maxY << '}'
+                << ",\"monsterCount\":" << (d==bossDistrict&&!m_BossDefeated?1:0) << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
+                << ",\"mood\":" << MonitorQuote(!people?"주민 없음":average>=18?"우호":average< -12?"경계":"중립")
+                << ",\"developmentStage\":" << stages[dominant] << ",\"hostileNpcCount\":" << hostile << '}';
+        }
+    }
+    out << "],\"npcs\":[";
+    static const char* names[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
+    static const char* roles[]={"보급 담당","취사 담당","기술 연구자"};
+    for(size_t i=0;i<m_Residents.size();++i) {
+        if(i) out << ','; const auto& n=m_Residents[i];
+        out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(names[i%12])
+            << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
+            << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
+            << ",\"state\":" << MonitorQuote(hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
+            << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
+            << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
+        if(n.relationship< -45) out << "\"player\"";
+        out << "],\"knownNews\":[";
+        for(size_t j=0;j<n.knownNews.size();++j) {if(j) out << ',';out << MonitorQuote(n.knownNews[j]);}
+        out << "]}";
+    }
+    out << "],\"events\":[";
+    for(size_t i=0;i<m_MonitorEvents.size();++i) {
+        if(i) out << ','; const auto& e=m_MonitorEvents[i];
+        out << "{\"id\":" << MonitorQuote("event-"+std::to_string(e.id)) << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(e.city))
+            << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(e.district))
+            << ",\"time\":" << e.time << ",\"type\":" << MonitorQuote(e.type) << ",\"message\":" << MonitorQuote(e.message) << '}';
+    }
+    out << "],\"developerMode\":true,\"buildingCatalog\":" << MonitoringBuildingCatalog() << ",\"features\":[";
+    for(size_t i=0;i<map->featureMetadata.size();++i) {
+        if(i) out << ',';
+        out << map->featureMetadata[i];
+        if(i<m_Facilities.size()) {
+            const auto& f=m_Facilities[i];
+            out << ",\"discovered\":" << (f.exteriorObserved||f.signRead||f.inspected?"true":"false")
+                << ",\"inspected\":" << (f.inspected?"true":"false") << ",\"studied\":" << (f.studied?"true":"false")
+                << ",\"resourceTaken\":" << f.resourceTaken << ",\"developmentStage\":" << stages[int(f.developmentStage)];
+        } else {
+            const auto& b=m_Buildings[i-m_Facilities.size()];
+            out << ",\"damage\":" << b.damage << ",\"developmentStage\":" << stages[int(b.developmentStage)];
+        }
+        out << '}';
+    }
+    out << "],\"worldMap\":" << map->terrainJson << '}';
+    return out.str();
+}
+
+void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
+    // Addresses and overview terrain are immutable within a generated world.
+    std::vector<std::string> features;
+    features.reserve(m_Facilities.size()+m_Buildings.size());
+    {
+        auto prefix=[&](const std::string& id,int district,int x,int y,const char* kind,
+            const std::string& name,const std::string& type,const std::string& category,const std::string& address) {
+            std::ostringstream item;
+            item << "{\"id\":" << MonitorQuote(id) << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(district))
+                << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(MonitoringCityForDistrict(m_Cities,district)))
+                << ",\"position\":{\"x\":" << x << ",\"y\":" << y << "},\"kind\":" << MonitorQuote(kind)
+                << ",\"name\":" << MonitorQuote(name) << ",\"type\":" << MonitorQuote(type)
+                << ",\"category\":" << MonitorQuote(category) << ",\"address\":" << MonitorQuote(address);
+            return item.str();
+        };
+        auto interior=[&](const char* kind,int model,int x,int y,int doorX,int doorY,int facingX,int facingY,unsigned seed,const std::string& templateType) {
+            const bool available=BuildingInterior::Get(model)!=nullptr;
+            std::ostringstream item;
+            item << ",\"entrance\":{\"x\":" << doorX << ",\"y\":" << doorY << ",\"facingX\":" << facingX << ",\"facingY\":" << facingY
+                << "},\"interior\":{\"id\":" << MonitorQuote(InteriorId(m_WorldSeed,kind,x,y))
+                << ",\"seed\":" << seed << ",\"templateType\":" << MonitorQuote(templateType)
+                << ",\"status\":\"" << (available?"available":"planned")
+                << "\",\"generated\":false,\"entryEnabled\":" << (available?"true":"false") << '}';
+            return item.str();
+        };
+        auto modularPlacement=[&](int model,int x,int y,int facingX,int facingY) {
+            const auto& entry=ModularBuildings::MainEntry(model);
+            const auto local=LivingBuildings::Rotate(entry.position,facingX,facingY);
+            std::ostringstream item;
+            item << ",\"modularModel\":{\"id\":" << model << ",\"slug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug)
+                << ",\"origin\":\"body_ground_center\",\"unitScale\":1,\"upAxis\":\"Z\",\"frontAxis\":\"-Y\""
+                << ",\"positionMeters\":{\"x\":" << WorldContent::TilesToMetres(float(x))
+                << ",\"y\":" << WorldContent::TilesToMetres(float(y)) << ",\"z\":0}"
+                << ",\"facingX\":" << facingX << ",\"facingY\":" << facingY
+                << ",\"entryWorldMeters\":{\"x\":" << WorldContent::TilesToMetres(float(x))+local.x
+                << ",\"y\":" << WorldContent::TilesToMetres(float(y))+local.y << ",\"z\":" << local.z
+                << "},\"entryOpeningMeters\":{\"width\":" << entry.width << ",\"height\":" << entry.height << "}"
+                << ",\"sourceCategory\":" << MonitorQuote(ModularBuildings::Directory(model))
+                << ",\"runtimeAsset\":" << MonitorQuote(ModularBuildings::AssetPath(model));
+            auto boundsJson=[&](const char* name,const ModularBuildings::Bounds& b) {
+                item << ",\"" << name << "\":{\"min\":[" << b.minimum.x << ',' << b.minimum.y << ',' << b.minimum.z
+                    << "],\"max\":[" << b.maximum.x << ',' << b.maximum.y << ',' << b.maximum.z << "]}";
+            };
+            if(const auto* asset=ModularBuildings::Get(model))boundsJson("outerLocalBoundsMeters",asset->bounds);
+            boundsJson("reservationLocalBoundsMeters",ModularBuildings::Reservation(model));
+            item << ",\"approachAnchors\":[";
+            bool first=true;
+            for(const auto& anchor:ModularBuildings::ApproachAnchors(model)) {
+                if(!first)item << ',';first=false;
+                const auto rotated=ModularBuildings::Rotate(anchor.position,facingX,facingY);
+                item << "{\"name\":" << MonitorQuote(anchor.name) << ",\"side\":" << anchor.side
+                    << ",\"kind\":" << MonitorQuote(anchor.kind)
+                    << ",\"localMeters\":[" << anchor.position.x << ',' << anchor.position.y << ',' << anchor.position.z
+                    << "],\"worldMeters\":[" << WorldContent::TilesToMetres(float(x))+rotated.x << ','
+                    << WorldContent::TilesToMetres(float(y))+rotated.y << ',' << rotated.z
+                    << "],\"openingMeters\":[" << anchor.width << ',' << anchor.height << "],\"clearanceMeters\":" << anchor.clearance << '}';
+            }
+            item << "]}";
+            return item.str();
+        };
+        for(size_t i=0;i<m_Facilities.size();++i) {
+            const auto& f=m_Facilities[i];const auto& info=WorldContent::kSites[f.type];const auto& rule=WorldContent::kSiteBalance[f.type];
+            const auto dimensions=WorldContent::FacilityPhysicalRule(f.type);
+            const int model=ModularBuildings::ForFacility(f.type);
+            const auto access=WorldContent::FacilityAccessOffset(f.type);
+            features.push_back(prefix("facility-"+std::to_string(i),f.district,f.x,f.y,"facility",FacilityName(f,m_WorldSeed),info.name,WorldContent::FacilityCategoryAt(f.type),FacilityAddress(f,map->roads))
+                +",\"typeId\":"+std::to_string(f.type)+",\"researchMaterial\":"+MonitorQuote(info.material)
+                +",\"physicalSizeMeters\":{\"width\":"+std::to_string(dimensions.lengthMeters)
+                +",\"depth\":"+std::to_string(dimensions.widthMeters)+",\"height\":"+std::to_string(dimensions.heightMeters)+"}"
+                +",\"resourceType\":"+std::to_string(rule.ruinResource)+",\"resourceStock\":"+std::to_string(rule.ruinStock)
+                +",\"architectureSeed\":"+std::to_string(f.architectureSeed)
+                +modularPlacement(model,f.x,f.y,0,-1)
+                +interior("facility",model,f.x,f.y,f.x+access.x,f.y+access.y,0,-1,f.architectureSeed,info.name));
+        }
+        for(size_t i=0;i<m_Buildings.size();++i) {
+            const auto& b=m_Buildings[i];
+            const auto& info=WorldContent::kSites[b.appearance];
+            const std::string address=BuildingAddress(b,map->roads);
+            const auto dimensions=WorldContent::OrdinaryBuildingDimensions(b.appearance,b.architectureSeed);
+            const int model=ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed);
+            const int entranceStep=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+            std::ostringstream placement;
+            placement << ",\"physicalSizeMeters\":{\"width\":" << dimensions.widthMetres
+                << ",\"depth\":" << dimensions.depthMetres << ",\"height\":" << dimensions.heightMetres << '}';
+            features.push_back(prefix("building-"+std::to_string(i),b.district,b.x,b.y,"building",info.name,info.name,
+                    WorldContent::FacilityCategoryAt(b.appearance),address)
+                +",\"typeId\":"+std::to_string(b.appearance)+",\"architectureSeed\":"+std::to_string(b.architectureSeed)
+                +placement.str()+modularPlacement(model,b.x,b.y,b.facingX,b.facingY)
+                +interior("building",model,b.x,b.y,b.x+b.facingX*entranceStep,b.y+b.facingY*entranceStep,
+                    b.facingX,b.facingY,b.architectureSeed,info.name));
+        }
+    }
+    {
+        const int step=4,side=(kWorldSide+step-1)/step;
+        const char* symbols="rbuqcwfam"; // Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain
+        auto tileAt=[this](int x,int y) {
+            if(x<=-kWorldExtent+2 || x>=kWorldExtent-2 || y<=-kWorldExtent+2 || y>=kWorldExtent-2)
+                return Terrain::Rubble;
+            return map->terrain[(y+kWorldExtent)*kWorldSide+x+kWorldExtent];
+        };
+        std::ostringstream terrain;
+        terrain << "{\"minX\":" << -kWorldExtent << ",\"minY\":" << -kWorldExtent << ",\"maxX\":" << kWorldExtent
+            << ",\"maxY\":" << kWorldExtent << ",\"step\":" << step << ",\"rows\":[";
+        for(int row=0;row<side;++row) {
+            if(row) terrain << ',';std::string cells;
+            for(int col=0;col<side;++col) {
+                Terrain tile=tileAt(col*step-kWorldExtent,row*step-kWorldExtent);
+                // Preserve narrow roads and bridges in the overview instead of skipping them.
+                for(int dy=0;dy<step;++dy) for(int dx=0;dx<step;++dx) {
+                    const int x=col*step+dx-kWorldExtent,y=row*step+dy-kWorldExtent;
+                    if(x>kWorldExtent||y>kWorldExtent) continue;
+                    const Terrain t=tileAt(x,y);
+                    if(t==Terrain::Bridge) tile=t;
+                    else if(t==Terrain::Road && tile!=Terrain::Bridge) tile=t;
+                }
+                cells+=symbols[int(tile)];
+            }
+            terrain << MonitorQuote(cells);
+        }
+        terrain << "]}";
+        map->terrainJson=terrain.str();
+    }
+    map->featureMetadata=std::move(features);
+}
+
+struct PrototypeWorld::MonitoringPublisher {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::unique_ptr<MonitoringSnapshot> pending;
+    bool stopping=false;
+    std::thread worker;
+
+    MonitoringPublisher() : worker([this] { WriteSnapshots(); }) {}
+
+    ~MonitoringPublisher() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping=true;
+        }
+        ready.notify_one();
+        worker.join();
+    }
+
+    void Submit(MonitoringSnapshot snapshot) {
+        auto latest=std::make_unique<MonitoringSnapshot>(std::move(snapshot));
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending.swap(latest);
+        }
+        ready.notify_one();
+    }
+
+    static std::wstring SnapshotPath() {
+        wchar_t configured[32768]={};
+        const DWORD length=GetEnvironmentVariableW(L"GAME_MONITOR_PATH",configured,32768);
+        if(length && length<32768) return configured;
+        wchar_t exe[32768]={};
+        GetModuleFileNameW(nullptr,exe,32768);
+        std::wstring directory(exe);
+        directory=directory.substr(0,directory.find_last_of(L"\\/"));
+        const auto fallback=directory+L"\\monitoring-snapshot.json";
+        for(int i=0;i<5;++i) {
+            if(GetFileAttributesW((directory+L"\\SimpleGame.sln").c_str())!=INVALID_FILE_ATTRIBUTES)
+                return directory+L"\\monitoring-snapshot.json";
+            const auto split=directory.find_last_of(L"\\/");
+            if(split==std::wstring::npos) break;
+            directory.resize(split);
+        }
+        return fallback;
+    }
+
+    void WriteSnapshots() {
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        const auto path=SnapshotPath();
+        const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        for(;;) {
+            std::unique_ptr<MonitoringSnapshot> snapshot;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ready.wait(lock,[this] { return stopping || pending; });
+                if(!pending) return;
+                snapshot=std::move(pending);
+            }
+            const std::string json=snapshot->ToJson();
+            std::ofstream file(temporary.c_str(),std::ios::binary|std::ios::trunc);
+            file.write(json.data(),static_cast<std::streamsize>(json.size()));
+            file.close();
+            if(file.fail() || !MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW(temporary.c_str());
+        }
+    }
+};
+
+struct PrototypeWorld::BackgroundRequest {
+    struct Source {
+        int x,y,radius;
+        WorldContent::DevelopmentStage stage;
+    };
+
+    int originX,originY,radius,width,height;
+    bool detailedGround,referenceLook;
+    unsigned stageHash;
+    std::vector<Source> sources;
+
+    bool SameSettings(const BackgroundRequest& other) const {
+        return radius==other.radius && width==other.width && height==other.height && stageHash==other.stageHash &&
+            detailedGround==other.detailedGround && referenceLook==other.referenceLook;
+    }
+
+    bool SameScene(const BackgroundRequest& other) const {
+        return originX==other.originX && originY==other.originY && SameSettings(other);
+    }
+};
+
+struct PrototypeWorld::PreparedBackground {
+    Background::RenderMesh mesh;
+    std::vector<Background::GroundOccluder> occluders;
+};
+
+struct PrototypeWorld::BackgroundPreparer {
+    BackgroundRequest pendingRequest{},stagedRequest{};
+    std::future<PreparedBackground> future;
+    std::vector<Background::GroundOccluder> stagedOccluders;
+    bool staged=false;
+    bool enabled=true;
+
+    bool Ready() const {
+        return future.valid() && future.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+    }
+};
+
+PrototypeWorld::~PrototypeWorld() {
+    // The worker reads immutable world topology. Join before destroying it.
+    m_BackgroundPreparer.reset();
+}
+
+void PrototypeWorld::EnableBackgroundPrefetch() {
+    if(m_BackgroundPreparer) return;
+    m_RenderBuildingColumns.resize(kWorldSide);
+    for(int index=0;index<int(m_Buildings.size());++index) {
+        const auto& parcel=m_Buildings[index];
+        m_RenderBuildingColumns[parcel.x+kWorldExtent].push_back(index);
+    }
+    // The painted road layout stays fixed after world generation.
+    m_RoadPaintByX.resize(m_RoadPaintSegments.size());
+    for(size_t index=0;index<m_RoadPaintByX.size();++index) m_RoadPaintByX[index]=index;
+    std::sort(m_RoadPaintByX.begin(),m_RoadPaintByX.end(),[this](size_t a,size_t b) {
+        return m_RoadPaintSegments[a].x<m_RoadPaintSegments[b].x;
+    });
+    m_BackgroundPreparer=std::make_unique<BackgroundPreparer>();
+}
+
+const std::vector<int>& PrototypeWorld::BuildingRenderCandidates(int centerX,int centerY,int radius) {
+    auto& candidates=m_RenderBuildingCandidates;
+    candidates.clear();
+    if(m_RenderBuildingColumns.empty()) {
+        for(int index=0;index<int(m_Buildings.size());++index) {
+            const auto& parcel=m_Buildings[index];
+            if(std::abs(parcel.x-centerX)<=radius && std::abs(parcel.y-centerY)<=radius)
+                candidates.push_back(index);
+        }
+        return candidates;
+    }
+    const int firstX=(std::max)(-kWorldExtent,centerX-radius);
+    const int lastX=(std::min)(kWorldExtent,centerX+radius);
+    for(int x=firstX;x<=lastX;++x)
+        for(int index:m_RenderBuildingColumns[x+kWorldExtent])
+            if(std::abs(m_Buildings[index].y-centerY)<=radius) candidates.push_back(index);
+    // Stable depth sorts rely on the original parcel order for equal-depth objects.
+    std::sort(candidates.begin(),candidates.end());
+    return candidates;
+}
+
+void PrototypeWorld::PublishMonitoringSnapshot() {
+    if(!m_MonitorPublisher) m_MonitorPublisher=std::make_unique<MonitoringPublisher>();
+    m_MonitorPublisher->Submit(CaptureMonitoringSnapshot());
+}
 
 namespace
 {
@@ -25,11 +529,22 @@ namespace
         // Unique within this process until the 32-bit counter wraps.
         return origin + sequence.fetch_add(1) * 2654435761u;
     }
-    const float kTileWidth = 64.f;
-	const float kTileHeight = 32.f;
+    const float kTileWidth=WorldContent::kTileHalfWidthPixels*2.f;
+    const float kTileHeight=WorldContent::kTileHalfHeightPixels*2.f;
+    const auto kActorMargins=[] {
+        std::array<float,3> margins={{190.f*WorldContent::kGameplayZoom,
+            290.f*WorldContent::kGameplayZoom,100.f*WorldContent::kGameplayZoom}};
+        for(int type=0;type<int(WorldContent::kSiteTypeCount);type++) {
+            const auto size=WorldContent::FacilityPhysicalRule(type);
+            margins[0]=(std::max)(margins[0],WorldContent::ProjectedWidth(size.lengthMeters,size.widthMeters)*.5f);
+            margins[1]=(std::max)(margins[1],WorldContent::ProjectedBuildingHeight(
+                size.lengthMeters,size.widthMeters,size.heightMeters));
+            margins[2]=(std::max)(margins[2],WorldContent::ProjectedGroundDepth(size.lengthMeters,size.widthMeters)*.5f);
+        }
+        return margins;
+    }();
 	const float kPlayerSpeed = PlayerMotion::WalkSpeed;
 	const int kChunkTileSize = 16;
-	const int kActiveChunkRadius = 1;
 
 	// Soft-edged, irregular silhouettes, all submitted through the existing batch renderer.
 	void LandscapePatch(Renderer* renderer, float x, float y, float rx, float ry,
@@ -55,9 +570,14 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
 	: m_WorldSeed(seed), m_Renderer(renderer), m_WindowWidth(windowWidth), m_WindowHeight(windowHeight)
 {
 	InitializeExploration();
+    InitializeBackgroundPilot();
+    InitializeBlockGround();
+    InitializeBlockAlleys();
+    InitializeAlleySurfaces();
+    InitializeVillageWalk();
 	std::cout << "\n[기록 보관소] 신호가 감지되었습니다. WASD 또는 방향키로 폐허를 탐험하세요.\n";
 	std::cout << "[레벨 1] F: 습득·무기상 구매, Z: 근접 공격, X: 사격, C: 장전.\n";
-	SetDialogue("[정착] 10개 마을이 월드에서 생활합니다. I 마을 / E 대화 / Y 지원 / P 연구 / U 공개. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
+	SetDialogue("[정착] 청록 표지 Q 급수 조사 / F 마시기 / F1 도보 안내 / F5 저장 / F9 이어하기. I 마을 / E 대화 / Y 지원 / P 연구 / U 공개. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
 
 	for (int index = 0; index < static_cast<int>(m_Loot.size()); ++index)
 	{
@@ -66,6 +586,7 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
 	}
 
 	RebuildSceneGraph();
+	RecordMonitorEvent(m_StartCity,"world_started","월드 생성 및 정착 시작");
 }
 
 void PrototypeWorld::RebuildSceneGraph()
@@ -97,7 +618,7 @@ void PrototypeWorld::RebuildSceneGraph()
 	}
 
 	SyncSceneActors();
-	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, kActiveChunkRadius);
+	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 }
 
 void PrototypeWorld::SyncSceneActors()
@@ -127,9 +648,27 @@ void PrototypeWorld::SetMoveKey(int direction, bool pressed)
 	}
 }
 
+int PrototypeWorld::VisibleTileRadius() const
+{
+    // Inverse of the 64 x 32 isometric projection, plus tall sprites at the edges.
+    return (std::max)(30,int(ceilf(m_WindowWidth/(kTileWidth*2.f)+m_WindowHeight/(kTileHeight*2.f)))+12);
+}
+int PrototypeWorld::ActiveChunkRadius() const
+{
+    return (VisibleTileRadius()+kChunkTileSize-1)/kChunkTileSize;
+}
+void PrototypeWorld::Resize(int width,int height)
+{
+    if(width<=0 || height<=0) return;
+    if(width!=m_WindowWidth || height!=m_WindowHeight) m_BackgroundRadius=0;
+    m_WindowWidth=width;m_WindowHeight=height;
+    m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
+}
+
 void PrototypeWorld::Update(float deltaTime)
 {
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
+    AdvanceDoors(motionDt);
     const auto previousMotion=m_PlayerMotion;
     float actualDistance=0.f;
 	m_WorldSeconds += motionDt;
@@ -156,15 +695,16 @@ void PrototypeWorld::Update(float deltaTime)
 		const float worldMoveY = (screenMoveY - screenMoveX) * 0.70710678f;
 		const float oldX = m_PlayerX;
 		const float oldY = m_PlayerY;
-		// Substeps prevent tunneling; separate axes allow sliding along curbs.
+		// Door leaves and stair treads are narrower than outdoor navigation cells.
 		const float distance = (m_RunHeld?PlayerMotion::RunSpeed:kPlayerSpeed) * motionDt;
-		const int steps = static_cast<int>(ceilf(distance / 0.1f));
+		const auto nearby=m_Interior.model<0?FindInteriorEntrance(true):m_Interior;
+		const int steps = static_cast<int>(ceilf(distance / (nearby.model<0?.1f:.04f)));
 		for (int step = 0; step < steps; ++step)
 		{
 			const float dx = worldMoveX * distance / steps;
 			const float dy = worldMoveY * distance / steps;
-			if (CanWalk(m_PlayerX + dx, m_PlayerY)) m_PlayerX += dx;
-			if (CanWalk(m_PlayerX, m_PlayerY + dy)) m_PlayerY += dy;
+			if(dx!=0.f) TryMovePlayer(m_PlayerX+dx,m_PlayerY,nearby);
+			if(dy!=0.f) TryMovePlayer(m_PlayerX,m_PlayerY+dy,nearby);
 		}
 		const float traveled = hypotf(m_PlayerX - oldX, m_PlayerY - oldY);
         actualDistance=traveled;
@@ -194,8 +734,11 @@ void PrototypeWorld::Update(float deltaTime)
     if(m_PlayerMotion!=PlayerMotion::Idle) m_PlayerEntryDistance+=actualDistance;
     m_PlayerGaitPhase=PlayerMotion::Advance(m_PlayerGaitPhase,actualDistance,m_PlayerMotion,motionDt);
 	m_Thirst = fmaxf(0.f, m_Thirst - deltaTime * 0.12f);
-	m_CameraX += (m_PlayerX - m_CameraX) * fminf(1.f, deltaTime * 5.f);
-	m_CameraY += (m_PlayerY - m_CameraY) * fminf(1.f, deltaTime * 5.f);
+	// Equal offsets on both ground axes raise the fixed camera without
+	// changing the shared projection used by terrain and building meshes.
+	const float elevationOffset=WorldContent::ProjectedHeight(m_PlayerElevation)/kTileHeight;
+	m_CameraX += (m_PlayerX + elevationOffset - m_CameraX) * fminf(1.f, deltaTime * 5.f);
+	m_CameraY += (m_PlayerY + elevationOffset - m_CameraY) * fminf(1.f, deltaTime * 5.f);
 	SyncSceneActors();
 	for(size_t i=0;i<m_Residents.size();++i) {
 		ResidentNpc& npc=m_Residents[i];
@@ -204,9 +747,10 @@ void PrototypeWorld::Update(float deltaTime)
 			const int cycle=int(m_WorldSeconds/11.f)+int(i);
 			const Facility* workplace=nullptr;
 			const int facility=npc.role==0?village.storage:(npc.role==1?village.kitchen:village.square);
-			if(facility>=0) workplace=&m_Facilities[facility];
-			const float targetX=workplace?float(workplace->x):float(village.hubX);
-			const float targetY=workplace?float(workplace->y-WorldContent::FacilityParcelRadius(workplace->type)-2):float(village.hubY);
+			if(int(i)==m_LocalWorker && m_LocalWorkshop>=0) workplace=&m_Facilities[m_LocalWorkshop];
+            else if(facility>=0) workplace=&m_Facilities[facility];
+			const float targetX=workplace?float(workplace->x+WorldContent::FacilityAccessOffset(workplace->type).x):float(village.hubX);
+			const float targetY=workplace?float(workplace->y+WorldContent::FacilityAccessOffset(workplace->type).y-1):float(village.hubY);
 			bool found=false;
 			for(int radius=0;radius<=8 && !found;++radius)
 				for(int offset=0;offset<8 && !found;++offset) {
@@ -217,26 +761,42 @@ void PrototypeWorld::Update(float deltaTime)
 				}
 			npc.rethinkAt=m_WorldSeconds+11.f;
 			++npc.workDone;
+            if(npc.crateOrderPending && m_StoredResources[0]>=kCrateWood) {
+                m_StoredResources[0]-=kCrateWood;
+                ++m_Facilities[npc.crateWorkshop].crateCount;
+                npc.crateOrderPending=false;
+                RecordMonitorEvent(npc.village,"crate_produced","주민이 작물 보관 상자를 만들어 공방에 놓았습니다.");
+            }
 			if(npc.role==0) ++village.materials;
 			if(npc.role==1) village.food=(std::min)(20,village.food+1);
 			if(npc.role==2 && npc.personalKnowledge<m_PublicKnowledge && npc.workDone%2==0)
+			{
 				++npc.personalKnowledge;
+				RecordMonitorEvent(npc.village,"knowledge_learned","주민이 공개 지식을 학습했습니다.",MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
+			}
 			if(npc.role==2 && npc.personalKnowledge>0 && npc.workDone%3==0)
+			{
 				++village.improvements;
+				RecordMonitorEvent(npc.village,"development","마을 기술 개선이 진행되었습니다.",MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
+			}
 		}
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
 		const float distance=sqrtf(dx*dx+dy*dy);
 		if(distance>0.12f) {
-			const float step=(std::min)(distance,motionDt*1.25f);
-			const float x=npc.worldX+dx/distance*step,y=npc.worldY+dy/distance*step;
-			if(CanWalk(x,npc.worldY)) npc.worldX=x;
-			if(CanWalk(npc.worldX,y)) npc.worldY=y;
+            const float step=(std::min)(distance,motionDt*PlayerMotion::WalkSpeed);
+            const auto nearby=FindResidentEntrance(npc);
+            const int substeps=(std::max)(1,int(std::ceil(step/.04f)));
+            const float stepX=dx/distance*step/substeps,stepY=dy/distance*step/substeps;
+            for(int move=0;move<substeps;++move) {
+                if(stepX!=0.f) TryMoveResident(npc,npc.worldX+stepX,npc.worldY,nearby);
+                if(stepY!=0.f) TryMoveResident(npc,npc.worldX,npc.worldY+stepY,nearby);
+            }
 			Actor* actor=m_SceneGraph.FindActor(m_ResidentActors[i]);
 			if(actor) actor->SetPosition(npc.worldX,npc.worldY);
 		}
 	}
 	m_SceneGraph.Update(deltaTime);
-	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, kActiveChunkRadius);
+	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 	m_InteractionPulse = fmaxf(0.f, m_InteractionPulse - deltaTime);
 	m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
 	m_LocationTimer -= deltaTime;
@@ -272,16 +832,32 @@ void PrototypeWorld::Update(float deltaTime)
 
 void PrototypeWorld::Interact()
 {
-	const int npc=FindNearbyResident();
-	if (npc < 0)
-	{
-		SetDialogue("[시스템] 이 근처에는 대화할 생존자가 없습니다. 불빛이나 무전 신호를 따라가 보세요.");
-		std::cout << "[시스템] 이 근처에는 대화할 생존자가 없습니다. 불빛이나 무전 신호를 따라가 보세요.\n";
-		return;
-	}
-	m_InteractionPulse = 2.5f;
-	m_Residents[npc].relationship=(std::min)(100,m_Residents[npc].relationship+2);
-	PrintGeneratedNpcDialogue();
+    const auto target=FindInteriorEntrance();
+    const auto* door=BuildingDoors::Get(target.model);
+    if(door && !door->leaves.empty()) {
+        const unsigned key=DoorKey(target.facility,target.index);
+        const bool opening=!IsInteriorDoorOpen(target.facility,target.index);
+        const float progress=DoorProgress(target.facility,target.index);
+        if(DoorSweepBlocked(target,progress,opening?1.f:0.f)) {
+            SetDialogue("[문] 문짝이 움직일 공간을 비워 주세요.");
+            return;
+        }
+        m_InteriorDoors[key]={target,progress,opening};
+        DismissDialogue();
+        return;
+    }
+    if(m_Interior.model>=0) {
+        SetDialogue("[실내 탐색] 출입문 가까이에서 E로 문을 열거나 닫을 수 있습니다.");
+        return;
+    }
+    const int npc=FindNearbyResident();
+    if(npc<0) {
+        SetDialogue("[행동] 문이나 대화할 주민에게 가까이 가세요.");
+        return;
+    }
+    m_InteractionPulse=2.5f;
+    m_Residents[npc].relationship=(std::min)(100,m_Residents[npc].relationship+2);
+    PrintGeneratedNpcDialogue();
 }
 
 void PrototypeWorld::HelpResident()
@@ -294,18 +870,20 @@ void PrototypeWorld::HelpResident()
 	else if(m_Resources[0]>0) {--m_Resources[0];++village.materials;}
 	else {SetDialogue("[지원] 작물이나 목재를 채집해 주민에게 가져오세요. G 채집 / B 배낭");return;}
 	npc.relationship=(std::min)(100,npc.relationship+15);
+	RecordMonitorEvent(npc.village,"supplies","플레이어가 공동 거점에 물자를 지원했습니다.");
 	SetDialogue("[마을 지원] 물자가 공동 거점에 전달되었습니다. 이 주민의 신뢰가 높아졌습니다. I 마을 상태");
 }
 
 void PrototypeWorld::PioneerKnowledge()
 {
+	if(m_Interior.model>=0) return;
 	if(m_PlayerDiscovery>0) {SetDialogue("[근본 연구] 이미 이 시제품의 첫 지식 경계를 개척했습니다. U로 주민에게 공개하세요.");return;}
 	if(m_Knowledge[1]<1) {SetDialogue("[근본 연구] 먼저 시설을 Q로 조사하고 K로 기계 분야 자료를 학습하세요.");return;}
 	int home=-1;
 	for(int i=0;i<int(m_Facilities.size());++i)
-		if(m_Facilities[i].type==20 && m_Facilities[i].district==m_Cities[m_StartCity].firstDistrict) {home=i;break;}
+		if(m_Facilities[i].type==TypeId(FacilityType::FabricationRepairWorkshop) && m_Facilities[i].district==m_Cities[m_StartCity].firstDistrict) {home=i;break;}
 	if(home<0 || hypotf(m_PlayerX-m_Facilities[home].x,m_PlayerY-m_Facilities[home].y)>12.f) {
-		SetDialogue("[근본 연구] 시작 마을의 개인 주거·작업대로 돌아가 P를 누르세요.");return;
+		SetDialogue("[근본 연구] 시작 마을의 제작·정비공방으로 돌아가 P를 누르세요.");return;
 	}
 	m_PlayerDiscovery=1;
 	SetDialogue("[근본 연구] 플레이어가 복구 동력의 새로운 원리를 처음 확정했습니다. NPC는 이 경계를 독자적으로 넘지 못합니다. U로 공개하면 주민이 개선·보급합니다.");
@@ -320,6 +898,7 @@ void PrototypeWorld::ShareKnowledge()
 	ResidentNpc& npc=m_Residents[index];
 	npc.personalKnowledge=(std::max)(npc.personalKnowledge,m_PublicKnowledge);
 	npc.relationship=(std::min)(100,npc.relationship+12);
+	RecordMonitorEvent(npc.village,"knowledge_shared","플레이어가 새로운 원리를 공개했습니다.");
 	SetDialogue("[지식 공개] 새로운 원리가 사회에 공유되었습니다. 주민들은 시간에 따라 학습하고 기존 기술을 개선하지만 다음 경계는 스스로 해금하지 못합니다.");
 }
 
@@ -385,6 +964,16 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 }
 void PrototypeWorld::Pickup()
 {
+    if(NearWaterPoint()) {
+        if(!m_WaterInspected) { SetDialogue("[공동 급수] Q로 식수 표지와 저장량을 먼저 확인하세요."); return; }
+        if(m_WaterServings==0) { SetDialogue("[공동 급수] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
+        if(m_Thirst>=99.f) { SetDialogue("[공동 급수] 지금은 물이 충분합니다."); return; }
+        --m_WaterServings;
+        m_Thirst=fminf(100.f,m_Thirst+32.f);
+        SetDialogue("[공동 급수] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
+        return;
+    }
+	if(m_Interior.model>=0) return;
 	if (IsNearWeaponShop())
 	{
 		if (!m_HasKnife)
@@ -421,7 +1010,7 @@ void PrototypeWorld::Pickup()
 
 	if (itemActor != nullptr) itemActor->SetEnabled(false);
 
-	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, kActiveChunkRadius);
+	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 
 	switch (item.type)
 	{
@@ -543,6 +1132,7 @@ bool PrototypeWorld::IsNearWeaponShop() const
 
 bool PrototypeWorld::IsBossInRange(float range) const
 {
+	if(m_Interior.model>=0) return false;
 	const Actor* boss = m_SceneGraph.FindActor(m_BossActor);
 
 	if (m_BossDefeated || boss == nullptr || !boss->IsActive()) return false;
@@ -585,6 +1175,7 @@ void PrototypeWorld::DamageBoss(float damage, const char* action)
 	if (m_BossHealth <= 0.f)
 	{
 		m_BossDefeated = true;
+		RecordMonitorEvent(m_StartCity,"boss_defeated","폐기형 수호자가 처치되었습니다.",MonitoringDistrictAt(float(m_StartX+16),float(m_StartY),m_StartCity));
 		m_Loot[4] = { ItemType::WeaponUpgrade, m_StartX+16.f, float(m_StartY), false };
 		Actor* boss = m_SceneGraph.FindActor(m_BossActor);
 		Actor* reward = m_SceneGraph.FindActor(m_LootActors[4]);
@@ -597,7 +1188,7 @@ void PrototypeWorld::DamageBoss(float damage, const char* action)
 			reward->SetEnabled(true);
 		}
 
-		m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, kActiveChunkRadius);
+		m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 		SetDialogue("[보스 처치] 폐기형 수호자가 멈췄습니다. 강화 부품이 드랍되었습니다.");
 		return;
 	}
@@ -693,11 +1284,12 @@ float PrototypeWorld::Noise(int x, int y, int salt) const
 bool PrototypeWorld::IsChunkActive(int tileX, int tileY) const
 {
 	return SceneGraph::IsInActiveChunk(static_cast<float>(tileX), static_cast<float>(tileY),
-		m_CameraX, m_CameraY, kChunkTileSize, kActiveChunkRadius);
+		m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 }
 
 int PrototypeWorld::FindNearbyResident() const
 {
+	if(m_Interior.model>=0) return -1;
 	int nearestIndex = -1;
 	float nearestDistance = 2.6f;
 
@@ -705,7 +1297,7 @@ int PrototypeWorld::FindNearbyResident() const
 	{
 		const Actor* actor = m_SceneGraph.FindActor(m_ResidentActors[index]);
 
-		if (actor == nullptr || !actor->IsActive()) continue;
+		if (actor == nullptr || !actor->IsActive() || m_Residents[index].interior.model>=0) continue;
 		const float deltaX = actor->GetWorldX() - m_PlayerX;
 		const float deltaY = actor->GetWorldY() - m_PlayerY;
 		const float distance = sqrtf(deltaX * deltaX + deltaY * deltaY);
@@ -732,33 +1324,104 @@ void PrototypeWorld::WorldToScreen(float worldX, float worldY, float* screenX, f
     const float localX=worldX-m_CameraX,localY=worldY-m_CameraY;
     const float scale=PerspectiveScale(worldX,worldY);
     *screenX=(localX-localY)*(kTileWidth*0.5f)*scale;
-    *screenY=((localX+localY)*(kTileHeight*0.5f)-28.f)*scale;
+    *screenY=((localX+localY)*(kTileHeight*0.5f)-WorldContent::kCameraGroundOffsetPixels)*scale;
 }
 
-void PrototypeWorld::Render(float elapsedSeconds)
+bool PrototypeWorld::IsRoadPaintVisible(const RoadPaintSegment& road) const
 {
-    m_Renderer->SetTerrainCamera(m_CameraX,m_CameraY);
+    float screenX,screenY;
+    WorldToScreen(road.x,road.y,&screenX,&screenY);
+    // The fixed projection gives both ground axes equal magnitude. Use the
+    // full road width and the longest mark, including crossing stop bars.
+    const float projectedExtent=road.halfWidth+(road.crossingDirection?.93f:.5f);
+    return std::abs(screenX)<=m_WindowWidth*.5f+projectedExtent*WorldContent::kTileHalfWidthPixels &&
+        std::abs(screenY)<=m_WindowHeight*.5f+projectedExtent*WorldContent::kTileHalfHeightPixels;
+}
+
+Background::AlleySurface::Profile PrototypeWorld::AlleyProfileAt(int cell) const {
+    Background::AlleySurface::Profile profile;
+    const int depth=m_AlleyDepthCm[cell];
+    if(!depth) return profile;
+    profile.center=-depth*.01f;
+    constexpr int offsets[]={1,kWorldSide,-1,-kWorldSide};
+    for(int edge=0;edge<4;++edge) if(m_AlleySurfaceEdges[cell]&(1u<<edge)) {
+        const int next=cell+offsets[edge];
+        if(m_AlleyDepthCm[next] && (m_AlleySurfaceEdges[next]&(1u<<((edge+2)&3))))
+            profile.seams[edge]=-(depth+m_AlleyDepthCm[next])*.005f;
+    }
+    return profile;
+}
+
+float PrototypeWorld::AlleyHeightOffsetAt(float worldX,float worldY) const {
+    if(m_AlleySurfaceEdges.empty() || std::abs(worldX)>=kWorldExtent-2 || std::abs(worldY)>=kWorldExtent-2) return 0.f;
+    const int x=int(std::floor(worldX+.5f)),y=int(std::floor(worldY+.5f));
+    const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+    if(!m_AlleyDepthCm[cell]) return 0.f;
+    return Background::AlleySurface::HeightOffsetAt(m_AlleySurfaceEdges[cell],AlleyProfileAt(cell),
+        (worldX-x)*4.f,(worldY-y)*4.f);
+}
+
+float PrototypeWorld::PlayerRenderElevation() const {
+    if(m_PlayerUsesBuildingSurface) return m_PlayerElevation;
+    return m_BackgroundPilotEnabled && m_Renderer && m_Renderer->HasPhotoAssets() ?
+        AlleyHeightOffsetAt(m_PlayerX,m_PlayerY) : 0.f;
+}
+
+void PrototypeWorld::ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player) const {
+    WorldToScreen(worldX,worldY,screenX,screenY);
+    if(player) {
+        *screenY+=WorldContent::ProjectedHeight(PlayerRenderElevation());
+    } else if(m_BackgroundPilotEnabled && m_Renderer && m_Renderer->HasPhotoAssets()) {
+        *screenY+=WorldContent::ProjectedHeight(AlleyHeightOffsetAt(worldX,worldY));
+    }
+}
+
+ModularBuildings::Visibility PrototypeWorld::BuildingVisibility(int model,int index,bool facility) const
+{
+    ModularBuildings::Visibility visibility;
+    if(m_Interior.model>=0 && m_Interior.facility==facility && m_Interior.index==index) {
+        visibility.activeFloor=m_PlayerFloor;
+        visibility.hideRoof=true;
+    }
+    visibility.doorProgress=DoorProgress(facility,index);
+    return visibility;
+}
+
+void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
+{
+    using Clock=std::chrono::steady_clock;
+    const auto started=profile?Clock::now():Clock::time_point{};
+    m_Renderer->SetTerrainCamera(m_CameraX,m_CameraY,kTileHeight*.5f);
     const float entryDistance=m_PlayerMotion==PlayerMotion::Run?.18f:.12f;
     const float entryBlend=(std::min)(1.f,m_PlayerEntryDistance/entryDistance);
     m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
     m_Renderer->BeginFrame(elapsedSeconds);
-    for(int band=0;band<8;++band)
+    m_Renderer->SetWorldLight(DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f)));
+    const auto setupDone=profile?Clock::now():started;
+    if(m_Renderer->HasPhotoAssets()) {
+        PrepareWorldBackground();
+        m_Renderer->SetLandLighting(m_BackgroundPilotEnabled && m_GroundLightingEnabled);
+    }
+    for(int band=0;!m_Renderer->HasPhotoAssets() && band<8;++band)
     {
-        const float y=-360.f+band*92.f;
+        const float y=-m_WindowHeight*.5f+(band+.5f)*m_WindowHeight/8.f;
         const float tint=float(band)/7.f;
-        m_Renderer->DrawRect(0.f,y,float(m_WindowWidth),96.f,
+        m_Renderer->DrawRect(0.f,y,float(m_WindowWidth),m_WindowHeight/8.f+2.f,
             0.025f+tint*0.025f,0.055f+tint*0.045f,0.072f+tint*0.052f);
     }
-    DrawGround();
+    const auto groundStart=profile?Clock::now():setupDone;
+    DrawGround(profile?&profile->backgroundDrawMs:nullptr);
+    const auto groundDone=profile?Clock::now():groundStart;
     const int centerX=int(floorf(m_CameraX)),centerY=int(floorf(m_CameraY));
-    std::vector<int> visibleFacilities;
-    visibleFacilities.reserve(64);
-    struct RenderActor { const Actor* actor; int kind; int index; };
-    std::vector<RenderActor> actors;
-    actors.reserve(m_Residents.size()+m_Loot.size()+3);
+    const int radius=VisibleTileRadius();
+    constexpr int terrainDecoration=5;
+    auto& actors=m_VisibleRenderActors;
+    actors.clear();
+    actors.reserve(m_Residents.size()+m_Loot.size()+128);
     auto addActor=[&](ActorId id,int kind,int index) {
         const Actor* actor=m_SceneGraph.FindActor(id);
-        if(actor && actor->IsActive()) actors.push_back({actor,kind,index});
+        if(actor && actor->IsActive())
+            actors.push_back({actor->GetWorldX(),actor->GetWorldY(),kind,index,actors.size()});
     };
     addActor(m_WeaponShopActor,0,0);
     for(int index=0;index<int(m_Loot.size());++index)
@@ -767,38 +1430,155 @@ void PrototypeWorld::Render(float elapsedSeconds)
         addActor(m_ResidentActors[index],2,index);
     if(!m_BossDefeated) addActor(m_BossActor,3,0);
     addActor(m_PlayerActor,4,0);
-    auto inLayer=[&](float x,float y,int diagonal) {
-        const float depth=x+y-float(centerX+centerY);
-        return depth<=float(diagonal) && depth>float(diagonal-1);
+    auto villageMarker=[&](const WalkTile& tile,int kind) {
+        if(abs(tile[0]-centerX)<=radius && abs(tile[1]-centerY)<=radius)
+            actors.push_back({float(tile[0]),float(tile[1]),kind,0,actors.size()});
     };
-    auto paintAt=[&](float x,float y,auto draw) {
+    auto trail=[&](const std::vector<WalkTile>& path,int kind) {
+        for(size_t i=2;i<path.size();i+=3) villageMarker(path[i],kind);
+        if(!path.empty()) villageMarker(path.back(),kind);
+    };
+    trail(m_FieldPath,7);
+    trail(m_WorkshopPath,8);
+    villageMarker(m_WaterPoint,6);
+    const bool photo=m_Renderer->HasPhotoAssets();
+    const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
+    if(cacheDecorations && m_TerrainDecorations.empty())
+        m_TerrainDecorations.resize(size_t(kWorldSide)*kWorldSide,TerrainDecorationState::Unknown);
+    auto propOffset=[&](int x,int y,int salt) {
+        return photo?(Noise(x,y,salt)-.5f)*.88f:0.f;
+    };
+    constexpr int adjacent[][2]={{-1,0},{1,0},{0,-1},{0,1}};
+    for(int tileY=centerY-radius;tileY<=centerY+radius;++tileY)
+    for(int tileX=centerX-radius;tileX<=centerX+radius;++tileX)
+    {
+        TerrainDecorationState* cached=nullptr;
+        if(cacheDecorations && std::abs(tileX)<=kWorldExtent && std::abs(tileY)<=kWorldExtent)
+            cached=&m_TerrainDecorations[(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent];
+        if(cached && *cached==TerrainDecorationState::Absent) continue;
+        const bool present=cached && *cached==TerrainDecorationState::Present;
+        const Terrain terrain=present?Terrain::Rubble:GetTerrain(tileX,tileY);
+        const bool forest=terrain==Terrain::Forest,rock=terrain==Terrain::Mountain;
+        const bool openLot=!present && photo && IsOpenLotGround(tileX,tileY,terrain);
+        const bool field=photo && (terrain==Terrain::Field || openLot);
+        if(!present && !forest && !rock && !field) {
+            if(cached) *cached=TerrainDecorationState::Absent;
+            continue;
+        }
+
+        const float x=float(tileX)+propOffset(tileX,tileY,857);
+        const float y=float(tileY)+propOffset(tileX,tileY,859);
         float sx,sy;
         WorldToScreen(x,y,&sx,&sy);
-        if(fabsf(sx)>m_WindowWidth*0.5f+190.f ||
-           sy< -m_WindowHeight*0.5f-280.f || sy>m_WindowHeight*0.5f+100.f) return;
+        if(fabsf(sx)>m_WindowWidth*.5f+kActorMargins[0] ||
+           sy< -m_WindowHeight*.5f-kActorMargins[1] || sy>m_WindowHeight*.5f+kActorMargins[2]) continue;
+        if(present) {
+            actors.push_back({x,y,terrainDecoration,0,actors.size()});
+            continue;
+        }
+
+        const float prominence=Noise(tileX,tileY,310);
+        int sameGround=0;
+        if(photo) for(const auto& offset:adjacent) {
+            const int ax=tileX+offset[0],ay=tileY+offset[1];
+            const auto ground=GetTerrain(ax,ay);
+            sameGround+=openLot?IsOpenLotGround(ax,ay,ground):ground==terrain;
+        }
+        const bool coastal=photo && WorldContent::WithinCoast(x,y,26.f);
+        const float riverClearance=RiverBankClearance(x,y);
+        const bool riverWalk=photo && riverClearance>2.55f && riverClearance<4.f &&
+            MonitoringDistrictAt(x,y)>=0;
+        const bool reeds=field && riverClearance>1.1f && riverClearance<5.f;
+        float threshold=reeds?.86f:coastal?.99f:openLot?.89f:.95f;
+        if(forest) threshold=photo?.86f-.034f*sameGround:.74f;
+        else if(rock && photo) {
+            const float exposed=sinf(tileX*.27f+tileY*.21f)*cosf(tileX*.13f-tileY*.24f);
+            threshold=.915f-.017f*sameGround-.045f*exposed+(coastal?.045f:0.f);
+        } else if(rock) threshold=.60f;
+        if(prominence<=threshold || riverWalk ||
+           (photo && (WorldContent::WithinCoast(x,y,field?5.5f:1.4f) || riverClearance<.9f))) {
+            if(cached) *cached=TerrainDecorationState::Absent;
+            continue;
+        }
+
+        bool blocked=false;
+        const int clearance=openLot?1:2;
+        for(int oy=-clearance;oy<=clearance && !blocked;++oy)
+        for(int ox=-clearance;ox<=clearance;++ox)
+        {
+            const int ax=tileX+ox,ay=tileY+oy;
+            if(abs(ax)>=kWorldExtent || abs(ay)>=kWorldExtent) continue;
+            const int cell=(ay+kWorldExtent)*kWorldSide+ax+kWorldExtent;
+            if(m_FacilityAccess[cell] || m_BuildingAccess[cell] || m_AlleyLinks[cell] ||
+               m_RiverRoadLandings[cell] ||
+               m_FacilityFootprints[cell] || m_BuildingFootprints[cell] ||
+               (abs(ox)<=1 && abs(oy)<=1 && (m_SidewalkTiles[cell] ||
+                 m_RoadClasses[cell] || GetTerrain(ax,ay)==Terrain::Bridge)))
+            {
+                blocked=true;
+                break;
+            }
+        }
+        if(photo && !blocked)
+        {
+            // Allow groves and outcrops, with enough clearance for each
+            // silhouette to have its own contact patch.
+            const float spacing=rock?1.85f:forest?.92f:.76f;
+            for(int oy=-2;oy<=2 && !blocked;++oy)
+            for(int ox=-2;ox<=2;++ox)
+            {
+                const int ax=tileX+ox,ay=tileY+oy;
+                const auto ground=GetTerrain(ax,ay);
+                if((openLot?!IsOpenLotGround(ax,ay,ground):ground!=terrain) || Noise(ax,ay,310)<=prominence) continue;
+                const float dx=float(ax)+propOffset(ax,ay,857)-x;
+                const float dy=float(ay)+propOffset(ax,ay,859)-y;
+                if(dx*dx+dy*dy<spacing*spacing)
+                {
+                    blocked=true;
+                    break;
+                }
+            }
+        }
+        if(cached) *cached=blocked?TerrainDecorationState::Absent:TerrainDecorationState::Present;
+        if(!blocked) actors.push_back({x,y,terrainDecoration,0,actors.size()});
+    }
+    // Preserve equal-depth submission order without allocating a sort buffer.
+    std::sort(actors.begin(),actors.end(),[](const RenderActor& a,const RenderActor& b) {
+        const float depthA=a.x+a.y,depthB=b.x+b.y;
+        return depthA==depthB?a.order<b.order:depthA>depthB;
+    });
+    size_t nextActor=0;
+    auto paintAt=[&](float x,float y,auto draw,bool groundActor=false,bool player=false) {
+        float sx,sy;
+        if(groundActor) ActorWorldToScreen(x,y,&sx,&sy,player);
+        else WorldToScreen(x,y,&sx,&sy);
+        if(fabsf(sx)>m_WindowWidth*0.5f+kActorMargins[0] ||
+           sy< -m_WindowHeight*0.5f-kActorMargins[1] || sy>m_WindowHeight*0.5f+kActorMargins[2]) return;
         m_Renderer->SetObjectScale(sx,sy,PerspectiveScale(x,y));
+        m_Renderer->SetDetailedGroundShadows(m_BackgroundPilotEnabled);
         draw(sx,sy);
+        m_Renderer->SetDetailedGroundShadows(false);
         m_Renderer->ResetObjectScale();
     };
     // The camera looks from the negative x+y direction. Process each world
-    // diagonal back to front; actors and signs share the same depth layers.
-    for(int diagonal=60;diagonal>=-60;--diagonal)
+    // diagonal back to front so buildings and actors share the same layers.
+    for(int diagonal=radius*2;diagonal>=-radius*2;--diagonal)
     {
-        for(int tileX=centerX-30;tileX<=centerX+30;++tileX)
+        const int firstX=centerX-radius+(std::max)(diagonal,0);
+        const int lastX=centerX+radius+(std::min)(diagonal,0);
+        for(int tileX=firstX;tileX<=lastX;++tileX)
         {
             const int tileY=centerY+diagonal-(tileX-centerX);
-            if(std::abs(tileY-centerY)>30) continue;
             float sx,sy;
             WorldToScreen(float(tileX),float(tileY),&sx,&sy);
-            if(fabsf(sx)>m_WindowWidth*0.5f+140.f ||
-               sy< -m_WindowHeight*0.5f-290.f || sy>m_WindowHeight*0.5f+40.f) continue;
+            if(fabsf(sx)>m_WindowWidth*0.5f+kActorMargins[0] ||
+               sy< -m_WindowHeight*0.5f-kActorMargins[1] || sy>m_WindowHeight*0.5f+kActorMargins[2]) continue;
             const int facility=FacilityAt(tileX,tileY);
             if(facility>=0 && IsActorActive(m_FacilityActors[facility]))
             {
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
-                    DrawFacility(m_Facilities[facility],x,y);
+                    DrawFacility(facility,x,y);
                 });
-                visibleFacilities.push_back(facility);
                 continue;
             }
             if(tileX>=-kWorldExtent && tileX<=kWorldExtent &&
@@ -819,24 +1599,14 @@ void PrototypeWorld::Render(float elapsedSeconds)
                 m_BuildingAccess[(tileY+kWorldExtent)*kWorldSide+
                    tileX+kWorldExtent] ||
                 m_FacilityAccess[(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent] ||
+                m_AlleyLinks[(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent] ||
                 m_SidewalkTiles[(tileY+kWorldExtent)*kWorldSide+
                    tileX+kWorldExtent])) continue;
             const Terrain terrain=GetTerrain(tileX,tileY);
-            bool nearAccess=false;
-            if(terrain==Terrain::Forest || terrain==Terrain::Mountain) {
-                for(int oy=-2;oy<=2 && !nearAccess;++oy) for(int ox=-2;ox<=2;++ox) {
-                    const int ax=tileX+ox,ay=tileY+oy;
-                    if(abs(ax)>=kWorldExtent || abs(ay)>=kWorldExtent) continue;
-                    const int cell=(ay+kWorldExtent)*kWorldSide+ax+kWorldExtent;
-                    if(m_FacilityAccess[cell] || m_BuildingAccess[cell]) {nearAccess=true;break;}
-                }
-            }
-            if(!nearAccess && (terrain==Terrain::Forest || terrain==Terrain::Mountain) &&
-               Noise(tileX,tileY,310)>(terrain==Terrain::Forest?0.74f:0.60f))
-                paintAt(float(tileX),float(tileY),[&](float x,float y) {
-                    DrawTerrainDecoration(tileX,tileY,x,y);
-                });
-            if(terrain==Terrain::Ruin)
+            const bool blockInterior=abs(tileX)<kWorldExtent && abs(tileY)<kWorldExtent &&
+                m_BlockGround[(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent];
+            if(blockInterior) continue;
+            if(terrain==Terrain::Ruin && !IsOpenLotGround(tileX,tileY,terrain))
             {
                 const float prominence=Noise(tileX,tileY,390);
                 if(prominence>0.35f)
@@ -844,63 +1614,134 @@ void PrototypeWorld::Render(float elapsedSeconds)
                         DrawUrbanDebris(tileX,tileY,x,y,prominence>0.86f);
                     });
             }
-            else if(terrain==Terrain::Rubble)
+            else if(terrain==Terrain::Rubble && !IsOpenLotGround(tileX,tileY,terrain))
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
                     DrawStreetProp(tileX,tileY,x,y,elapsedSeconds);
                 });
         }
-        // A sign is anchored three tiles toward the viewer from its facade.
-        // Nearby buildings can occlude it only when they are truly in front.
-        for(int facility:visibleFacilities)
+        const float farEdge=float(centerX+centerY+diagonal);
+        while(nextActor<actors.size() && actors[nextActor].x+actors[nextActor].y>farEdge-1.f)
         {
-            const Facility& site=m_Facilities[facility];
-            if(site.x+site.y-WorldContent::FacilityParcelRadius(site.type)-1-centerX-centerY!=diagonal) continue;
-            paintAt(float(site.x),float(site.y-WorldContent::FacilityParcelRadius(site.type)-1),[&](float,float) {
-                DrawFacilitySign(site);
-            });
-        }
-        for(const BuildingParcel& parcel:m_Buildings) {
-            const int dx=parcel.x+parcel.facingX,dy=parcel.y+parcel.facingY;
-            if(dx+dy-centerX-centerY!=diagonal ||
-               abs(dx-centerX)>25 || abs(dy-centerY)>25) continue;
-            paintAt(float(dx),float(dy),[&](float,float) {
-                DrawAddressSign(float(dx)-parcel.facingY*0.30f,
-                    float(dy)+parcel.facingX*0.30f,parcel.number,false);
-            });
-        }
-        for(const RenderActor& entry:actors)
-        {
-            const float x=entry.actor->GetWorldX(),y=entry.actor->GetWorldY();
-            if(!inLayer(x,y,diagonal)) continue;
-            paintAt(x,y,[&](float sx,float sy) {
-                if(entry.kind==2)
-                    DrawCharacter(sx,sy,m_Residents[entry.index].isLegacy,false);
+            const RenderActor& entry=actors[nextActor++];
+            if(entry.x+entry.y>farEdge) continue;
+            paintAt(entry.x,entry.y,[&](float sx,float sy) {
+                if(entry.kind==6) {
+                    m_Renderer->DrawRect(sx,sy+9,17,18,.10f,.47f,.55f);
+                    m_Renderer->DrawRect(sx,sy+20,21,5,.34f,.86f,.89f);
+                    m_Renderer->DrawRect(sx+10,sy+9,7,3,.73f,.80f,.77f);
+                } else if(entry.kind==7 || entry.kind==8) {
+                    const bool field=entry.kind==7;
+                    const float offset=field?-5.f:5.f;
+                    m_Renderer->DrawRect(sx+offset,sy+4,2,8,.36f,.29f,.17f);
+                    m_Renderer->DrawRect(sx+offset,sy+9,8,4,field?.25f:.96f,field?.83f:.57f,.18f);
+                } else if(entry.kind==terrainDecoration)
+                    DrawTerrainDecoration(entry.x,entry.y,sx,sy);
+                else if(entry.kind==2) {
+                    const auto& npc=m_Residents[entry.index];
+                    DrawCharacter(sx,sy+WorldContent::ProjectedHeight(npc.elevation),npc.isLegacy,false);
+                }
                 else if(entry.kind==4)
                     DrawCharacter(sx,sy,false,m_PlayerMoving,true);
                 else DrawLevelObject(entry.kind,entry.index,elapsedSeconds);
-            });
+            },entry.kind==4 || (entry.kind==2 && !m_Residents[entry.index].usesBuildingSurface),entry.kind==4);
         }
     }
+    m_Renderer->ResetWorldLight();
     DrawHud(elapsedSeconds);
+    const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
+    if(profile) {
+        const auto done=Clock::now();
+        using Milliseconds=std::chrono::duration<double,std::milli>;
+        profile->setupMs=Milliseconds(setupDone-started).count();
+        profile->backgroundPreparationMs=Milliseconds(groundStart-setupDone).count();
+        profile->groundMs=Milliseconds(groundDone-groundStart).count()-profile->backgroundDrawMs;
+        profile->actorsMs=Milliseconds(actorsDone-groundDone).count();
+        profile->frameEndMs=Milliseconds(done-actorsDone).count();
+    }
 }
 
 float PrototypeWorld::RiverCenterSmooth(float x) const
 {
-    const float phase=float(m_WorldSeed&1023u)*0.00614192f;
-    return -95.f+0.13f*x+27.f*sinf(x*0.010f+phase)+
-        8.f*sinf(x*0.033f+phase*1.7f);
+    return WorldContent::RiverCenter(x);
 }
 
 float PrototypeWorld::RiverHalfWidthSmooth(float x) const
 {
-    const float phase=float((m_WorldSeed>>10)&1023u)*0.00614192f;
-    return 5.f+1.4f*sinf(x*0.018f+phase);
+    return WorldContent::RiverHalfWidth(x);
+}
+
+float PrototypeWorld::RiverBankClearance(float x,float y) const
+{
+    if(x<=WorldContent::kRiverMinX || x>=WorldContent::kRiverMaxX) return 1000.f;
+    const float delta=y-RiverCenterSmooth(x);
+    const float side=delta<0.f?-1.f:1.f;
+    const float slope=WorldContent::RiverBankSlope(x,side);
+    return (fabsf(delta)-RiverHalfWidthSmooth(x))/sqrtf(1.f+slope*slope);
+}
+
+void PrototypeWorld::ReserveRiverRoadEnds()
+{
+    m_RiverRoadLandings.assign(m_Terrain.size(),0);
+    const auto index=[](int x,int y) {return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
+    const auto asphalt=[&](int x,int y) {
+        const int cell=index(x,y);
+        return m_Terrain[cell]==Terrain::Road && m_RoadClasses[cell]!=0;
+    };
+    constexpr float landingDepth=3.85f;
+    std::vector<std::pair<int,int>> landings;
+    for(int x=(std::max)(int(WorldContent::kRiverMinX)+2,-kWorldExtent+16);
+        x<(std::min)(int(WorldContent::kRiverMaxX)-2,kWorldExtent-16);++x) {
+        const float center=RiverCenterSmooth(float(x));
+        for(int y=int(floorf(center))-12;y<=int(ceilf(center))+12;++y) {
+            if(!asphalt(x,y) || asphalt(x-1,y)) continue;
+            // Retire a complete cross-section so an angled bank cannot
+            // leave one lane sticking out past the others.
+            constexpr int longestSection=9;
+            int breadth=1;
+            while(breadth<=longestSection && asphalt(x+breadth,y)) ++breadth;
+            if(breadth>longestSection) continue;
+            const int axis=x+(breadth-1)/2;
+            const float clearance=RiverBankClearance(float(axis),float(y));
+            if(clearance<=0.f || clearance>=landingDepth) continue;
+            const int inward=y<RiverCenterSmooth(float(axis))?-1:1;
+            // Banks mainly run east-west. Only retire road tips with a dry
+            // north-south approach, keeping streets that track along the river.
+            int approach=0;
+            while(approach<12 && asphalt(axis,y+inward*(approach+1))) ++approach;
+            if(approach<4) continue;
+            const int roadBreadth=int(m_RoadClasses[index(axis,y)])*2+1;
+            if(breadth>roadBreadth+2) continue;
+            bool reserved=false;
+            for(int dx=0;dx<breadth;++dx) {
+                if(!IsRiverWater(float(x+dx),float(y)) &&
+                    !WorldContent::WithinCoast(float(x+dx),float(y),5.f)) continue;
+                reserved=true;
+                break;
+            }
+            for(int oy=-8;oy<=8 && !reserved;++oy) for(int nx=x-8;nx<x+breadth+8;++nx) {
+                const int nearby=index(nx,y+oy);
+                if(m_Terrain[nearby]==Terrain::Bridge || m_RailTiles[nearby]) {
+                    reserved=true;
+                    break;
+                }
+            }
+            if(!reserved) for(int dx=0;dx<breadth;++dx) landings.emplace_back(x+dx,y);
+        }
+    }
+    // Keep the former right-of-way protected from parcel foundations.
+    for(const auto& landing:landings) {
+        const int cell=index(landing.first,landing.second);
+        m_RiverRoadLandings[cell]=1;
+        m_Terrain[cell]=GetBaseTerrain(landing.first,landing.second);
+        m_RoadClasses[cell]=0;
+        m_ProtectedRoads[cell]=0;
+    }
 }
 
 bool PrototypeWorld::IsRiverWater(float x,float y) const
 {
-    return x>-900.f && x<850.f &&
+    return x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
         fabsf(y-RiverCenterSmooth(x))<RiverHalfWidthSmooth(x);
 }
 
@@ -919,19 +1760,22 @@ PrototypeWorld::Terrain PrototypeWorld::GetBaseTerrain(int x, int y) const
     // Geography is resolved before any road, rail or parcel is laid down.
     const float river=RiverCenterAt(x),riverDistance=fabsf(y-river);
     const float riverWidth=RiverHalfWidthAt(x);
-    if(x>-900 && x<850 && riverDistance<riverWidth) return Terrain::Water;
-    const float coastPhase=float((m_WorldSeed>>20)&511u)*0.01227f;
-    if((x<-785+int(13.f*sinf(y*0.014f+coastPhase)) && y>190) ||
-       (y>835+int(16.f*sinf(x*0.012f+coastPhase)) && (x<-290 || x>420)))
+    if(x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX && riverDistance<riverWidth)
         return Terrain::Water;
+    if(WorldContent::WithinCoast(float(x),float(y),0.f)) return Terrain::Water;
     // Riparian ground remains unbuilt even where it cuts through a city.
-    if(x>-900 && x<850 && riverDistance<riverWidth+3.5f) return Terrain::Field;
-    for(int cityIndex=0;cityIndex<int(m_Cities.size());++cityIndex)
+    if(x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX && riverDistance<riverWidth+3.5f)
+        return Terrain::Field;
+    // Keep beach ground clear of dense vegetation, with the city set farther back.
+    if(WorldContent::WithinCoast(float(x),float(y),6.f)) return Terrain::Field;
+    if(!WorldContent::WithinCoastalSetback(float(x),float(y)))
     {
-        const City& city=m_Cities[cityIndex];
-        const int dx=x-city.x,dy=y-city.y;
-        if(dx*dx+dy*dy<city.radius*city.radius)
+        for(int cityIndex=0;cityIndex<int(m_Cities.size());++cityIndex)
         {
+            if(!WorldContent::CityContains(cityIndex,float(x),float(y)) ||
+               WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y))<0.f) continue;
+            const City& city=m_Cities[cityIndex];
+            const int dx=x-city.x,dy=y-city.y;
             const float radial=hypotf(float(dx),float(dy))/float(city.radius);
             const float blocks=Noise(x/9,y/9,81)*0.62f+Noise(x,y,91)*0.38f;
             const float threshold=0.40f+radial*0.17f+(cityIndex==0?-0.03f:0.f);
@@ -941,7 +1785,7 @@ PrototypeWorld::Terrain PrototypeWorld::GetBaseTerrain(int x, int y) const
     const float ridge=Noise(x/32,y/32,277)*0.65f+Noise(x/9,y/9,279)*0.35f;
     if((x>150 && y<120 && ridge>0.50f) ||
        (x>380 && y>100 && ridge>0.67f) ||
-       (y<-400 && ridge>0.61f))
+       (y<-325 && ridge>0.61f))
         return Terrain::Mountain;
     if(x<80 && y>100)
         return Noise(x/13,y/13,171)>0.37f?Terrain::Field:Terrain::Forest;
@@ -949,9 +1793,230 @@ PrototypeWorld::Terrain PrototypeWorld::GetBaseTerrain(int x, int y) const
     return Terrain::Field;
 }
 
-bool PrototypeWorld::CanWalk(float x, float y) const
+bool PrototypeWorld::BuildingBlocksPoint(float x,float y,float radiusMetres,int doorway) const
 {
-    const float radius=0.18f;
+    const int centerX=int(floorf(x+.5f)),centerY=int(floorf(y+.5f));
+    // The mask is a broad phase. Actual walls follow the metre envelope,
+    // including rectangular buildings rotated toward their street.
+    const int search=WorldContent::OrdinaryBuildingSearchRadius();
+    for(int iy=centerY-search;iy<=centerY+search;++iy) for(int ix=centerX-search;ix<=centerX+search;++ix) {
+        if(std::abs(ix)>=kWorldExtent || std::abs(iy)>=kWorldExtent) continue;
+        const int building=m_BuildingCenters[(iy+kWorldExtent)*kWorldSide+ix+kWorldExtent];
+        if(building<0 || building==doorway) continue;
+        const auto& parcel=m_Buildings[building];
+        if(WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY,
+            WorldContent::TilesToMetres(x-parcel.x),WorldContent::TilesToMetres(y-parcel.y),radiusMetres))
+            return true;
+    }
+    return false;
+}
+
+bool PrototypeWorld::FacilityBlocksPoint(float x,float y,float radiusMetres,int doorway) const {
+    static const int search=[] {int result=0;
+        for(int type=0;type<int(WorldContent::kSiteTypeCount);type++)result=(std::max)(result,WorldContent::FacilityParcelRadius(type)+1);
+        return result;
+    }();
+    const int cx=int(std::floor(x+.5f)),cy=int(std::floor(y+.5f));
+    for(int iy=cy-search;iy<=cy+search;iy++)for(int ix=cx-search;ix<=cx+search;ix++) {
+        if(std::abs(ix)>=kWorldExtent || std::abs(iy)>=kWorldExtent)continue;
+        const int index=m_FacilityCenters[(iy+kWorldExtent)*kWorldSide+ix+kWorldExtent];
+        if(index<0 || index==doorway) continue;
+        const auto& site=m_Facilities[index];
+        if(WorldContent::FacilityGroundContains(site.type,WorldContent::TilesToMetres(x-site.x),
+            WorldContent::TilesToMetres(y-site.y),radiusMetres))return true;
+    }
+    return false;
+}
+
+PrototypeWorld::InteriorTarget PrototypeWorld::FindInteriorEntrance(bool includeApproach) const
+{
+    InteriorTarget nearest;
+    if(m_BuildingCenters.empty() || m_FacilityCenters.empty()) return nearest;
+
+    float best=includeApproach?kDoorApproachDepth:kDoorReach;
+    auto consider=[&](InteriorTarget target) {
+        const auto local=InteriorLocalPosition(target,m_PlayerX,m_PlayerY,m_PlayerElevation);
+        const auto& door=ModularBuildings::MainEntry(target.model);
+        const float frontage=door.position.y-local.y;
+        if(m_Interior.model<0 && frontage<-.02f) return;
+        if(!includeApproach && (m_PlayerFloor>0 || std::abs(m_PlayerElevation-door.position.z)>1.25f)) return;
+        const float lateral=(std::max)(0.f,std::abs(local.x-door.position.x)-door.width*.5f);
+        if(includeApproach && lateral>.30f) return;
+        const float distance=std::hypot(frontage,lateral);
+        if(distance>=best || !BuildingInterior::Get(target.model)) return;
+        best=distance;
+        nearest=target;
+    };
+    if(m_Interior.model>=0) {
+        consider(m_Interior);
+        return nearest;
+    }
+
+    const int centerX=int(std::floor(m_PlayerX+.5f)),centerY=int(std::floor(m_PlayerY+.5f));
+    const int radius=WorldContent::OrdinaryBuildingSearchRadius()+5;
+    const int firstX=(std::max)(-kWorldExtent,centerX-radius),lastX=(std::min)(kWorldExtent,centerX+radius);
+    const int firstY=(std::max)(-kWorldExtent,centerY-radius),lastY=(std::min)(kWorldExtent,centerY+radius);
+    for(int y=firstY;y<=lastY;++y)
+        for(int x=firstX;x<=lastX;++x) {
+            const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+            const int facility=m_FacilityCenters[cell],building=m_BuildingCenters[cell];
+            if(facility>=0) {
+                const auto& site=m_Facilities[facility];
+                consider({ModularBuildings::ForFacility(site.type),x,y,0,-1,facility,true});
+            }
+            if(building>=0) {
+                const auto& parcel=m_Buildings[building];
+                consider({ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed),
+                    x,y,parcel.facingX,parcel.facingY,building,false});
+            }
+        }
+    return nearest;
+}
+
+PrototypeWorld::InteriorTarget PrototypeWorld::FindResidentEntrance(const ResidentNpc& npc) const
+{
+    if(npc.interior.model>=0) return npc.interior;
+    InteriorTarget nearest;
+    float best=kDoorApproachDepth;
+    for(const auto& entry:m_InteriorDoors) {
+        const auto& state=entry.second;
+        if(state.progress<=0.f) continue;
+        const auto& target=state.target;
+        const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
+        const auto& door=ModularBuildings::MainEntry(target.model);
+        const float frontage=door.position.y-local.y;
+        if(frontage<-.02f || frontage>=best ||
+            std::abs(local.x-door.position.x)>door.width*.5f+.30f) continue;
+        best=frontage;
+        nearest=target;
+    }
+    return nearest;
+}
+
+ModularBuildings::Point PrototypeWorld::InteriorLocalPosition(
+    const InteriorTarget& target,float x,float y,float elevation)
+{
+    return ModularBuildings::InverseRotate({WorldContent::TilesToMetres(x-target.x),
+        WorldContent::TilesToMetres(y-target.y),elevation},target.facingX,target.facingY);
+}
+
+float PrototypeWorld::DoorProgress(bool facility,int index) const
+{
+    const auto door=m_InteriorDoors.find(DoorKey(facility,index));
+    return door==m_InteriorDoors.end()?0.f:door->second.progress;
+}
+
+bool PrototypeWorld::IsInteriorDoorOpen(bool facility,int index) const
+{
+    const auto door=m_InteriorDoors.find(DoorKey(facility,index));
+    return door!=m_InteriorDoors.end() && door->second.opening;
+}
+
+bool PrototypeWorld::DoorSweepBlocked(const InteriorTarget& target,float from,float to) const
+{
+    const auto wouldTouch=[&](float x,float y,float elevation) {
+        const auto feet=InteriorLocalPosition(target,x,y,elevation);
+        return BuildingDoors::Sweeps(target.model,feet,from,to);
+    };
+    if(wouldTouch(m_PlayerX,m_PlayerY,m_PlayerElevation)) return true;
+    return std::any_of(m_Residents.begin(),m_Residents.end(),[&](const ResidentNpc& npc) {
+        return wouldTouch(npc.worldX,npc.worldY,npc.elevation);
+    });
+}
+
+void PrototypeWorld::AdvanceDoors(float deltaTime)
+{
+    if(deltaTime<=0.f) return;
+    const float step=deltaTime/kDoorMotionSeconds;
+    for(auto it=m_InteriorDoors.begin();it!=m_InteriorDoors.end();) {
+        auto& door=it->second;
+        const float next=door.opening?(std::min)(1.f,door.progress+step):(std::max)(0.f,door.progress-step);
+        if(next!=door.progress) {
+            if(!DoorSweepBlocked(door.target,door.progress,next)) door.progress=next;
+            else if(!door.opening) door.opening=true;
+        }
+        if(!door.opening && door.progress==0.f) it=m_InteriorDoors.erase(it);
+        else ++it;
+    }
+}
+
+bool PrototypeWorld::TryMoveCharacter(MovementLocation& location,float x,float y,const InteriorTarget& nearby) const
+{
+    const bool wasInside=location.interior.model>=0;
+    const auto& target=wasInside?location.interior:nearby;
+    bool atPortal=false;
+    if(target.model>=0) {
+        const auto from=InteriorLocalPosition(target,location.x,location.y,location.elevation);
+        const auto to=InteriorLocalPosition(target,x,y,location.elevation);
+        const auto& door=ModularBuildings::MainEntry(target.model);
+        const float offset=to.y-door.position.y;
+        atPortal=location.floor==0 && offset>=-kDoorApproachDepth && offset<=.75f &&
+            std::abs(to.x-door.position.x)<=door.width*.5f &&
+            (!wasInside || from.y<=door.position.y+1.f);
+        if(wasInside || atPortal) {
+            const bool inside=atPortal?offset>0.f:wasInside;
+            float height=0.f;
+            int floor=0;
+            const auto* layout=BuildingInterior::Get(target.model);
+            const float progress=DoorProgress(target.facility,target.index);
+            if(layout && layout->TryMove(to.x,to.y,location.elevation,height,progress,&floor,atPortal)) {
+                // The mesh tests the selected doorway. Terrain, props and other buildings still block ground movement.
+                if(!inside && height<.01f && !CanWalk(x,y,&target)) return false;
+                location={x,y,height,inside?floor:0,inside || height>.01f,inside?target:InteriorTarget{}};
+                return true;
+            }
+            if(atPortal && (offset>=-.5f ||
+                BuildingDoors::Intersects(target.model,{to.x,to.y,0.f},progress))) return false;
+        }
+    }
+    if((wasInside && !atPortal) || location.elevation>.25f || !CanWalk(x,y)) return false;
+    location={x,y,0.f,0,false,{}};
+    return true;
+}
+
+bool PrototypeWorld::TryMovePlayer(float x,float y,const InteriorTarget& nearby)
+{
+    MovementLocation location={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,
+        m_PlayerUsesBuildingSurface,m_Interior};
+    if(!TryMoveCharacter(location,x,y,nearby)) return false;
+    if(location.interior.model!=m_Interior.model) m_LocationTimer=0.f;
+    m_PlayerX=location.x;
+    m_PlayerY=location.y;
+    m_PlayerElevation=location.elevation;
+    m_PlayerFloor=location.floor;
+    m_PlayerUsesBuildingSurface=location.usesBuildingSurface;
+    m_Interior=location.interior;
+    return true;
+}
+
+bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const InteriorTarget& nearby)
+{
+    MovementLocation location={npc.worldX,npc.worldY,npc.elevation,npc.floor,
+        npc.usesBuildingSurface,npc.interior};
+    if(!TryMoveCharacter(location,x,y,nearby)) return false;
+    npc.worldX=location.x;
+    npc.worldY=location.y;
+    npc.elevation=location.elevation;
+    npc.floor=location.floor;
+    npc.usesBuildingSurface=location.usesBuildingSurface;
+    npc.interior=location.interior;
+    return true;
+}
+
+std::wstring PrototypeWorld::GetInteractionPrompt() const
+{
+    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"공동 급수 · Q 조사";
+    const auto target=FindInteriorEntrance();
+    const auto* door=BuildingDoors::Get(target.model);
+    if(!door || door->leaves.empty()) return L"";
+    return IsInteriorDoorOpen(target.facility,target.index)?L"E 문 닫기":L"E 문 열기";
+}
+
+bool PrototypeWorld::CanWalk(float x,float y,const InteriorTarget* doorway) const
+{
+    // Sea edges are rendered continuously between legacy terrain cells.
+    if(WorldContent::WithinCoast(x,y,0.f)) return false;
+    const float radius=WorldContent::MetresToTiles(.3f);
     for(int ix=int(floorf(x-radius+0.5f));ix<=int(floorf(x+radius+0.5f));++ix)
         for(int iy=int(floorf(y-radius+0.5f));iy<=int(floorf(y+radius+0.5f));++iy)
         {
@@ -963,8 +2028,17 @@ bool PrototypeWorld::CanWalk(float x, float y) const
                !m_BuildingFootprints.empty())
             {
                 const int cell=(iy+kWorldExtent)*kWorldSide+ix+kWorldExtent;
-                if(m_BuildingFootprints[cell]) return false;
-                if(m_BuildingAccess[cell] || m_FacilityAccess[cell] || m_SidewalkTiles[cell])
+                if(m_FacilityFootprints[cell]) {
+                    if(FacilityBlocksPoint(x,y,.3f,doorway && doorway->facility?doorway->index:-1)) return false;
+                    continue;
+                }
+                if(m_BuildingFootprints[cell]) {
+                    if(BuildingBlocksPoint(x,y,.3f,doorway && !doorway->facility?doorway->index:-1)) return false;
+                    continue;
+                }
+                if(m_BuildingAccess[cell] || m_FacilityAccess[cell] || m_SidewalkTiles[cell] ||
+                   (!m_AlleyLinks.empty() && m_AlleyLinks[cell]) ||
+                   (!m_BlockGround.empty() && m_BlockGround[cell]))
                     continue;
             }
             if(terrain!=Terrain::Road && terrain!=Terrain::Bridge &&
@@ -994,249 +2068,777 @@ bool PrototypeWorld::CanWalk(float x, float y) const
     return true;
 }
 
-void PrototypeWorld::DrawGround()
-{
-	const int cx = static_cast<int>(floorf(m_CameraX));
-	const int cy = static_cast<int>(floorf(m_CameraY));
-	// One continuous palette: tile boundaries have no outlines or inset panels.
-	for (int x = cx - 30; x <= cx + 30; ++x)
-		for (int y = cy - 30; y <= cy + 30; ++y)
-		{
-			// Procedural scenery also covers the viewport outside simulation chunks.
-			float sx, sy;
-			WorldToScreen(static_cast<float>(x),static_cast<float>(y),&sx,&sy);
-			if (fabsf(sx)>m_WindowWidth*0.5f+33 || fabsf(sy)>m_WindowHeight*0.5f+17) continue;
-			const Terrain ground=GetTerrain(x,y);
-			const Terrain materialGround=(ground==Terrain::Bridge && m_Renderer->HasPhotoAssets()) ? GetBaseTerrain(x,y) : ground;
-			const bool riverBed=m_Renderer->HasPhotoAssets() &&
-                materialGround==Terrain::Water &&
-                IsRiverWater(float(x),float(y));
-			const bool road = ground==Terrain::Road || ground==Terrain::Bridge;
-			// Material palettes follow the generated terrain rather than screen position.
-            const float variation=Noise(x/7,y/7,307)*0.035f+Noise(x,y,308)*0.018f;
-            float r=0.24f,g=0.25f,b=0.25f;
-            switch(ground)
-            {
-            case Terrain::Road:     r=0.25f; g=0.27f; b=0.28f; break;
-            case Terrain::Bridge:   r=0.43f; g=0.41f; b=0.34f; break;
-            case Terrain::Ruin:     r=0.16f; g=0.19f; b=0.20f; break;
-            case Terrain::Rubble:   r=0.29f; g=0.27f; b=0.23f; break;
-            case Terrain::Chasm:    r=0.04f; g=0.08f; b=0.10f; break;
-            case Terrain::Water:    r=0.05f; g=0.16f; b=0.21f; break;
-            case Terrain::Forest:   r=0.13f; g=0.23f; b=0.17f; break;
-            case Terrain::Field:
-                if(x>-900 && x<850 && fabsf(y-RiverCenterAt(x))<RiverHalfWidthAt(x)+4.f)
-                    {r=0.34f;g=0.32f;b=0.25f;}
-                else {r=0.31f;g=0.31f;b=0.21f;}
-                break;
-            case Terrain::Mountain: r=0.28f; g=0.32f; b=0.33f; break;
-            }
-            float corners[8];
-            const float offsets[4][2]={{0.5f,0.5f},{0.5f,-0.5f},
-                {-0.5f,-0.5f},{-0.5f,0.5f}};
-            for(int corner=0;corner<4;++corner)
-                WorldToScreen(x+offsets[corner][0],y+offsets[corner][1],
-                    &corners[corner*2],&corners[corner*2+1]);
-            if(m_Renderer->HasPhotoAssets())
-            {
-                // Water and asphalt are overlays on the natural ground. Their
-                // exposed edges taper into that ground instead of ending on
-                // a sharp square tile boundary.
-                auto atlasFor=[&](Terrain material,int& layer,int& quadrant)
-                {
-                    layer=0;quadrant=0;
-                    switch(material)
-                    {
-                    case Terrain::Road: quadrant=(abs(x)<kWorldExtent && abs(y)<kWorldExtent && m_RoadClasses[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]==0)?2:0; break;
-                    case Terrain::Water: quadrant=1; break;
-                    case Terrain::Ruin:
-                    case Terrain::Rubble: quadrant=2; break;
-                    case Terrain::Chasm: layer=1;quadrant=3;break;
-                    case Terrain::Bridge: layer=1;quadrant=0;break;
-                    case Terrain::Forest: layer=1;quadrant=1;break;
-                    case Terrain::Field:
-                        if(x>-900 && x<850 &&
-                           fabsf(y-RiverCenterAt(x))<RiverHalfWidthAt(x)+4.f)
-                            quadrant=3;
-                        else {layer=1;quadrant=2;}
-                        break;
-                    case Terrain::Mountain: layer=1;quadrant=3;break;
-                    }
-                };
-                auto atlasUv=[](int quadrant,float* uv)
-                {
-                    const float u0=(quadrant%2)*0.5f+0.008f;
-                    const float u1=(quadrant%2)*0.5f+0.492f;
-                    const float v0=(quadrant/2)*0.5f+0.008f;
-                    const float v1=(quadrant/2)*0.5f+0.492f;
-                    const float values[]={u0,v0,u1,v0,u1,v1,u0,v1};
-                    for(int i=0;i<8;++i) uv[i]=values[i];
-                };
-                int layer=0,quadrant=0;
-                atlasFor(riverBed?Terrain::Field:materialGround,layer,quadrant);
-                float uv[8];
-                atlasUv(quadrant,uv);
-                const float tint=0.88f+variation*1.5f;
-                int edgeMask=0;
-                Terrain blendBeneath=GetBaseTerrain(x,y);
-                if(!riverBed && ground!=Terrain::Bridge &&
-                   (materialGround==Terrain::Water ||
-                    materialGround==Terrain::Road))
-                {
-                    const int dx[]={1,0,-1,0},dy[]={0,-1,0,1};
-                    for(int edge=0;edge<4;++edge)
-                    {
-                        const int nx=x+dx[edge],ny=y+dy[edge];
-                        const Terrain adjacent=GetTerrain(nx,ny);
-                        const bool continuation=materialGround==Terrain::Road?
-                            adjacent==Terrain::Road || adjacent==Terrain::Bridge:
-                            adjacent==Terrain::Water ||
-                            (adjacent==Terrain::Bridge &&
-                             GetBaseTerrain(nx,ny)==Terrain::Water);
-                        if(!continuation) edgeMask|=1<<edge;
-                    }
-                }
-                // Blend natural material boundaries too; never pull road or
-                // water over a dry tile merely to soften a biome border.
-                if(!riverBed && !road && materialGround!=Terrain::Water) {
-                    const int dx[]={1,0,-1,0},dy[]={0,-1,0,1};
-                    for(int edge=0;edge<4;++edge) {
-                        const Terrain adjacent=GetTerrain(x+dx[edge],y+dy[edge]);
-                        if(adjacent==Terrain::Road || adjacent==Terrain::Bridge ||
-                           adjacent==Terrain::Water) continue;
-                        int otherLayer,otherCell;
-                        atlasFor(adjacent,otherLayer,otherCell);
-                        if(otherLayer==layer && otherCell==quadrant) continue;
-                        if(edgeMask==0) blendBeneath=adjacent;
-                        edgeMask|=1<<edge;
-                    }
-                }
-                if(edgeMask)
-                {
-                    Terrain beneath=materialGround==Terrain::Water?
-                        Terrain::Field:blendBeneath;
-                    if(beneath==Terrain::Water) beneath=Terrain::Field;
-                    int baseLayer=0,baseQuadrant=0;
-                    atlasFor(beneath,baseLayer,baseQuadrant);
-                    float baseUv[8];
-                    atlasUv(baseQuadrant,baseUv);
-                    m_Renderer->DrawTexturedQuad(corners,baseUv,baseLayer,
-                        tint,tint,tint);
-                    m_Renderer->DrawTerrainQuad(corners,uv,layer,edgeMask,
-                        Noise(x,y,391),tint);
-                }
-                else m_Renderer->DrawTexturedQuad(corners,uv,layer,tint,tint,tint);
-                if(ground!=Terrain::Bridge)
-                {
-                    const float patch=Noise(x/3,y/3,407)*0.55f+
-                        Noise(x,y,408)*0.45f;
-                    int patchQuadrant=-1;
-                    if((ground==Terrain::Ruin ||
-                        ground==Terrain::Rubble) && patch>0.76f)
-                        patchQuadrant=2;
-                    else if(ground==Terrain::Field &&
-                        x>-900 && x<850 &&
-                        fabsf(y-RiverCenterAt(x))<
-                            RiverHalfWidthAt(x)+4.f &&
-                        patch>0.73f)
-                        patchQuadrant=3;
-                    if(patchQuadrant>=0)
-                    {
-                        float patchUv[8];
-                        atlasUv(patchQuadrant,patchUv);
-                        m_Renderer->DrawTerrainQuad(corners,patchUv,17,
-                            15,Noise(x,y,411),tint);
+void PrototypeWorld::InitializeBackgroundPilot() {
+    m_BackgroundCrossings.assign(size_t(kWorldSide)*kWorldSide,0);
+    for(const auto& paint:m_RoadPaintSegments) if(paint.crossingDirection) {
+        // Reserve both approaches and the full width of the crossing and stop lines.
+        const float rx=paint.alongX?.93f:paint.halfWidth+1.f;
+        const float ry=paint.alongX?paint.halfWidth+1.f:.93f;
+        const int x0=(std::max)(-kWorldExtent,int(floorf(paint.x-rx+.5f))),x1=(std::min)(kWorldExtent,int(floorf(paint.x+rx+.5f)));
+        const int y0=(std::max)(-kWorldExtent,int(floorf(paint.y-ry+.5f))),y1=(std::min)(kWorldExtent,int(floorf(paint.y+ry+.5f)));
+        for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x)
+            m_BackgroundCrossings[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]=1;
+    }
+
+    // Select one existing junction, without changing topology, starts, buildings
+    // or restoration data. Connected junction cells identify its full interior.
+    m_BackgroundPilotHalfX=m_BackgroundPilotHalfY=0;
+    const int searchRadius=64;
+    std::vector<unsigned char> visited(size_t(kWorldSide)*kWorldSide,0);
+    float best=1e30f;
+    const int dx[]={1,0,-1,0},dy[]={0,1,0,-1};
+    for(int y=m_StartY-searchRadius;y<=m_StartY+searchRadius;++y)
+        for(int x=m_StartX-searchRadius;x<=m_StartX+searchRadius;++x) {
+            if(abs(x)>=kWorldExtent-2 || abs(y)>=kWorldExtent-2) continue;
+            const int index=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+            if(visited[index] || !m_JunctionTiles[index] || GetTerrain(x,y)!=Terrain::Road) continue;
+            std::vector<std::pair<int,int>> cells={{x,y}};visited[index]=1;
+            int minX=x,maxX=x,minY=y,maxY=y;
+            for(size_t head=0;head<cells.size();++head) {
+                const auto cell=cells[head];
+                minX=(std::min)(minX,cell.first);maxX=(std::max)(maxX,cell.first);
+                minY=(std::min)(minY,cell.second);maxY=(std::max)(maxY,cell.second);
+                for(int edge=0;edge<4;++edge) {
+                    const int nx=cell.first+dx[edge],ny=cell.second+dy[edge];
+                    if(abs(nx)>=kWorldExtent-2 || abs(ny)>=kWorldExtent-2) continue;
+                    const int next=(ny+kWorldExtent)*kWorldSide+nx+kWorldExtent;
+                    if(!visited[next] && m_JunctionTiles[next] && GetTerrain(nx,ny)==Terrain::Road) {
+                        visited[next]=1;cells.push_back({nx,ny});
                     }
                 }
             }
-            else m_Renderer->DrawPolygon(corners,4,r+variation,g+variation,b+variation);
-            if(m_Renderer->HasPhotoAssets() &&
-               x>=-kWorldExtent && x<=kWorldExtent &&
-               y>=-kWorldExtent && y<=kWorldExtent &&
-               m_SidewalkTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent])
-            {
-                const float walkUv[]={0.008f,0.008f,0.492f,0.008f,
-                    0.492f,0.492f,0.008f,0.492f};
-                m_Renderer->DrawTexturedQuad(corners,walkUv,17,
-                    0.79f,0.78f,0.73f,0.50f);
-                const int sideX[]={1,0,-1,0};
-                const int sideY[]={0,1,0,-1};
-                const int first[]={0,3,2,1};
-                const int second[]={1,0,3,2};
-                for(int edge=0;edge<4;++edge)
-                {
-                    const Terrain neighbor=
-                        GetTerrain(x+sideX[edge],y+sideY[edge]);
-                    if(neighbor!=Terrain::Road &&
-                       neighbor!=Terrain::Bridge) continue;
-                    const int a=first[edge]*2,b=second[edge]*2;
-                    m_Renderer->DrawLine(corners[a],corners[a+1],
-                        corners[b],corners[b+1],1.5f,
-                        0.52f,0.50f,0.44f,0.45f);
-                }
-            }
-		}
-    // A continuous river surface follows the same smooth centerline used
-    // by world generation. Render it over a gravel riverbed before bridges.
-    if(m_Renderer->HasPhotoAssets())
-    {
-        const float waterUv[]={0.508f,0.008f,0.992f,0.008f,
-            0.992f,0.492f,0.508f,0.492f};
-        auto paintRiverStrip=[&](float x0,float x1,float bottom0,
-            float bottom1,float top0,float top1,float red,float green,
-            float blue,float alpha)
-        {
-            top0=(std::max)(top0,bottom0);
-            top1=(std::max)(top1,bottom1);
-            if(top0<=bottom0 && top1<=bottom1) return;
-            float corners[8];
-            WorldToScreen(x1,top1,&corners[0],&corners[1]);
-            WorldToScreen(x1,bottom1,&corners[2],&corners[3]);
-            WorldToScreen(x0,bottom0,&corners[4],&corners[5]);
-            WorldToScreen(x0,top0,&corners[6],&corners[7]);
-            m_Renderer->DrawTexturedQuad(corners,waterUv,0,
-                red,green,blue,alpha);
-        };
-        for(int x=(std::max)(-899,cx-31);x<=(std::min)(849,cx+31);++x)
-        {
-            const float x0=float(x)-0.5f,x1=float(x)+0.5f;
-            const float low0=RiverCenterSmooth(x0)-RiverHalfWidthSmooth(x0);
-            const float low1=RiverCenterSmooth(x1)-RiverHalfWidthSmooth(x1);
-            const float high0=RiverCenterSmooth(x0)+RiverHalfWidthSmooth(x0);
-            const float high1=RiverCenterSmooth(x1)+RiverHalfWidthSmooth(x1);
-            const int minY=(std::max)(cy-31,int(floorf((std::min)(low0,low1)-0.5f)));
-            const int maxY=(std::min)(cy+31,int(ceilf((std::max)(high0,high1)+0.5f)));
-            for(int y=minY;y<=maxY;++y)
-            {
-                // Shore roads and bridge approaches remain above the river.
-                if(GetTerrain(x,y)==Terrain::Road) continue;
-                const float cellLow=float(y)-0.5f;
-                const float cellHigh=float(y)+0.5f;
-                const float bottom0=(std::max)(cellLow,low0);
-                const float bottom1=(std::max)(cellLow,low1);
-                const float top0=(std::min)(cellHigh,high0);
-                const float top1=(std::min)(cellHigh,high1);
-                paintRiverStrip(x0,x1,bottom0,bottom1,top0,top1,
-                    0.84f,0.91f,0.93f,0.96f);
-                paintRiverStrip(x0,x1,bottom0,bottom1,
-                    (std::min)(top0,low0+0.72f),
-                    (std::min)(top1,low1+0.72f),
-                    0.67f,1.0f,0.86f,0.48f);
-                paintRiverStrip(x0,x1,
-                    (std::max)(bottom0,high0-0.72f),
-                    (std::max)(bottom1,high1-0.72f),top0,top1,
-                    0.67f,1.0f,0.86f,0.48f);
+            if(maxX-minX>18 || maxY-minY>18) continue;
+            const int cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+            const float score=float((cx-m_StartX)*(cx-m_StartX)+(cy-m_StartY)*(cy-m_StartY));
+            if(score>=best) continue;
+            best=score;m_BackgroundPilotX=cx;m_BackgroundPilotY=cy;
+            m_BackgroundPilotHalfX=(std::min)(13,(maxX-minX+1)/2+8);
+            m_BackgroundPilotHalfY=(std::min)(13,(maxY-minY+1)/2+8);
+        }
+    if(m_BackgroundPilotHalfX==0) return;
+    const int width=m_BackgroundPilotHalfX*2+1,height=m_BackgroundPilotHalfY*2+1;
+    std::cout<<"[Background junction] "<<m_BackgroundPilotX<<","<<m_BackgroundPilotY
+             <<" | "<<width*4<<" x "<<height*4<<" m\n";
+}
+
+bool PrototypeWorld::IsBackgroundPilot(int x,int y) const {
+    return m_BackgroundPilotEnabled && m_BackgroundPilotHalfX>0 &&
+        abs(x-m_BackgroundPilotX)<=m_BackgroundPilotHalfX &&
+        abs(y-m_BackgroundPilotY)<=m_BackgroundPilotHalfY;
+}
+
+void PrototypeWorld::InitializeBlockGround() {
+    m_BlockGround.assign(m_Terrain.size(),0);
+    auto index=[](int x,int y) {return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
+    auto isAccess=[&](int cell) {return m_BuildingAccess[cell] || m_FacilityAccess[cell];};
+    auto servesFrontage=[&](int x,int y,int apron) {
+        for(int oy=-apron;oy<=apron;++oy) for(int ox=-apron;ox<=apron;++ox) {
+            const int nearby=index(x+ox,y+oy);
+            if(m_BuildingFootprints[nearby] || m_FacilityFootprints[nearby] ||
+               isAccess(nearby) || m_SidewalkTiles[nearby]) return true;
+        }
+        return false;
+    };
+    constexpr int dx[]={1,0,-1,0},dy[]={0,1,0,-1};
+    const float clearingPhase=float(m_WorldSeed&1023u)*(.006135923f);
+    std::vector<int> cells;
+    auto visit=[&](int x,int y) {
+        if(abs(x)>=kWorldExtent-2 || abs(y)>=kWorldExtent-2) return;
+        const int cell=index(x,y);
+        const auto ground=m_Terrain[cell];
+        if(m_BlockGround[cell] || (ground!=Terrain::Ruin && ground!=Terrain::Rubble)) return;
+        const int district=MonitoringDistrictAt(float(x),float(y));
+        const bool outskirts=district>=0 &&
+            WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))<12.f;
+        const float clearing=sinf(x*.093f+y*.064f+clearingPhase)+
+            .62f*sinf(x*.155f-y*.086f-clearingPhase);
+        // Keep the paved urban edge close to actual buildings and entrances.
+        const bool coastal=WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin);
+        const bool riverside=RiverBankClearance(float(x),float(y))<kRiverYardMargin;
+        if((outskirts || coastal || riverside || clearing>.24f) && !servesFrontage(x,y,clearing<.46f?2:1)) return;
+        m_BlockGround[cell]=1;
+        cells.push_back(cell);
+    };
+    // Seed occupied blocks and stop at roads, rail, water and natural ground.
+    for(const auto& parcel:m_Buildings) visit(parcel.x,parcel.y);
+    for(const auto& site:m_Facilities) visit(site.x,site.y);
+    for(size_t cursor=0;cursor<cells.size();++cursor) {
+        const int x=cells[cursor]%kWorldSide-kWorldExtent,y=cells[cursor]/kWorldSide-kWorldExtent;
+        for(int edge=0;edge<4;++edge) visit(x+dx[edge],y+dy[edge]);
+    }
+    // Do not leave a single square of exposed ground enclosed on every side
+    // by the same paved yard. The larger clearings remain open.
+    std::vector<int> enclosedLots;
+    for(int y=-kWorldExtent+3;y<kWorldExtent-3;++y)
+        for(int x=-kWorldExtent+3;x<kWorldExtent-3;++x) {
+            const int cell=index(x,y);
+            if(m_BlockGround[cell] || !m_BlockGround[cell-1] || !m_BlockGround[cell+1] ||
+               !m_BlockGround[cell-kWorldSide] || !m_BlockGround[cell+kWorldSide]) continue;
+            const auto terrain=m_Terrain[cell];
+            if(terrain==Terrain::Ruin || terrain==Terrain::Rubble) enclosedLots.push_back(cell);
+        }
+    for(int cell:enclosedLots) m_BlockGround[cell]=1;
+}
+
+void PrototypeWorld::InitializeBlockAlleys() {
+    using namespace Background::BlockAlleys;
+    std::vector<unsigned char> eligible(m_Terrain.size(),0);
+    for(int y=-kWorldExtent+3;y<kWorldExtent-3;++y) for(int x=-kWorldExtent+3;x<kWorldExtent-3;++x) {
+        const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+        const auto terrain=m_Terrain[cell];
+        if((terrain!=Terrain::Ruin && terrain!=Terrain::Rubble) || m_BuildingFootprints[cell] ||
+           m_FacilityFootprints[cell] || m_SidewalkTiles[cell] || m_BackgroundCrossings[cell] ||
+           m_RailTiles[cell]) continue;
+        eligible[cell]=WalkableLot;
+        if(m_BuildingAccess[cell] || m_FacilityAccess[cell]) eligible[cell]|=ReadyPath;
+        else if(IsOpenLotGround(x,y,terrain) &&
+            !WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin) &&
+            RiverBankClearance(float(x),float(y))>=kRiverYardMargin) {
+            const int district=MonitoringDistrictAt(float(x),float(y));
+            if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))>=4.f)
+                eligible[cell]|=OpenGround;
+        }
+    }
+    m_AlleyLinks=Background::ConnectBlockAlleys(kWorldSide,eligible);
+    for(size_t cell=0;cell<eligible.size();++cell)
+        if((eligible[cell]&OpenGround) || m_AlleyLinks[cell]) m_BlockGround[cell]=1;
+    // Placed street decorations previously belonged to the finished blocks.
+    // Clear their placement mask too, so the empty pavement is traversable.
+    std::fill(m_StreetPropTiles.begin(),m_StreetPropTiles.end(),0);
+}
+
+void PrototypeWorld::InitializeAlleySurfaces() {
+    const auto index=[](int x,int y) {return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
+    constexpr int offsets[]={1,kWorldSide,-1,-kWorldSide};
+    std::vector<unsigned char> doors(m_Terrain.size(),0);
+    for(const auto& parcel:m_Buildings) {
+        const int side=parcel.facingX>0?0:parcel.facingY>0?1:parcel.facingX<0?2:3;
+        doors[index(parcel.x,parcel.y)]|=1u<<side;
+    }
+    for(const auto& site:m_Facilities) {
+        const auto access=WorldContent::FacilityAccessOffset(site.type);
+        const int x=site.x+access.x,y=site.y+access.y+1;
+        if(std::abs(x)<=kWorldExtent && std::abs(y)<=kWorldExtent) doors[index(x,y)]|=8u;
+    }
+
+    const auto approach=[&](int cell) {return m_BuildingAccess[cell] || m_FacilityAccess[cell];};
+    const auto pedestrianRoad=[&](int cell) {
+        return m_Terrain[cell]==Terrain::Road && !m_RoadClasses[cell] && !m_RailTiles[cell];
+    };
+    const auto motorRoad=[&](int cell) {
+        return (m_Terrain[cell]==Terrain::Road || m_Terrain[cell]==Terrain::Bridge) &&
+            m_RoadClasses[cell] && !m_BridgeApproachPaving[cell];
+    };
+    m_AlleySurfaceEdges=m_AlleyLinks;
+    m_AlleyDepthCm.assign(m_Terrain.size(),0);
+    constexpr int maximumDepth=int(Background::AlleySurface::MaximumDepth*100.f+.5f);
+    std::vector<int> paths,queue;
+    for(int y=-kWorldExtent+3;y<kWorldExtent-3;++y) for(int x=-kWorldExtent+3;x<kWorldExtent-3;++x) {
+        const int cell=index(x,y);
+        if(motorRoad(cell) || m_Terrain[cell]==Terrain::Bridge) continue;
+        const bool entrance=approach(cell) || pedestrianRoad(cell) || doors[cell];
+        if(!entrance && !m_AlleySurfaceEdges[cell]) continue;
+        bool atStreet=false;
+        for(int edge=0;edge<4;++edge) {
+            const int next=cell+offsets[edge];
+            const bool road=motorRoad(next);
+            atStreet=atStreet || road;
+            if(!entrance) continue;
+            const bool joins=doors[cell]?(doors[cell]&(1u<<edge)) && approach(next):
+                road || approach(next) || pedestrianRoad(next) || (doors[next]&(1u<<((edge+2)&3)));
+            if(joins) m_AlleySurfaceEdges[cell]|=1u<<edge;
+        }
+        if(!m_AlleySurfaceEdges[cell]) continue;
+        const bool flush=atStreet || doors[cell] || m_SidewalkTiles[cell] || m_BackgroundCrossings[cell] ||
+            m_BuildingFootprints[cell] || m_FacilityFootprints[cell];
+        m_AlleyDepthCm[cell]=flush?0:maximumDepth;
+        paths.push_back(cell);
+    }
+    // Street and door mouths stay flush. Lower the tread gradually away from
+    // those fixed endpoints so ramps and their shared seams stay continuous.
+    for(int cell:paths) {
+        for(int edge=0;edge<4;++edge) if(m_AlleySurfaceEdges[cell]&(1u<<edge)) {
+            const int next=cell+offsets[edge];
+            if(!(m_AlleySurfaceEdges[next]&(1u<<((edge+2)&3)))) m_AlleyDepthCm[cell]=0;
+        }
+        if(!m_AlleyDepthCm[cell]) queue.push_back(cell);
+    }
+    for(size_t head=0;head<queue.size();++head) {
+        const int cell=queue[head];
+        const int depth=m_AlleyDepthCm[cell];
+        const int nextDepth=depth+(depth?14:8);
+        for(int edge=0;edge<4;++edge) if(m_AlleySurfaceEdges[cell]&(1u<<edge)) {
+            const int next=cell+offsets[edge];
+            if(!(m_AlleySurfaceEdges[next]&(1u<<((edge+2)&3))) || m_AlleyDepthCm[next]<=nextDepth) continue;
+            m_AlleyDepthCm[next]=static_cast<unsigned char>(nextDepth);
+            queue.push_back(next);
+        }
+    }
+}
+
+bool PrototypeWorld::IsOpenLotGround(int x,int y,Terrain terrain) const {
+    if((terrain!=Terrain::Ruin && terrain!=Terrain::Rubble) ||
+       std::abs(x)>kWorldExtent || std::abs(y)>kWorldExtent) return false;
+    const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+    return !m_BlockGround[cell] && !m_BuildingFootprints[cell] && !m_FacilityFootprints[cell] &&
+        !m_BuildingAccess[cell] && !m_FacilityAccess[cell] && !m_SidewalkTiles[cell];
+}
+
+bool PrototypeWorld::BridgeApproachPavingAt(int x,int y) const {
+    return abs(x)<=kWorldExtent && abs(y)<=kWorldExtent &&
+        m_BridgeApproachPaving[(y+kWorldExtent)*kWorldSide+x+kWorldExtent];
+}
+
+void PrototypeWorld::FocusBackgroundPilot() {
+    if(m_BackgroundPilotHalfX==0 || !CanWalk(float(m_BackgroundPilotX),float(m_BackgroundPilotY))) return;
+    m_Interior={};
+    m_PlayerFloor=0;
+    m_PlayerElevation=0.f;
+    m_PlayerUsesBuildingSurface=false;
+    m_PlayerX=m_CameraX=float(m_BackgroundPilotX);
+    m_PlayerY=m_CameraY=float(m_BackgroundPilotY);
+    SyncSceneActors();
+    m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
+}
+
+void PrototypeWorld::PrepareWorldBackground() {
+    auto* preparer=m_BackgroundPreparer.get();
+    // Camera easing or staggered key changes can nudge one axis across a grid
+    // line for a single frame. The mesh already extends past the view bounds.
+    const auto sceneOrigin=[preparer](float camera,int current) {
+        if(preparer && camera>=current-kBackgroundBoundaryMargin && camera<current+4.f+kBackgroundBoundaryMargin)
+            return current;
+        return int(std::floor(camera/4))*4;
+    };
+    BackgroundRequest request{
+        sceneOrigin(m_CameraX,m_BackgroundCenterX),sceneOrigin(m_CameraY,m_BackgroundCenterY),VisibleTileRadius()+6,
+        m_WindowWidth,m_WindowHeight,m_BackgroundPilotEnabled,m_BackgroundReferenceLook,2166136261u,{}};
+    auto addSource=[&](int x,int y,int radius,WorldContent::DevelopmentStage stage) {
+        request.sources.push_back({x,y,radius,stage});
+        for(unsigned value:{unsigned(x),unsigned(y),unsigned(radius),unsigned(stage)}) {
+            request.stageHash^=value;
+            request.stageHash*=16777619u;
+        }
+    };
+    for(const auto& site:m_Facilities)
+        if(site.developmentStage!=WorldContent::DevelopmentStage::Ruined)
+            addSource(site.x,site.y,WorldContent::FacilityParcelRadius(site.type)+4,site.developmentStage);
+    for(const auto& parcel:m_Buildings)
+        if(parcel.developmentStage!=WorldContent::DevelopmentStage::Ruined)
+            addSource(parcel.x,parcel.y,4,parcel.developmentStage);
+    request.stageHash^=request.detailedGround?0x91b753u:0u;
+    request.stageHash^=request.referenceLook?0xad4c21u:0u;
+
+    const bool changed=request.originX!=m_BackgroundCenterX || request.originY!=m_BackgroundCenterY ||
+        request.radius!=m_BackgroundRadius || request.stageHash!=m_BackgroundStageHash;
+    const bool stagedMatch=preparer && preparer->staged && preparer->stagedRequest.SameScene(request);
+    if(preparer && !stagedMatch && preparer->Ready()) {
+        const bool pendingMatch=preparer->pendingRequest.SameScene(request);
+        if(preparer->pendingRequest.SameSettings(request) && pendingMatch==changed) {
+            auto prepared=preparer->future.get();
+            m_Renderer->StageWorldBackground(std::move(prepared.mesh));
+            preparer->stagedRequest=std::move(preparer->pendingRequest);
+            preparer->stagedOccluders=std::move(prepared.occluders);
+            preparer->staged=true;
+        } else {
+            preparer->future={};
+        }
+    }
+
+    const bool hasRequestedMesh=preparer && preparer->staged && preparer->stagedRequest.SameScene(request);
+    if(preparer && preparer->staged && (!changed || hasRequestedMesh))
+        m_Renderer->AdvanceWorldBackgroundUpload();
+
+    if(changed) {
+        // The active mesh was built with 190 px of horizontal and 180 px of
+        // vertical padding. Keep part of that padding for raised geometry.
+        const float dx=m_CameraX-m_BackgroundCenterX,dy=m_CameraY-m_BackgroundCenterY;
+        const bool withinActiveMesh=preparer && preparer->enabled && request.radius==m_BackgroundRadius &&
+            request.stageHash==m_BackgroundStageHash &&
+            std::abs(dx-dy)*WorldContent::kTileHalfWidthPixels<=150.f*WorldContent::kGameplayZoom &&
+            std::abs(dx+dy)*kTileHeight*.5f<=140.f*WorldContent::kGameplayZoom;
+        if(withinActiveMesh && !(hasRequestedMesh && m_Renderer->IsWorldBackgroundUploadReady())) {
+            if(!hasRequestedMesh) QueueBackgroundPreparation(std::move(request));
+            return;
+        }
+
+        if(hasRequestedMesh) {
+            m_Renderer->CommitWorldBackground(request.originX*4.f,request.originY*4.f);
+            m_BackgroundOccluders=std::move(preparer->stagedOccluders);
+            preparer->staged=false;
+        } else {
+            auto prepared=BuildBackground(request);
+            m_BackgroundOccluders=std::move(prepared.occluders);
+            if(preparer) {
+                m_Renderer->UploadWorldBackground(std::move(prepared.mesh),request.originX*4.f,request.originY*4.f);
+                preparer->staged=false;
+                preparer->stagedOccluders.clear();
+            } else {
+                m_BackgroundMesh=std::move(prepared.mesh);
+                m_Renderer->UploadWorldBackground(m_BackgroundMesh,request.originX*4.f,request.originY*4.f);
             }
         }
+        m_BackgroundCenterX=request.originX;
+        m_BackgroundCenterY=request.originY;
+        m_BackgroundRadius=request.radius;
+        m_BackgroundStageHash=request.stageHash;
+    }
+    if(preparer) PrefetchBackground(std::move(request));
+}
+
+void PrototypeWorld::PrefetchBackground(BackgroundRequest request) {
+    // Use the same camera follow velocity as Update. Keep the active scene in
+    // use until the exact next origin is requested by the moving camera.
+    const float speedX=(m_PlayerX-m_CameraX)*5.f,speedY=(m_PlayerY-m_CameraY)*5.f;
+    auto crossingTime=[](float camera,float velocity,int origin) {
+        if(std::abs(velocity)<.10f) return (std::numeric_limits<float>::max)();
+        const float boundary=velocity>0?origin+4.f+kBackgroundBoundaryMargin:origin-kBackgroundBoundaryMargin;
+        return (boundary-camera)/velocity;
+    };
+    const float timeX=crossingTime(m_CameraX,speedX,request.originX);
+    const float timeY=crossingTime(m_CameraY,speedY,request.originY);
+    const float crossing=(std::min)(timeX,timeY);
+    if(crossing>.65f) return;
+    constexpr float simultaneous=.001f;
+    if(timeX<=crossing+simultaneous) request.originX+=speedX>0?4:-4;
+    if(timeY<=crossing+simultaneous) request.originY+=speedY>0?4:-4;
+
+    QueueBackgroundPreparation(std::move(request));
+}
+
+void PrototypeWorld::QueueBackgroundPreparation(BackgroundRequest request) {
+    auto& preparer=*m_BackgroundPreparer;
+    if(!preparer.enabled || preparer.future.valid() ||
+        (preparer.staged && preparer.stagedRequest.SameScene(request))) return;
+    try {
+        auto next=std::async(std::launch::async,[this,request] {
+            struct RestorePriority {
+                int original=GetThreadPriority(GetCurrentThread());
+                ~RestorePriority() {
+                    if(original!=THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(),original);
+                }
+            } priority;
+            if(priority.original!=THREAD_PRIORITY_ERROR_RETURN)
+                SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+            auto prepared=BuildBackground(request);
+            Background::BackgroundRenderer::ValidateMesh(prepared.mesh);
+            return prepared;
+        });
+        preparer.pendingRequest=std::move(request);
+        preparer.future=std::move(next);
+    } catch(const std::system_error&) {
+        preparer.enabled=false;
+    }
+}
+
+PrototypeWorld::PreparedBackground PrototypeWorld::BuildBackground(const BackgroundRequest& request) const {
+    // Topology and geometry metadata are fixed after world generation.
+    // The caller captures the current development stages and all render settings.
+    const int originX=request.originX,originY=request.originY,radius=request.radius;
+    const bool detailedGround=request.detailedGround;
+    const auto& sources=request.sources;
+    const auto withinPilot=[&](int x,int y) {
+        return m_BackgroundPilotHalfX>0 && abs(x-m_BackgroundPilotX)<=m_BackgroundPilotHalfX &&
+            abs(y-m_BackgroundPilotY)<=m_BackgroundPilotHalfY;
+    };
+    PreparedBackground result;
+    auto index=[](int x,int y) {return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
+    auto isAccess=[&](int cell) {return m_BuildingAccess[cell] || m_FacilityAccess[cell];};
+    auto isMotorRoad=[&](int cell,Terrain ground) {
+        return (ground==Terrain::Road || ground==Terrain::Bridge) &&
+            m_RoadClasses[cell]>0 && !m_BridgeApproachPaving[cell];
+    };
+    std::vector<Background::WorldTile> tiles;
+    constexpr int dx[]={1,0,-1,0},dy[]={0,1,0,-1};
+    for(int y=originY-radius;y<=originY+radius;y++) for(int x=originX-radius;x<=originX+radius;x++) {
+        if(abs(x)>=kWorldExtent-2 || abs(y)>=kWorldExtent-2) continue;
+        const float px=((x-originX)-(y-originY))*WorldContent::kTileHalfWidthPixels;
+        const float py=((x-originX)+(y-originY))*kTileHeight*.5f-WorldContent::kCameraGroundOffsetPixels;
+        if(std::abs(px)>request.width*.5f+190.f*WorldContent::kGameplayZoom ||
+           std::abs(py)>request.height*.5f+180.f*WorldContent::kGameplayZoom) continue;
+        const int cell=index(x,y);const auto terrain=GetTerrain(x,y);
+        // Smooth decks are appended as spans. Small vehicle crossings
+        // without a span use the same tile road builder as the approach.
+        if(terrain==Terrain::Bridge && (m_BridgeRunTiles[cell] || !m_RoadClasses[cell])) continue;
+        const bool road=isMotorRoad(cell,terrain);
+        const bool shortcut=m_AlleyLinks[cell]!=0;
+        const bool pavedRoute=terrain==Terrain::Road || m_SidewalkTiles[cell] || isAccess(cell) || shortcut;
+        const bool parcelGround=(terrain==Terrain::Ruin || terrain==Terrain::Rubble) && !IsOpenLotGround(x,y,terrain);
+        if(!road && !pavedRoute && !parcelGround && !m_RiverRoadLandings[cell]) continue;
+        const unsigned alleyEdges=detailedGround && !road?m_AlleySurfaceEdges[cell]:0u;
+        const bool alley=alleyEdges!=0;
+        unsigned edges=0;
+        bool besideEntrance=false,besideWater=false;
+        for(int e=0;e<4;++e) {
+            const int nx=x+dx[e],ny=y+dy[e],next=index(nx,ny);
+            const auto neighbor=GetTerrain(nx,ny);
+            if(isMotorRoad(next,neighbor)) edges|=1u<<e;
+            besideWater=besideWater || neighbor==Terrain::Water;
+            besideEntrance=besideEntrance || isAccess(next);
+        }
+        const bool riverLanding=m_RiverRoadLandings[cell] && edges!=0;
+        const bool crossing=detailedGround && (m_BackgroundCrossings[cell] || isAccess(cell) || (!road && besideEntrance));
+        const bool walk=!road && (detailedGround ?
+            m_SidewalkTiles[cell] || riverLanding || (parcelGround && edges!=0) || (terrain==Terrain::Road && !alley) :
+            pavedRoute || parcelGround);
+        const bool occupied=m_BuildingFootprints[cell] || m_FacilityFootprints[cell];
+        if(parcelGround && besideWater && !pavedRoute && !besideEntrance && !occupied && edges==0) continue;
+        const bool blockFloor=detailedGround && !road && parcelGround;
+        if(!road && !walk && !alley && !blockFloor) continue;
+        auto stage=WorldContent::DevelopmentStage::Ruined;
+        for(const auto& source:sources) if(abs(x-source.x)<=source.radius && abs(y-source.y)<=source.radius && int(source.stage)>int(stage)) stage=source.stage;
+        const bool junction=m_JunctionTiles[cell]!=0;
+        bool alongX=false;
+        if(detailedGround && road && !junction && !crossing && edges!=15u) {
+            // Infer the direction from both runs through the full road footprint.
+            auto run=[&](int vx,int vy) {
+                int length=0;
+                for(int side:{-1,1}) for(int step=1;step<=16;step++) {
+                    const int tx=x+side*vx*step,ty=y+side*vy*step;
+                    if(abs(tx)>=kWorldExtent || abs(ty)>=kWorldExtent) break;
+                    const int next=(ty+kWorldExtent)*kWorldSide+tx+kWorldExtent;
+                    const auto ground=GetTerrain(tx,ty);
+                    if(!isMotorRoad(next,ground)) break;
+                    ++length;
+                }
+                return length;
+            };
+            alongX=run(1,0)>run(0,1);
+        }
+        // Optional comparison lighting and finish belong to this render tile only.
+        const bool referenceLook=request.referenceLook && detailedGround && withinPilot(x,y);
+        const auto visualStage=referenceLook?WorldContent::DevelopmentStage::Advanced:stage;
+        float bankFadeStart=0.f,bankFadeEnd=0.f;
+        if(!road && !alley && !occupied && !crossing) {
+            if(riverLanding) {
+                bankFadeStart=2.5f;
+                bankFadeEnd=3.6f;
+            } else if(blockFloor && edges==0 && !m_SidewalkTiles[cell] &&
+                RiverBankClearance(float(x),float(y))<kRiverYardMargin+1.f) {
+                bankFadeStart=4.4f;
+                bankFadeEnd=kRiverYardMargin;
+            }
+        }
+        tiles.push_back({x,y,road,walk,false,junction,edges,visualStage,
+            detailedGround,edges,crossing,alongX,referenceLook,blockFloor,alley,alleyEdges,
+            alley?AlleyProfileAt(cell):Background::AlleySurface::Profile{},bankFadeStart,bankFadeEnd});
+    }
+    result.mesh=Background::BuildWorldBackground(tiles,originX,originY,m_WorldSeed,{},
+        [this](float x,float y) {return RiverBankClearance(x,y);});
+    for(const auto& span:m_BridgeSpans) {
+        if(!span.vehicle) continue;
+        const float x=(span.corners[0]+span.corners[2]+span.corners[4]+span.corners[6])*.25f;
+        const float y=(span.corners[1]+span.corners[3]+span.corners[5]+span.corners[7])*.25f;
+        if(fabsf(x-originX)>radius+8 || fabsf(y-originY)>radius+8) continue;
+        const int tileX=int(floorf(x+.5f)),tileY=int(floorf(y+.5f));
+        auto stage=WorldContent::DevelopmentStage::Ruined;
+        for(const auto& source:sources)
+            if(abs(tileX-source.x)<=source.radius && abs(tileY-source.y)<=source.radius && int(source.stage)>int(stage))
+                stage=source.stage;
+        const bool powered=request.referenceLook && detailedGround && withinPilot(tileX,tileY);
+        if(powered) stage=WorldContent::DevelopmentStage::Advanced;
+        Background::AppendBridgeRoad(result.mesh,span.corners,originX,originY,m_WorldSeed,stage,
+            detailedGround,powered,span.shoulderSides);
+        const bool alongX=span.corners[0]==span.corners[2];
+        const int station=alongX?tileX:tileY;
+        const bool wet=GetBaseTerrain(tileX,tileY)==Terrain::Water;
+        Background::AppendBridgeStructure(result.mesh,span.corners,originX,originY,span.shoulderSides,
+            wet,wet && station%6==0,span.approach);
+        if(!span.approach || !wet) continue;
+        const int across=alongX?1:0;
+        const int center=alongX?tileY:tileX;
+        const auto approachTile=[&](int at,int lateral) {
+            return alongX?GetTerrain(at,lateral):GetTerrain(lateral,at);
+        };
+        const auto approachCell=[&](int at,int lateral) {
+            return alongX?index(at,lateral):index(lateral,at);
+        };
+        for(int bank:{station-1,station+1}) {
+            if(approachTile(bank,center)!=Terrain::Road || m_JunctionTiles[approachCell(bank,center)]) continue;
+            for(int side:{-1,1}) {
+                const unsigned shoulder=side<0?2u:1u;
+                if(!(span.shoulderSides&shoulder)) continue;
+                const float edge=span.corners[(side<0?2:0)+across];
+                const int inside=int(std::lround(edge-.5f*side));
+                if(!isMotorRoad(approachCell(bank,inside),approachTile(bank,inside)) ||
+                    approachTile(bank,inside+side)!=Terrain::Water) continue;
+                Background::AppendBridgeApproachCurb(result.mesh,alongX,bank,edge,side,originX,originY);
+            }
+        }
+    }
+    if(detailedGround) {
+        for(const auto& parcel:m_Buildings) {
+            if(abs(parcel.x-originX)>radius+WorldContent::OrdinaryBuildingSearchRadius() ||
+                abs(parcel.y-originY)>radius+WorldContent::OrdinaryBuildingSearchRadius()) continue;
+            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.appearance,parcel.architectureSeed);
+            const auto half=WorldContent::BuildingFootprintHalfExtents(size,parcel.facingX,parcel.facingY);
+            const auto tint=parcel.zone==3?CameraProjection::Point{.51f,.53f,.52f}:
+                CameraProjection::Point{.72f,.61f,.49f};
+            result.occluders.push_back({(parcel.x-originX)*4.f,(parcel.y-originY)*4.f,
+                half.x,half.y,size.heightMetres,tint});
+        }
+        for(const auto& site:m_Facilities) {
+            const int margin=6+WorldContent::FacilityParcelRadius(site.type);
+            if(abs(site.x-originX)>radius+margin || abs(site.y-originY)>radius+margin) continue;
+            const auto physical=WorldContent::FacilityPhysicalRule(site.type);
+            result.occluders.push_back({(site.x-originX)*4.f,(site.y-originY)*4.f,
+                physical.lengthMeters*.5f,physical.widthMeters*.5f,physical.heightMeters,{.64f,.60f,.53f}});
+        }
+        result.mesh.groundLight=Background::BuildGroundLightField(radius,result.occluders);
+    }
+    return result;
+}
+
+void PrototypeWorld::DrawWorldBackground() {
+    CameraProjection::Camera camera;camera.pixelsPerMetre=WorldContent::kPixelsPerMetre;
+    camera.center={(m_CameraX-m_BackgroundCenterX)*4,(m_CameraY-m_BackgroundCenterY)*4,
+        WorldContent::kCameraGroundOffsetPixels/(CameraProjection::Fixed35().up.z*camera.pixelsPerMetre)};
+    const bool groundLighting=m_BackgroundPilotEnabled && m_GroundLightingEnabled;
+    m_Renderer->DrawWorldBackground(nullptr,camera,DayLighting::Wrap(14.f+m_WorldSeconds*.02f),groundLighting);
+}
+
+void PrototypeWorld::DrawFacadeShadows() {
+    const auto light=DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f));
+    const float horizontal=hypotf(light.direction.x,light.direction.y);
+    if(light.strength<.04f || horizontal<.02f || light.direction.z<.03f) return;
+    const float dx=-light.direction.x/horizontal,dy=-light.direction.y/horizontal;
+    const float uv[]={0.f,0.f,1.f,0.f,1.f,1.f,0.f,1.f};
+    for(const auto& wall:m_BackgroundOccluders) {
+        const float length=(std::min)(18.f,wall.height*horizontal/light.direction.z)*.85f;
+        const float halfLength=length*.58f+(wall.halfX*fabsf(dx)+wall.halfY*fabsf(dy))*.6f;
+        const float halfWidth=(std::min)(8.f,(wall.halfX*fabsf(dy)+wall.halfY*fabsf(dx))*.76f)+.38f;
+        const float cx=m_BackgroundCenterX+(wall.x+dx*length*.48f)*.25f;
+        const float cy=m_BackgroundCenterY+(wall.y+dy*length*.48f)*.25f;
+        float sx,sy;
+        WorldToScreen(cx,cy,&sx,&sy);
+        if(fabsf(sx)>m_WindowWidth*.5f+230.f*WorldContent::kGameplayZoom ||
+           fabsf(sy)>m_WindowHeight*.5f+152.f*WorldContent::kGameplayZoom) continue;
+        float corners[8];
+        constexpr int side[]={-1,1,1,-1},along[]={-1,-1,1,1};
+        for(int i=0;i<4;++i)
+            WorldToScreen(cx+(dx*halfLength*along[i]-dy*halfWidth*side[i])*.25f,
+                cy+(dy*halfLength*along[i]+dx*halfWidth*side[i])*.25f,&corners[i*2],&corners[i*2+1]);
+        m_Renderer->DrawTexturedQuad(corners,uv,16,.045f,.057f,.069f,.36f*light.strength);
+    }
+}
+
+void PrototypeWorld::DrawLandCover(int centerX,int centerY,int radius)
+{
+    // Keep spare samples beyond the view so the shader can blend and distort
+    // the material boundary before the next camera-aligned upload.
+    constexpr int step=12,pad=6;
+    const int firstX=int(floorf(float(centerX)/step))*step-radius-pad;
+    const int firstY=int(floorf(float(centerY)/step))*step-radius-pad;
+    const int side=(radius+pad)*2+step+1;
+    if(!m_Renderer->HasLandCover(firstX,firstY,side,m_WorldSeed)) {
+        std::vector<unsigned char> weights(size_t(side)*side*4,0);
+        auto sampleRow=[&](int y,int beginX,int endX) {
+            auto* sample=weights.data()+(size_t(y-firstY)*side+(beginX-firstX))*4;
+            for(int x=beginX;x<endX;++x,sample+=4) {
+                const bool inMap=abs(x)<kWorldExtent-2 && abs(y)<kWorldExtent-2;
+                Terrain ground=inMap?GetTerrain(x,y):GetBaseTerrain(x,y);
+                if(ground==Terrain::Road || ground==Terrain::Bridge) ground=GetBaseTerrain(x,y);
+                const bool openLot=IsOpenLotGround(x,y,ground);
+                if(openLot) ground=Terrain::Field;
+                switch(ground) {
+                case Terrain::Forest: sample[0]=244; break;
+                case Terrain::Mountain: sample[1]=240; break;
+                case Terrain::Chasm: sample[1]=170; sample[2]=61; break;
+                case Terrain::Water: sample[2]=190; break;
+                case Terrain::Ruin: sample[3]=224; break;
+                case Terrain::Rubble: sample[3]=191; sample[2]=42; break;
+                default: sample[2]=49; break;
+                }
+                const float bankClearance=RiverBankClearance(float(x),float(y));
+                if(ground==Terrain::Field && bankClearance<6.f)
+                    sample[2]=static_cast<unsigned char>(49.f+127.f*(1.f-(std::max)(0.f,bankClearance)/6.f));
+                else if(openLot && inMap) {
+                    const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+                    const bool atPaving=m_BlockGround[cell+1] || m_BlockGround[cell-1] ||
+                        m_BlockGround[cell+kWorldSide] || m_BlockGround[cell-kWorldSide];
+                    const float wear=.5f+.5f*sinf(x*.22f+y*.16f)*cosf(x*.11f-y*.18f);
+                    sample[2]=static_cast<unsigned char>((atPaving?98.f:58.f)+70.f*wear);
+                }
+            }
+        };
+        // Each sample is pinned to a world tile, so only the uncovered part
+        // of the new window needs to be classified again.
+        const auto& previous=m_LandCoverSamples;
+        const int sharedStart=(std::max)(firstX,previous.firstX);
+        const int sharedEnd=(std::min)(firstX+side,previous.firstX+previous.side);
+        for(int y=firstY;y<firstY+side;++y) {
+            if(sharedStart>=sharedEnd || y<previous.firstY || y>=previous.firstY+previous.side) {
+                sampleRow(y,firstX,firstX+side);
+                continue;
+            }
+            const auto* oldRow=previous.bytes.data()+
+                (size_t(y-previous.firstY)*previous.side+(sharedStart-previous.firstX))*4;
+            auto* newRow=weights.data()+(size_t(y-firstY)*side+(sharedStart-firstX))*4;
+            std::copy_n(oldRow,(sharedEnd-sharedStart)*4,newRow);
+            sampleRow(y,firstX,sharedStart);
+            sampleRow(y,sharedEnd,firstX+side);
+        }
+        m_Renderer->SetLandCover(weights.data(),firstX,firstY,side,m_WorldSeed);
+        if(m_BackgroundPreparer) m_LandCoverSamples={firstX,firstY,side,std::move(weights)};
+    }
+    const float x=m_WindowWidth*.5f,y=m_WindowHeight*.5f;
+    const float corners[]={-x,-y,x,-y,x,y,-x,y};
+    m_Renderer->DrawLandCoverQuad(corners);
+}
+
+void PrototypeWorld::DrawGround(double* backgroundDrawMs)
+{
+    if(backgroundDrawMs) *backgroundDrawMs=0;
+	const int cx = static_cast<int>(floorf(m_CameraX));
+	const int cy = static_cast<int>(floorf(m_CameraY));
+	const int radius=VisibleTileRadius();
+    const bool photo=m_Renderer->HasPhotoAssets();
+    if(photo) DrawLandCover(cx,cy,radius);
+    for(int x=cx-radius;x<=cx+radius;++x) for(int y=cy-radius;y<=cy+radius;++y) {
+        float sx,sy;
+        WorldToScreen(float(x),float(y),&sx,&sy);
+        if(fabsf(sx)>m_WindowWidth*.5f+WorldContent::kTileHalfWidthPixels+1.f ||
+           fabsf(sy)>m_WindowHeight*.5f+WorldContent::kTileHalfHeightPixels+1.f) continue;
+        const Terrain ground=GetTerrain(x,y);
+        const bool inMap=abs(x)<=kWorldExtent && abs(y)<=kWorldExtent;
+        const int cell=inMap?(y+kWorldExtent)*kWorldSide+x+kWorldExtent:0;
+        const bool approachPaving=inMap && m_BridgeApproachPaving[cell];
+        const bool legacyWalk=photo && !m_BackgroundPilotEnabled && inMap && (m_SidewalkTiles[cell] || approachPaving);
+        if(photo && ground!=Terrain::Road && ground!=Terrain::Chasm && !legacyWalk) continue;
+
+        float corners[8];
+        constexpr float offsets[4][2]={{.5f,.5f},{.5f,-.5f},{-.5f,-.5f},{-.5f,.5f}};
+        for(int corner=0;corner<4;++corner)
+            WorldToScreen(x+offsets[corner][0],y+offsets[corner][1],
+                &corners[corner*2],&corners[corner*2+1]);
+        if(!photo) {
+            float r=.24f,g=.25f,b=.25f;
+            switch(ground) {
+            case Terrain::Road: r=.25f; g=.27f; b=.28f; break;
+            case Terrain::Bridge: r=.43f; g=.41f; b=.34f; break;
+            case Terrain::Ruin: r=.16f; g=.19f; b=.20f; break;
+            case Terrain::Rubble: r=.29f; g=.27f; b=.23f; break;
+            case Terrain::Chasm: r=.04f; g=.08f; b=.10f; break;
+            case Terrain::Water: r=.05f; g=.16f; b=.21f; break;
+            case Terrain::Forest: r=.13f; g=.23f; b=.17f; break;
+            case Terrain::Field:
+                if(x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
+                   fabsf(y-RiverCenterAt(x))<RiverHalfWidthAt(x)+4.f) {r=.34f; g=.32f; b=.25f;}
+                else {r=.31f; g=.31f; b=.21f;}
+                break;
+            case Terrain::Mountain: r=.28f; g=.32f; b=.33f; break;
+            }
+            if(approachPaving) {r=.39f;g=.39f;b=.36f;}
+            const float variation=Noise(x/7,y/7,307)*.035f+Noise(x,y,308)*.018f;
+            m_Renderer->DrawPolygon(corners,4,r+variation,g+variation,b+variation);
+            continue;
+        }
+
+        auto atlasUv=[](int quadrant,float* uv) {
+            const float u=(quadrant%2)*.5f,v=(quadrant/2)*.5f;
+            const float values[]={u+.008f,v+.008f,u+.492f,v+.008f,
+                u+.492f,v+.492f,u+.008f,v+.492f};
+            std::copy(values,values+8,uv);
+        };
+        if(ground==Terrain::Road && !approachPaving) {
+            float uv[8];
+            atlasUv(inMap && m_RoadClasses[cell]==0?2:0,uv);
+            int edges=0;
+            constexpr int dx[]={1,0,-1,0},dy[]={0,-1,0,1};
+            for(int edge=0;edge<4;++edge) {
+                const auto neighbor=GetTerrain(x+dx[edge],y+dy[edge]);
+                if((neighbor!=Terrain::Road && neighbor!=Terrain::Bridge) ||
+                    BridgeApproachPavingAt(x+dx[edge],y+dy[edge])) edges|=1<<edge;
+            }
+            m_Renderer->DrawTerrainQuad(corners,uv,0,edges,Noise(x,y,391),.94f);
+        } else if(ground==Terrain::Chasm) {
+            float uv[8];
+            atlasUv(3,uv);
+            m_Renderer->DrawTexturedQuad(corners,uv,1,.89f,.89f,.89f);
+        }
+        if(legacyWalk) {
+            const auto paving=WorldContent::SidewalkGround(WorldContent::GroundBlock(m_WorldSeed,x,y));
+            float walkUv[8];
+            atlasUv(paving.quadrant,walkUv);
+            m_Renderer->DrawTexturedQuad(corners,walkUv,paving.layer,.94f,.94f,.94f);
+            constexpr int sideX[]={1,0,-1,0},sideY[]={0,1,0,-1};
+            constexpr int first[]={0,3,2,1},second[]={1,0,3,2};
+            for(int edge=0;edge<4;++edge) {
+                const auto neighbor=GetTerrain(x+sideX[edge],y+sideY[edge]);
+                if((neighbor!=Terrain::Road && neighbor!=Terrain::Bridge) ||
+                    BridgeApproachPavingAt(x+sideX[edge],y+sideY[edge])) continue;
+                const int a=first[edge]*2,b=second[edge]*2;
+                m_Renderer->DrawLine(corners[a],corners[a+1],corners[b],corners[b+1],
+                    1.5f,.52f,.50f,.44f,.45f);
+            }
+        }
+    }
+    // One surface covers the view of both bodies, including their meeting at
+    // the river mouth. The bounds check avoids the pass in inland scenes.
+    bool waterVisible=false;
+    if(photo)
+    {
+        const float halfWidth=m_WindowWidth*.5f,halfHeight=m_WindowHeight*.5f;
+        const float delta=halfWidth/(kTileWidth*.5f);
+        const float lo=(WorldContent::kCameraGroundOffsetPixels-halfHeight)/(kTileHeight*.5f);
+        const float hi=(WorldContent::kCameraGroundOffsetPixels+halfHeight)/(kTileHeight*.5f);
+        const float minX=m_CameraX+(lo-delta)*.5f,maxX=m_CameraX+(hi+delta)*.5f;
+        const float minY=m_CameraY+(lo-delta)*.5f,maxY=m_CameraY+(hi+delta)*.5f;
+        constexpr float shoreMargin=4.f;
+        const auto viewMeetsCoast=[&](float margin){
+            return (minX<WorldContent::kCoastWest+13.f+margin && maxY>WorldContent::kCoastNorthGate-margin) ||
+                (maxY>WorldContent::kCoastSouth-16.f-margin &&
+                 (minX< -WorldContent::kCoastBayHalfWidth+margin || maxX>WorldContent::kCoastBayHalfWidth-margin));
+        };
+        const float corners[]={-halfWidth,-halfHeight,halfWidth,-halfHeight,
+            halfWidth,halfHeight,-halfWidth,halfHeight};
+        constexpr float dryShoreMargin=19.f; // Up to 72 m, including the shore normal's slope.
+        if(viewMeetsCoast(dryShoreMargin)) m_Renderer->DrawCoastalGroundQuad(corners);
+        waterVisible=viewMeetsCoast(shoreMargin);
+        const int riverFirst=(std::max)(int(WorldContent::kRiverMinX),int(floorf(minX-shoreMargin)));
+        const int riverLast=(std::min)(int(WorldContent::kRiverMaxX),int(ceilf(maxX+shoreMargin)));
+        for(int x=riverFirst;!waterVisible && x<=riverLast;++x) {
+            const float center=RiverCenterAt(x),reach=RiverHalfWidthAt(x)+shoreMargin;
+            waterVisible=minY<center+reach && maxY>center-reach;
+        }
+        if(waterVisible) m_Renderer->DrawWaterQuad(corners,WaterBody::World);
     }
 	// The deck covers the riverbed. Exposed piers are added only beneath
 	// its camera-facing edge, with their tops ending at the deck line.
 	if(m_Renderer->HasPhotoAssets())
 	{
+        // Cast one soft outline for each continuous deck interior. All of the
+        // deck textures then render over their shadows, including the approaches.
+        const auto light=DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f));
+        if(waterVisible && light.strength>.03f && light.direction.z>.03f) {
+            const float reach=(std::min)(2.5f,1.4f/light.direction.z);
+            const float shadowUv[]={0,0,1,0,1,1,0,1};
+            for(size_t first=0;first<m_BridgeSpans.size();) {
+                if(m_BridgeSpans[first].approach) {++first;continue;}
+                size_t last=first;
+                while(last+1<m_BridgeSpans.size() && !m_BridgeSpans[last+1].approach) ++last;
+                float corners[8],centerX=0.f,centerY=0.f;
+                for(int corner=0;corner<4;++corner) {
+                    const auto& edge=m_BridgeSpans[corner<2?last:first];
+                    WorldToScreen(edge.corners[corner*2]-reach*light.direction.x,
+                        edge.corners[corner*2+1]-reach*light.direction.y,&corners[corner*2],&corners[corner*2+1]);
+                    centerX+=corners[corner*2]*.25f;centerY+=corners[corner*2+1]*.25f;
+                }
+                if(std::abs(centerX)<m_WindowWidth*.5f+240.f && std::abs(centerY)<m_WindowHeight*.5f+165.f) {
+                    for(int corner=0;corner<4;++corner) {
+                        corners[corner*2]=centerX+(corners[corner*2]-centerX)*1.17f;
+                        corners[corner*2+1]=centerY+(corners[corner*2+1]-centerY)*1.17f;
+                    }
+                    m_Renderer->DrawTexturedQuad(corners,shadowUv,16,.024f,.039f,.052f,.46f*light.strength);
+                }
+                first=last+1;
+            }
+        }
         const float deckUv[]={0.008f,0.008f,0.492f,0.008f,
             0.492f,0.492f,0.008f,0.492f};
         for(const BridgeSpan& span:m_BridgeSpans)
         {
+            if(span.vehicle) continue;
             float projected[8];
             for(int corner=0;corner<4;++corner)
                 WorldToScreen(span.corners[corner*2],
@@ -1246,8 +2848,8 @@ void PrototypeWorld::DrawGround()
                 projected[4]+projected[6])*0.25f;
             const float my=(projected[1]+projected[3]+
                 projected[5]+projected[7])*0.25f;
-            if(fabsf(mx)>m_WindowWidth*0.5f+190.f ||
-               fabsf(my)>m_WindowHeight*0.5f+110.f) continue;
+            if(fabsf(mx)>m_WindowWidth*0.5f+190.f*WorldContent::kGameplayZoom ||
+               fabsf(my)>m_WindowHeight*0.5f+110.f*WorldContent::kGameplayZoom) continue;
             const float crossA=hypotf(span.corners[6]-span.corners[4],
                 span.corners[7]-span.corners[5]);
             const float crossB=hypotf(span.corners[0]-span.corners[2],
@@ -1280,14 +2882,15 @@ void PrototypeWorld::DrawGround()
                         0.80f,0.80f,0.79f,0.23f);
             }
         }
-		for(int x=cx-30;x<=cx+30;++x)
-			for(int y=cy-30;y<=cy+30;++y)
+		for(int x=cx-radius;x<=cx+radius;++x)
+			for(int y=cy-radius;y<=cy+radius;++y)
 			{
 				if(GetTerrain(x,y)!=Terrain::Bridge) continue;
                 if(x>=-kWorldExtent && x<=kWorldExtent &&
-                   y>=-kWorldExtent && y<=kWorldExtent &&
-                   m_BridgeRunTiles[(y+kWorldExtent)*kWorldSide+
-                       x+kWorldExtent]) continue;
+                   y>=-kWorldExtent && y<=kWorldExtent) {
+                    const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+                    if(m_BridgeRunTiles[cell] || m_RoadClasses[cell]) continue;
+                }
 				float sx,sy;
 				WorldToScreen(float(x),float(y),&sx,&sy);
 				if(fabsf(sx)>m_WindowWidth*0.5f+45 ||
@@ -1314,11 +2917,12 @@ void PrototypeWorld::DrawGround()
                         0.85f,0.85f,0.85f,0.32f);
                 }
 			}
-		for(int x=cx-30;x<=cx+30;++x)
-			for(int y=cy-30;y<=cy+30;++y)
+		for(int x=cx-radius;x<=cx+radius;++x)
+			for(int y=cy-radius;y<=cy+radius;++y)
 			{
 				if(GetTerrain(x,y)!=Terrain::Bridge ||
 					GetBaseTerrain(x,y)!=Terrain::Water) continue;
+				if(m_RoadClasses[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]) continue;
 				const bool frontEdge=GetTerrain(x-1,y)!=Terrain::Bridge ||
 					GetTerrain(x,y-1)!=Terrain::Bridge;
 				if(!frontEdge ||
@@ -1338,8 +2942,8 @@ void PrototypeWorld::DrawGround()
 			}
 	}
 	// Surface details are a separate pass so patches can cross cell seams.
-	for (int x = cx - 30; x <= cx + 30; ++x)
-		for (int y = cy - 30; y <= cy + 30; ++y)
+	for (int x = cx - radius; x <= cx + radius; ++x)
+		for (int y = cy - radius; y <= cy + radius; ++y)
 		{
 			// Procedural scenery also covers the viewport outside simulation chunks.
 			float sx, sy;
@@ -1406,7 +3010,7 @@ void PrototypeWorld::DrawGround()
             }
             if(terrain==Terrain::Field)
             {
-                const bool bank=x>-900 && x<850 &&
+                const bool bank=x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
                     fabsf(y-RiverCenterAt(x))<RiverHalfWidthAt(x)+4.f;
                 if(m_Renderer->HasPhotoAssets()) continue;
                 if(bank)
@@ -1427,6 +3031,7 @@ void PrototypeWorld::DrawGround()
             if(terrain==Terrain::Mountain) continue;
 			if (terrain==Terrain::Road)
 			{
+                if(BridgeApproachPavingAt(x,y)) continue;
 				if (!m_Renderer->HasPhotoAssets() && n>0.88f)
 					LandscapePatch(m_Renderer,sx+7*(n-0.5f),sy,26,9,n*17,0.35f,0.37f,0.38f,0.24f);
 				if (!m_Renderer->HasPhotoAssets() && n<0.13f)
@@ -1436,8 +3041,8 @@ void PrototypeWorld::DrawGround()
 				}
                 if(x>=-kWorldExtent && x<=kWorldExtent &&
                    y>=-kWorldExtent && y<=kWorldExtent &&
-                   m_RailTiles[(y+kWorldExtent)*kWorldSide+
-                       x+kWorldExtent] && (x+y)%3==0)
+                   m_RailTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent] &&
+                   !m_JunctionTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent] && (x+y)%3==0)
                     m_Renderer->DrawLine(sx-10,sy-5,sx+10,sy+5,1.8f,
                         0.57f,0.53f,0.36f,0.45f);
                 const int dx[]={1,0,-1,0},dy[]={0,1,0,-1};
@@ -1446,7 +3051,8 @@ void PrototypeWorld::DrawGround()
                 for(int edge=0;edge<4;++edge)
                 {
                     const Terrain adjacent=GetTerrain(x+dx[edge],y+dy[edge]);
-                    if(adjacent==Terrain::Road || adjacent==Terrain::Bridge)
+                    if((adjacent==Terrain::Road || adjacent==Terrain::Bridge) &&
+                       !BridgeApproachPavingAt(x+dx[edge],y+dy[edge]))
                         continue;
                     const float* e=edges[edge];
                     if(!m_Renderer->HasPhotoAssets())
@@ -1484,11 +3090,31 @@ void PrototypeWorld::DrawGround()
 					LandscapePatch(m_Renderer,sx-5,sy,34,14,n*20,0.23f,0.26f,0.28f,0.35f);
 			}
 		}
+    if(m_Renderer->HasPhotoAssets()) {
+        if(backgroundDrawMs) {
+            const auto started=std::chrono::steady_clock::now();
+            DrawWorldBackground();
+            *backgroundDrawMs=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-started).count();
+        } else {
+            DrawWorldBackground();
+        }
+    }
     if(m_Renderer->HasPhotoAssets())
     {
+        enum class RoadMark { WhitePaint, YellowPaint, MineralInlay };
+        const float halfScreenWidth=m_WindowWidth*.5f,halfScreenHeight=m_WindowHeight*.5f;
         // World-space paint uses the measured asphalt centre and both road edges.
         auto paint=[&](const RoadPaintSegment& road,float a0,float a1,
-                       float b0,float b1,bool yellow,float opacity) {
+                       float b0,float b1,RoadMark mark,float opacity) {
+            // Reject the complete polygon if any covered cell belongs to a junction.
+            const float wx0=road.x+(road.alongX?a0:b0),wx1=road.x+(road.alongX?a1:b1);
+            const float wy0=road.y+(road.alongX?b0:a0),wy1=road.y+(road.alongX?b1:a1);
+            for(int y=int(floorf(wy0+.5f));y<=int(floorf(wy1+.5f));++y)
+                for(int x=int(floorf(wx0+.5f));x<=int(floorf(wx1+.5f));++x) {
+                    if(abs(x)>=kWorldExtent || abs(y)>=kWorldExtent) return;
+                    if(m_JunctionTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]) return;
+                }
             const float local[8]={a0,b0,a1,b0,a1,b1,a0,b1};
             float points[8];
             for(int i=0;i<4;++i) {
@@ -1496,60 +3122,104 @@ void PrototypeWorld::DrawGround()
                 const float wy=road.y+(road.alongX?local[i*2+1]:local[i*2]);
                 const int tx=int(floorf(wx+0.5f)),ty=int(floorf(wy+0.5f));
                 const Terrain ground=GetTerrain(tx,ty);
-                if((ground!=Terrain::Road && ground!=Terrain::Bridge) ||
-                    m_RoadClasses[(ty+kWorldExtent)*kWorldSide+tx+kWorldExtent]==0) return;
+                if(!road.bridgeDeck && ((ground!=Terrain::Road && ground!=Terrain::Bridge) ||
+                    m_RoadClasses[(ty+kWorldExtent)*kWorldSide+tx+kWorldExtent]==0)) return;
                 WorldToScreen(wx,wy,&points[i*2],&points[i*2+1]);
             }
-            m_Renderer->DrawPolygon(points,4,yellow?0.96f:0.92f,
-                yellow?0.76f:0.92f,yellow?0.26f:0.86f,opacity);
+            const auto horizontal=std::minmax({points[0],points[2],points[4],points[6]});
+            const auto vertical=std::minmax({points[1],points[3],points[5],points[7]});
+            if(horizontal.second < -halfScreenWidth || horizontal.first > halfScreenWidth ||
+                vertical.second < -halfScreenHeight || vertical.first > halfScreenHeight) return;
+            if(mark==RoadMark::MineralInlay) m_Renderer->DrawRoadPaintQuad(points,.56f,.70f,.75f,opacity);
+            else if(mark==RoadMark::YellowPaint) m_Renderer->DrawRoadPaintQuad(points,.96f,.76f,.26f,opacity);
+            else m_Renderer->DrawRoadPaintQuad(points,.92f,.92f,.86f,opacity);
         };
-        for(const RoadPaintSegment& road:m_RoadPaintSegments) {
-            if(fabsf(road.x-m_CameraX)>32.f || fabsf(road.y-m_CameraY)>32.f) continue;
-            float sx,sy;WorldToScreen(road.x,road.y,&sx,&sy);
-            if(fabsf(sx)>m_WindowWidth*0.5f+100 || fabsf(sy)>m_WindowHeight*0.5f+100) continue;
+        const float paintRadius=radius+2.f;
+        auto drawRoad=[&](const RoadPaintSegment& road) {
+            if(fabsf(road.x-m_CameraX)>paintRadius || fabsf(road.y-m_CameraY)>paintRadius) return;
+            if(!IsRoadPaintVisible(road)) return;
+            const int roadX=int(floorf(road.x+.5f)),roadY=int(floorf(road.y+.5f));
+            const auto carriageway=GetTerrain(roadX,roadY);
+            const bool detailedRoad=m_BackgroundPilotEnabled &&
+                (road.bridgeDeck || carriageway==Terrain::Road || carriageway==Terrain::Bridge);
+            const bool referenceLook=m_BackgroundReferenceLook && IsBackgroundPilot(roadX,roadY);
+            if(referenceLook && detailedRoad && !road.crossingDirection) return;
             const float wear=Noise(int(road.x),int(road.y),1201);
-            const float alpha=0.73f+wear*0.16f;
+            const float alpha=.73f+wear*.16f;
             const float edge=road.halfWidth-0.30f;
-            if(road.junctionGuide) {
-                const float station=road.alongX?road.x:road.y;
-                if(int(floorf(station))%2==0) continue;
-                paint(road,-0.27f,0.27f,-0.028f,0.028f,false,0.58f);
-                for(int sign : {-1,1}) for(int lane=1;lane<(std::min)(3,int(road.halfWidth));++lane) {
-                    const float b=sign*lane*0.875f;
-                    paint(road,-0.27f,0.27f,b-0.030f,b+0.030f,false,0.58f);
-                }
-                continue;
-            }
             if(road.crossingDirection) {
+                if(detailedRoad) {
+                    // Twin inset strips and short threshold marks delimit the pedestrian zone.
+                    paint(road,-.52f,-.44f,-edge,edge,RoadMark::MineralInlay,alpha);
+                    paint(road,.44f,.52f,-edge,edge,RoadMark::MineralInlay,alpha);
+                    for(int sign:{-1,1}) for(int bar=0;bar<3;++bar) {
+                        const float lateral=sign*(edge-.13f-bar*.19f);
+                        paint(road,-.27f,.27f,lateral-.028f,lateral+.028f,RoadMark::MineralInlay,.64f);
+                    }
+                    const float stop=road.crossingDirection>0?-.89f:.89f;
+                    const float from=road.crossingDirection>0?-edge:.13f;
+                    const float to=road.crossingDirection>0?-.13f:edge;
+                    paint(road,stop-.033f,stop+.033f,from,to,RoadMark::MineralInlay,alpha);
+                    return;
+                }
                 // Zebra bars run ALONG traffic, repeated ACROSS the road width.
                 const int bars=int(floorf((2.f*edge)/0.25f));
                 const float start=-float(bars-1)*0.125f;
                 for(int bar=0;bar<bars;++bar) {
                     const float b=start+bar*0.25f;
-                    paint(road,-0.50f,0.50f,b-0.065f,b+0.065f,false,alpha);
+                    paint(road,-0.50f,0.50f,b-0.065f,b+0.065f,RoadMark::WhitePaint,alpha);
                 }
                 // Stop lines are outside the crossing, one per incoming half-road.
-                paint(road,-0.92f,-0.85f,-edge,-0.13f,false,alpha);
-                paint(road,0.85f,0.92f,0.13f,edge,false,alpha);
-                paint(road,-1.35f,-1.00f,-0.115f,-0.055f,true,alpha);
-                paint(road,-1.35f,-1.00f,0.055f,0.115f,true,alpha);
-                paint(road,1.00f,1.35f,-0.115f,-0.055f,true,alpha);
-                paint(road,1.00f,1.35f,0.055f,0.115f,true,alpha);
-                continue;
+                // Only the incoming carriageway gets a stop line, behind its crossing.
+                if(road.crossingDirection>0)
+                    paint(road,-0.92f,-0.85f,-edge,-0.13f,RoadMark::WhitePaint,alpha);
+                else paint(road,0.85f,0.92f,0.13f,edge,RoadMark::WhitePaint,alpha);
+                return;
             }
-            if(road.nearJunction) continue;
+            if(road.nearJunction) return;
             const float station=road.alongX?road.x:road.y;
-            const int lanesPerDirection=(std::min)(3,int(road.halfWidth));
+            const bool laneDash=int(floorf(station))%2!=0;
+            const int lanesPerDirection=(std::min)(5,(std::max)(1,int((road.halfWidth*4.f-.9f)/3.5f)));
+            const float laneWidth=(edge-.17f)/lanesPerDirection;
             for(int sign : {-1,1}) {
-                const float offset=sign*0.085f;
-                paint(road,-0.50f,0.50f,offset-0.030f,offset+0.030f,true,alpha);
-                paint(road,-0.50f,0.50f,sign*edge-0.030f,sign*edge+0.030f,false,alpha*0.85f);
+                if(detailedRoad) {
+                    // An interrupted datum keeps opposing traffic and lanes legible beside the optical modules.
+                    const float center=lanesPerDirection>1?sign*.062f:0.f;
+                    if(lanesPerDirection>1 || sign==1)
+                        paint(road,-.34f,.34f,center-.024f,center+.024f,RoadMark::MineralInlay,.59f);
+                    if(laneDash) for(int lane=1;lane<lanesPerDirection;++lane) {
+                        const float b=sign*lane*laneWidth;
+                        paint(road,-.24f,.24f,b-.019f,b+.019f,RoadMark::MineralInlay,.44f);
+                    }
+                    continue;
+                }
+                if(lanesPerDirection>1) {
+                    const float offset=sign*0.05f;
+                    paint(road,-0.50f,0.50f,offset-0.018f,offset+0.018f,RoadMark::YellowPaint,alpha);
+                } else if(sign==1) paint(road,-0.50f,0.50f,-0.020f,0.020f,RoadMark::YellowPaint,alpha);
+                paint(road,-0.50f,0.50f,sign*edge-0.025f,sign*edge+0.025f,RoadMark::WhitePaint,alpha*0.85f);
                 for(int lane=1;lane<lanesPerDirection;++lane) {
-                    if(int(floorf(station))%3==0) continue;
-                    const float b=sign*lane*0.875f;
-                    paint(road,-0.44f,0.44f,b-0.035f,b+0.035f,false,alpha);
+                    if(!laneDash) continue;
+                    const float b=sign*lane*laneWidth;
+                    paint(road,-0.375f,0.375f,b-0.020f,b+0.020f,RoadMark::WhitePaint,alpha);
                 }
             }
+        };
+        if(m_RoadPaintByX.empty() || m_RoadPaintByX.size()!=m_RoadPaintSegments.size()) {
+            for(const auto& road:m_RoadPaintSegments) drawRoad(road);
+        } else {
+            auto& nearby=m_VisibleRoadPaint;
+            nearby.clear();
+            const auto first=std::lower_bound(m_RoadPaintByX.begin(),m_RoadPaintByX.end(),-paintRadius,
+                [this](size_t index,float edge) {return m_RoadPaintSegments[index].x-m_CameraX<edge;});
+            for(auto it=first;it!=m_RoadPaintByX.end();++it) {
+                const auto& road=m_RoadPaintSegments[*it];
+                if(road.x-m_CameraX>paintRadius) break;
+                if(fabsf(road.y-m_CameraY)<=paintRadius) nearby.push_back(*it);
+            }
+            // The paint polygons blend, so keep their original submission order.
+            std::sort(nearby.begin(),nearby.end());
+            for(size_t index:nearby) drawRoad(m_RoadPaintSegments[index]);
         }
     }
     if(m_Renderer->HasPhotoAssets())
@@ -1559,6 +3229,7 @@ void PrototypeWorld::DrawGround()
         int visibleSpan=0;
         for(const BridgeSpan& span:m_BridgeSpans)
         {
+            if(span.vehicle) continue;
             float projected[8];
             for(int corner=0;corner<4;++corner)
                 WorldToScreen(span.corners[corner*2],
@@ -1568,11 +3239,13 @@ void PrototypeWorld::DrawGround()
                 projected[4]+projected[6])*0.25f;
             const float my=(projected[1]+projected[3]+
                 projected[5]+projected[7])*0.25f;
-            if(fabsf(mx)>m_WindowWidth*0.5f+190.f ||
-               fabsf(my)>m_WindowHeight*0.5f+110.f) continue;
+            if(fabsf(mx)>m_WindowWidth*0.5f+190.f*WorldContent::kGameplayZoom ||
+               fabsf(my)>m_WindowHeight*0.5f+110.f*WorldContent::kGameplayZoom) continue;
             const int sides[][2]={{0,6},{2,4}};
-            for(const auto& edge:sides)
+            for(unsigned side=0;side<2;++side)
             {
+                if(!(span.shoulderSides&(1u<<side))) continue;
+                const auto& edge=sides[side];
                 const int a=edge[0],b=edge[1];
                 m_Renderer->DrawLine(projected[a],projected[a+1]-3.f,
                     projected[b],projected[b+1]-3.f,3.2f,
@@ -1589,7 +3262,7 @@ void PrototypeWorld::DrawGround()
             ++visibleSpan;
         }
     }
-    if(m_Renderer->HasPhotoAssets()) {
+    if(m_Renderer->HasPhotoAssets() && !m_BackgroundPilotEnabled) {
         const float uv[]={0.008f,0.008f,0.492f,0.008f,0.492f,0.492f,0.008f,0.492f};
         auto paving=[&](float x0,float y0,float x1,float y1) {
             float corners[8];
@@ -1602,7 +3275,7 @@ void PrototypeWorld::DrawGround()
                 0.88f+(Noise(int(x0)/7,int(y0)/7,307)*.035f+Noise(int(x0),int(y0),308)*.018f)*1.5f,
                 0.88f+(Noise(int(x0)/7,int(y0)/7,307)*.035f+Noise(int(x0),int(y0),308)*.018f)*1.5f,1.f);
         };
-        for(int y=cy-30;y<=cy+30;++y) for(int x=cx-30;x<=cx+30;++x) {
+        for(int y=cy-radius;y<=cy+radius;++y) for(int x=cx-radius;x<=cx+radius;++x) {
             if(abs(x)>=kWorldExtent-1 || abs(y)>=kWorldExtent-1) continue;
             const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
             if(!m_FacilityAccess[cell] || GetTerrain(x,y)==Terrain::Road || GetTerrain(x,y)==Terrain::Bridge) continue;
@@ -1616,12 +3289,12 @@ void PrototypeWorld::DrawGround()
             if(joins(x,y-1)) paving(x-0.30f,y-0.53f,x+0.30f,y-0.30f);
         }
     }
-    if(m_Renderer->HasPhotoAssets())
+    if(m_Renderer->HasPhotoAssets() && !m_BackgroundPilotEnabled)
         for(const auto& site:m_Facilities) {
             if(std::abs(site.x-cx)>31 || std::abs(site.y-cy)>31) continue;
-            DrawBuildingFootpath(site.x,site.y-WorldContent::FacilityParcelRadius(site.type)+1,0,-1,3);
+            DrawBuildingFootpath(site.x+WorldContent::FacilityAccessOffset(site.type).x,site.y+WorldContent::FacilityAccessOffset(site.type).y+2,0,-1,3);
         }
-    if(m_Renderer->HasPhotoAssets())
+    if(m_Renderer->HasPhotoAssets() && !m_BackgroundPilotEnabled)
         for(const BuildingParcel& parcel:m_Buildings)
         {
             if(std::abs(parcel.x-cx)>31 || std::abs(parcel.y-cy)>31)
@@ -1633,7 +3306,9 @@ void PrototypeWorld::DrawGround()
             DrawBuildingFootpath(parcel.x,parcel.y,
                 parcel.facingX,parcel.facingY,parcel.roadDistance);
         }
-
+    if(m_Renderer->HasPhotoAssets() && m_BackgroundPilotEnabled && m_GroundLightingEnabled) {
+        DrawFacadeShadows();
+    }
 }
 
 namespace
@@ -1642,27 +3317,51 @@ void DrawPhotoProp(Renderer* renderer,float sx,float sy,int quadrant,
     float width,float height,float alpha=1.f,int layer=5,
     bool mirror=false,float tint=0.88f)
 {
-    renderer->DrawGroundShadow(sx+4.f,sy-5.f,width*0.72f,13.f,0.48f*alpha);
-    renderer->DrawSprite(layer,quadrant,sx,sy-6.f,width,height,
+    renderer->DrawGroundShadow(sx+4.f*WorldContent::kGameplayZoom,sy-5.f*WorldContent::kGameplayZoom,
+        width*0.72f,13.f*WorldContent::kGameplayZoom,0.48f*alpha);
+    renderer->DrawSprite(layer,quadrant,sx,sy-6.f*WorldContent::kGameplayZoom,width,height,
         tint,alpha,mirror);
 }
 }
 
-void PrototypeWorld::DrawTerrainDecoration(int x, int y, float sx, float sy)
+void PrototypeWorld::DrawTerrainDecoration(float worldX,float worldY,float sx,float sy)
 {
+    const int x=int(floorf(worldX+.5f)),y=int(floorf(worldY+.5f));
     const Terrain terrain=GetTerrain(x,y);
     const float n=Noise(x,y,310);
     if(m_Renderer->HasPhotoAssets())
     {
-        if(terrain==Terrain::Forest && n>0.74f)
-            DrawPhotoProp(m_Renderer,sx,sy,n>0.94f?3:int(Noise(x,y,812)*3.999f),92.f,135.f,1.f,n>0.94f?23:36);
-        else if(terrain==Terrain::Mountain && n>0.60f)
-            DrawPhotoProp(m_Renderer,sx,sy,0,75.f,54.f,1.f,23);
-        else if(terrain==Terrain::Field && n>0.88f)
-            DrawPhotoProp(m_Renderer,sx,sy,1,48.f,34.f,1.f,23);
-        else if(terrain==Terrain::Field && n>0.78f &&
-            fabsf(y-RiverCenterAt(x))<RiverHalfWidthAt(x)+5.f)
-            DrawPhotoProp(m_Renderer,sx,sy,2,48.f,51.f,1.f,23);
+        const float size=Noise(x,y,861);
+        const float variety=Noise(x,y,812);
+        const float tint=.79f+.19f*Noise(x,y,865);
+        const bool mirror=Noise(x,y,863)>.5f;
+        auto prop=[&](int layer,int quadrant,float width,float height,float opacity) {
+            width*=WorldContent::kGameplayZoom;height*=WorldContent::kGameplayZoom;
+            m_Renderer->DrawGroundShadow(sx,sy-2.f*WorldContent::kGameplayZoom,width*.64f,height*.105f,opacity);
+            m_Renderer->DrawSprite(layer,quadrant,sx,sy-2.f*WorldContent::kGameplayZoom,width,height,tint,1.f,mirror);
+        };
+        if(terrain==Terrain::Forest)
+        {
+            const float scale=.67f+size*.51f;
+            if(variety<.055f) prop(23,3,74.f*scale,102.f*scale,.38f);
+            else if(variety<.40f) prop(36,0,80.f*scale,143.f*scale,.49f);
+            else if(variety<.73f) prop(36,1,115.f*scale,128.f*scale,.48f);
+            else if(variety<.82f) prop(36,2,96.f*scale,130.f*scale,.45f);
+            else prop(36,3,74.f*scale,141.f*scale,.43f);
+        }
+        else if(terrain==Terrain::Mountain)
+        {
+            const bool coastal=WorldContent::WithinCoast(worldX,worldY,26.f);
+            const float scale=size>.84f && !coastal?.82f+size*.36f:.32f+size*.51f;
+            prop(23,0,79.f*scale,58.f*scale,.36f);
+        }
+        else
+        {
+            const float riverClearance=RiverBankClearance(worldX,worldY);
+            const bool reeds=riverClearance>1.1f && riverClearance<5.f;
+            const float scale=.44f+size*.47f;
+            prop(23,reeds?2:1,45.f*scale,(reeds?44.f:33.f)*scale,.29f);
+        }
         return;
     }
     if(terrain==Terrain::Forest && n>0.74f)
@@ -1723,7 +3422,8 @@ void PrototypeWorld::DrawUrbanDebris(int x, int y, float sx, float sy, bool upri
         const float size=0.79f+Noise(x,y,334)*0.30f;
         const bool mirror=Noise(x,y,337)>0.52f;
         DrawPhotoProp(m_Renderer,sx+(Noise(x,y,338)-0.5f)*9.f,
-            sy,prop,width*size*0.42f,height*size*0.42f,1.f,layer,mirror,
+            sy,prop,width*size*0.42f*WorldContent::kGameplayZoom,
+            height*size*0.42f*WorldContent::kGameplayZoom,1.f,layer,mirror,
             0.84f+0.10f*Noise(x,y,339));
         return;
     }
@@ -1768,7 +3468,7 @@ int PrototypeWorld::BuildingAt(int x,int y) const
 }
 
 bool PrototypeWorld::FindBuildingFrontage(int x,int y,
-    int* facingX,int* facingY,int* distance) const
+    int* facingX,int* facingY,int* distance,int minimumDistance,int maximumDistance) const
 {
     if(GetTerrain(x,y)!=Terrain::Ruin) return false;
     // A photo facade extends past its center tile. Reserve the entire
@@ -1790,7 +3490,7 @@ bool PrototypeWorld::FindBuildingFrontage(int x,int y,
     int best=100000;
     bool found=false;
     for(const auto& direction:directions)
-        for(int step=2;step<=4;++step)
+        for(int step=minimumDistance;step<=maximumDistance;++step)
         {
             const int px=x+direction[0]*step;
             const int py=y+direction[1]*step;
@@ -1849,224 +3549,15 @@ void PrototypeWorld::DrawBuildingFootpath(int x,int y,
     m_Renderer->DrawTexturedQuad(walk,pathUv,0,tint,tint,tint,1.f);
 }
 
-void PrototypeWorld::DrawBuilding(int x, int y, float sx, float sy)
+void PrototypeWorld::DrawBuilding(int x,int y,float sx,float sy)
 {
-	const float n=Noise(x,y,91);
-	if(m_Renderer->HasPhotoAssets())
-	{
-        const int parcelIndex=BuildingAt(x,y);
-        if(parcelIndex<0) return;
-        const BuildingParcel& parcel=m_Buildings[parcelIndex];
-        const int facingX=parcel.facingX,facingY=parcel.facingY;
-        const int shape=parcel.appearance;
-        bool directional=shape==7 || shape==8;
-        int layer=shape==7?14:shape==8?15:
-            shape>=9?18:shape>=3?6:shape==1?3:shape==2?4:2;
-        int quadrant=directional?
-            (facingY>0?0:facingX>0?1:facingX<0?2:3):
-            shape>=9?shape-9:
-            shape==3?1:shape==4?0:
-            shape==5?2:shape==6?3:0;
-        // Position-based cycling changes actual silhouettes, not only tint.
-        const unsigned variation=unsigned(x*17+y*31)^m_WorldSeed;
-        if(variation%5!=0) {
-            layer=shape>=9?int(variation/5%3)==0?28:int(variation/5%3)==1?29:34:
-                shape==1?28:shape==2?(variation/5%2?27:32):shape==8?26:
-                shape==3 || shape==6?25:24;
-            quadrant=int(variation%4);
-            directional=false;
-        }
-        if(layer==24 && (facingX>0 || facingY>0)) {layer=14;directional=true;quadrant=facingY>0?0:1;}
-        const float width=shape==9?118.f:shape==10?66.f:
-            shape==11?121.f:shape==12?98.f:
-            shape==7?128.f:shape==8?128.f:
-            shape==1?112.f:shape==2?91.f:
-            shape==3?144.f:shape==4?128.f:shape==5?110.f:
-            shape==6?118.f:79.f;
-        const float height=shape==9?84.f:shape==10?142.f:
-            shape==11?96.f:shape==12?108.f:
-            shape==7?105.f:shape==8?108.f:
-            shape==1?86.f:shape==2?105.f:
-            shape==3?280.f:shape==4?144.f:shape==5?83.f:
-            shape==6?91.f:124.f;
-        const float districtScale=parcel.zone==2?1.13f:
-            parcel.zone==1?1.04f:parcel.zone==3?0.92f:0.96f;
-        const float size=districtScale*
-            (0.84f+Noise(x,y,93)*0.25f);
-        const float w=width*size,h=height*size*WorldContent::kBackgroundBuildingHeightScale;
-        float px,py;
-        WorldToScreen(m_PlayerX,m_PlayerY,&px,&py);
-        layer=WorldContent::AssetLayerForStage(layer,parcel.developmentStage);
-        const bool facadeMirror=!directional && (layer==24?facingY<0:facingX-facingY>0);
-        const float alpha=m_PlayerX+m_PlayerY>float(x+y)+.05f &&
-            m_Renderer->SpriteCoversPlayer(layer,quadrant,sx,sy-7.f,w,h,facadeMirror,px,py-4.f)?.40f:1.f;
-        // A mirrored silhouette places the facade toward either street side.
-        const bool mirror=facadeMirror;
-        // All facade variants share one upper-left key light: a long
-        // shadow falls right/down and a tighter contact shadow anchors feet.
-        m_Renderer->DrawGroundShadow(sx+w*0.12f,sy-11.f,
-            w*0.86f,22.f,0.30f*alpha);
-        m_Renderer->DrawGroundShadow(sx+4.f,sy-5.f,
-            w*0.79f,16.f,0.59f*alpha);
-        const float damageTint=parcel.damage==2?0.79f:
-            parcel.damage==1?0.89f:0.97f;
-        const float tint=damageTint*(0.89f+0.08f*n);
-        m_Renderer->DrawSprite(layer,quadrant,sx,sy-7.f,w,h,
-            tint,alpha,mirror);
-        if(parcel.damage==2)
-        {
-            const float rubbleX=sx+(facingX-facingY>0?-w*0.37f:w*0.37f);
-            m_Renderer->DrawSprite(5,0,rubbleX,sy-8.f,
-                w*0.28f,19.f,0.78f,0.80f);
-        }
-		return;
-	}
-	// Broad, stable neighborhoods: reused domestic space near spawn, old industry farther out.
-	const bool settlement=x>m_StartX-9 && x<m_StartX+8 && y>m_StartY-8 && y<m_StartY+9;
-	if (settlement && n<0.20f)
-	{
-		// Reclaimed concrete shell, timber repairs, patched cloth roof and household storage.
-		const float wall[]={sx-24,sy+2,sx+14,sy-8,sx+15,sy+23,sx-21,sy+33};
-		m_Renderer->DrawPolygon(wall,4,0.30f,0.29f,0.22f);
-		m_Renderer->DrawLine(sx-21,sy+3,sx-21,sy+38,3,0.39f,0.29f,0.18f);
-		m_Renderer->DrawLine(sx+18,sy-5,sx+18,sy+28,3,0.37f,0.28f,0.18f);
-		const float cloth[]={sx-29,sy+33,sx-6,sy+46,sx+25,sy+31,sx+10,sy+23};
-		m_Renderer->DrawPolygon(cloth,4,n>0.5f?0.46f:0.26f,n>0.5f?0.34f:0.36f,0.25f);
-		m_Renderer->DrawLine(sx-6,sy+46,sx+10,sy+23,1,0.62f,0.55f,0.36f,0.65f);
-		m_Renderer->DrawRect(sx-6,sy+12,12,19,0.10f,0.13f,0.10f);
-		m_Renderer->DrawRect(sx-5,sy+19,7,5,0.78f,0.47f,0.18f,0.7f);
-		LandscapePatch(m_Renderer,sx+20,sy+2,7,9,n,0.32f,0.22f,0.15f);
-		m_Renderer->DrawLine(sx-24,sy+7,sx-8,sy+3,3,0.36f,0.28f,0.18f);
-		return;
-	}
-	if (n<0.32f)
-	{
-		// Destroyed transit shelter with exposed alloy ribs and broken glass.
-		DrawUrbanDebris(x,y,sx,sy,false);
-		for(int rib=0;rib<3;++rib)
-		{
-			const float offset=(rib-1)*13.f;
-			m_Renderer->DrawLine(sx-25,sy+offset*0.4f,sx-14,sy+28+offset*0.4f,2,0.30f,0.38f,0.36f);
-			m_Renderer->DrawLine(sx-14,sy+28+offset*0.4f,sx+9,sy+36+offset*0.4f,2,0.34f,0.42f,0.39f);
-			if(rib!=1) m_Renderer->DrawLine(sx+9,sy+36+offset*0.4f,sx+25,sy+3+offset*0.4f,2,0.27f,0.34f,0.33f);
-		}
-		const float glass[]={sx-13,sy+28,sx+8,sy+36,sx+15,sy+22};
-		m_Renderer->DrawPolygon(glass,3,0.25f,0.44f,0.42f,0.33f);
-		return;
-	}
-    // Mixed generations of architecture: older masonry, modular additions
-    // and remnants of automated facade systems share the same ruined skyline.
-    const int shape=(std::min)(5,int(Noise(x,y,96)*6.f));
-    const bool tower=shape==0 || shape==3 || shape==5;
-    const float width=shape==1?78.f:shape==2?61.f:shape==3?38.f:
-        shape==4?48.f:shape==5?57.f:46.f;
-    const float height=shape==1?48.f+Noise(x,y,93)*23.f:
-        shape==2?89.f+Noise(x,y,93)*42.f:
-        shape==3?166.f+Noise(x,y,92)*66.f:
-        shape==4?69.f+Noise(x,y,93)*30.f:
-        shape==5?117.f+Noise(x,y,92)*52.f:
-        105.f+Noise(x,y,92)*35.f;
-    const float roof=sy+height;
-    float px,py;
-    WorldToScreen(m_PlayerX,m_PlayerY,&px,&py);
-    const float alpha=m_PlayerX+m_PlayerY>x+y+.05f && fabsf(sx-px)<45 && py>sy && py<roof?0.53f:1.f;
-    LandscapePatch(m_Renderer,sx+7,sy-3,width*0.85f,12,n,0.035f,0.055f,0.055f,0.48f*alpha);
-    const float warm=Noise(x,y,94);
-    const float frontR=shape==1?0.32f:shape==4?0.41f:(warm>0.5f?0.36f:0.25f);
-    const float frontG=shape==1?0.31f:shape==4?0.35f:(warm>0.5f?0.34f:0.32f);
-    const float frontB=shape==1?0.26f:shape==4?0.28f:(warm>0.5f?0.29f:0.34f);
-    const float front[]={sx-width*0.55f,sy,sx+width*0.12f,sy-12,
-        sx+width*0.12f,roof-12,sx-width*0.55f,roof+2};
-    const float side[]={sx+width*0.12f,sy-12,sx+width*0.52f,sy+2,
-        sx+width*0.52f,roof+3,sx+width*0.12f,roof-12};
-    const float cap[]={sx-width*0.55f,roof+2,sx+width*0.12f,roof-12,
-        sx+width*0.52f,roof+3,sx-width*0.14f,roof+17};
-    m_Renderer->DrawPolygon(front,4,frontR,frontG,frontB,alpha);
-    m_Renderer->DrawPolygon(side,4,frontR*0.55f,frontG*0.64f,frontB*0.70f,alpha);
-    m_Renderer->DrawPolygon(cap,4,frontR*1.15f,frontG*1.14f,frontB*1.12f,alpha);
-    m_Renderer->DrawLine(sx-width*0.55f,sy,sx-width*0.55f,roof+2,2,
-        0.49f,0.48f,0.40f,0.72f*alpha);
-    m_Renderer->DrawLine(sx+width*0.12f,sy-12,sx+width*0.12f,roof-12,2,
-        0.07f,0.13f,0.15f,alpha);
-    // Floor and pane counts follow the silhouette, so street blocks do not
-    // repeat the same tower facade at every coordinate.
-    const int floors=shape==1?2:shape==3?8:shape==5?6:tower?5:3;
-    for(int floor=0;floor<floors;++floor)
-    {
-        const float by=sy+15.f+floor*(height-25.f)/floors;
-        m_Renderer->DrawLine(sx-width*0.50f,by+5,sx+width*0.09f,by-5,1.5f,
-            0.47f,0.46f,0.40f,0.6f*alpha);
-        for(int pane=0;pane<(shape==1?4:shape==2?3:2);++pane)
-        {
-            const float wx=sx-width*0.41f+pane*width*(shape==1?0.17f:shape==2?0.20f:0.27f);
-            const float wy=by+3.f-pane*3.f;
-            const float light=Noise(x+floor,y+pane,417);
-            m_Renderer->DrawRect(wx,wy,7.f,10.f,
-                light>0.90f?0.62f:0.07f,light>0.90f?0.53f:0.15f,
-                light>0.90f?0.29f:0.18f,alpha);
-            if(light<0.18f)
-                m_Renderer->DrawLine(wx-4,wy+4,wx+4,wy-4,1.3f,0.64f,0.61f,0.51f,alpha);
-        }
-    }
-    // Roof profiles identify buildings even when the windows are in shadow.
-    if(shape==1)
-    {
-        for(int bay=0;bay<3;++bay)
-        {
-            const float bx=sx-width*0.43f+bay*width*0.28f;
-            const float saw[]={bx,roof+3,bx+11,roof+20,bx+24,roof+3};
-            m_Renderer->DrawPolygon(saw,3,0.39f,0.38f,0.31f,alpha);
-        }
-        m_Renderer->DrawRect(sx-width*0.21f,sy+8,width*0.28f,31,0.10f,0.15f,0.16f,alpha);
-    }
-    else if(shape==2)
-    {
-        m_Renderer->DrawRect(sx-width*0.25f,roof+24,width*0.37f,34,
-            frontR*0.83f,frontG*0.85f,frontB*0.88f,alpha);
-        m_Renderer->DrawLine(sx-width*0.45f,roof+11,sx+width*0.33f,roof+11,
-            3,0.53f,0.46f,0.33f,alpha);
-    }
-    else if(shape==3)
-    {
-        m_Renderer->DrawLine(sx+width*0.08f,roof+17,sx+width*0.08f,roof+57,
-            3,0.47f,0.49f,0.47f,alpha);
-        m_Renderer->DrawLine(sx-width*0.30f,roof+35,sx+width*0.42f,roof+35,
-            2,0.47f,0.49f,0.47f,alpha);
-    }
-    else if(shape==4)
-    {
-        const float gable[]={sx-width*0.55f,roof+2,sx-width*0.05f,roof+42,
-            sx+width*0.52f,roof+3};
-        m_Renderer->DrawPolygon(gable,3,0.31f,0.29f,0.26f,alpha);
-        m_Renderer->DrawLine(sx-width*0.55f,roof+2,sx-width*0.05f,roof+42,
-            3,0.59f,0.48f,0.34f,alpha);
-        m_Renderer->DrawRect(sx-width*0.27f,sy+18,13,25,0.12f,0.17f,0.17f,alpha);
-    }
-    else if(shape==5)
-    {
-        m_Renderer->DrawRect(sx-width*0.38f,roof+19,16,33,0.37f,0.39f,0.38f,alpha);
-        m_Renderer->DrawRect(sx+width*0.20f,roof+14,14,24,0.30f,0.36f,0.37f,alpha);
-        m_Renderer->DrawLine(sx-width*0.38f,roof+35,sx+width*0.20f,roof+32,
-            4,0.45f,0.42f,0.32f,alpha);
-    }
-    // Missing panels, rooftop service equipment and improvised repairs.
-    if(n>0.85f)
-    {
-        const float breach[]={sx+width*0.13f,roof-12,sx+width*0.52f,roof+3,
-            sx+width*0.37f,roof-22};
-        m_Renderer->DrawPolygon(breach,3,0.07f,0.12f,0.13f,alpha);
-        m_Renderer->DrawLine(sx+width*0.37f,roof-20,sx+width*0.49f,roof+15,
-            2,0.55f,0.42f,0.28f,alpha);
-    }
-    if(tower)
-    {
-        m_Renderer->DrawLine(sx-width*0.14f,roof+14,sx-width*0.14f,roof+42,
-            2,0.44f,0.46f,0.43f,alpha);
-        m_Renderer->DrawCircle(sx-width*0.14f,roof+42,3.5f,8,
-            0.19f,0.58f,0.64f,0.7f*alpha);
-    }
-    if(warm>0.62f)
-        LandscapePatch(m_Renderer,sx-width*0.50f,sy+8,8,13,n,0.22f,0.31f,0.20f,0.75f*alpha);
+    const int index=BuildingAt(x,y);
+    if(index<0)return;
+    const auto& parcel=m_Buildings[index];
+    const int model=ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed);
+    m_Renderer->DrawBuildingModel(model,sx,sy,parcel.facingX,parcel.facingY,
+        {WorldContent::TilesToMetres(m_PlayerX-x),WorldContent::TilesToMetres(m_PlayerY-y),
+         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,false));
 }
 
 bool PrototypeWorld::StreetPropAt(int x,int y,
@@ -2075,8 +3566,8 @@ bool PrototypeWorld::StreetPropAt(int x,int y,
     if(x>=-kWorldExtent && x<=kWorldExtent && y>=-kWorldExtent && y<=kWorldExtent && !m_FacilityAccess.empty() &&
        m_FacilityAccess[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]) return false;
 
-    if(GetTerrain(x,y)!=Terrain::Rubble ||
-       Noise(x,y,101)<0.90f) return false;
+    const float prominence=Noise(x,y,101);
+    if(GetTerrain(x,y)!=Terrain::Rubble || prominence<.90f) return false;
     if(x>=-kWorldExtent && x<=kWorldExtent &&
        y>=-kWorldExtent && y<=kWorldExtent)
     {
@@ -2099,6 +3590,23 @@ bool PrototypeWorld::StreetPropAt(int x,int y,
         GetTerrain(x-1,y)==Terrain::Road ||
         GetTerrain(x,y+1)==Terrain::Road ||
         GetTerrain(x,y-1)==Terrain::Road;
+    const auto streetClass=[&](int sx,int sy) {
+        if(abs(sx)>=kWorldExtent-2 || abs(sy)>=kWorldExtent-2) return 0;
+        const int cell=(sy+kWorldExtent)*kWorldSide+sx+kWorldExtent;
+        return int(m_RoadClasses[cell]);
+    };
+    int avenue=0;
+    for(int distance=1;distance<=3;++distance) {
+        avenue=(std::max)({avenue,streetClass(x+distance,y),streetClass(x-distance,y),
+            streetClass(x,y+distance),streetClass(x,y-distance)});
+    }
+    if(prominence<(avenue?.916f:.978f)) return false;
+    // Leave clear intervals between fixtures instead of repeating the same
+    // hardware along every spare paving cell.
+    for(int oy=-2;oy<=2;++oy) for(int ox=-2;ox<=2;++ox) {
+        if(ox*ox+oy*oy>5 || Noise(x+ox,y+oy,101)<=prominence) continue;
+        if(GetTerrain(x+ox,y+oy)==Terrain::Rubble) return false;
+    }
     const float choice=Noise(x,y,103);
     StreetPropSpec spec={5,0,94.f,70.f,
         0.76f+Noise(x,y,102)*0.32f,
@@ -2134,8 +3642,35 @@ bool PrototypeWorld::StreetPropAt(int x,int y,
     spec.width*=physicalScale*WorldContent::kStreetPropDisplayScale;
     spec.height*=physicalScale*WorldContent::kStreetPropDisplayScale;
     spec.lengthRadius*=physicalScale; spec.widthRadius*=physicalScale;
+    // Tall lights belong to wider streets. Inner paved lots primarily use
+    // low planters with occasional service cabinets.
+    spec.futureKind=avenue?(avenue>=2 && choice<.25f?0:choice<.53f?1:choice<.82f?2:3):
+        (choice<.69f?2:3);
+    if(spec.futureKind==2) {
+        const int district=MonitoringDistrictAt(float(x),float(y));
+        if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))>=12.f)
+            spec.futureKind=avenue && choice<.65f?1:3;
+    }
+    const float lengths[]={.12f,.1f,.5f,.22f},breadths[]={.12f,.1f,.23f,.2f};
+    const float heightsMetres[]={6.f,1.f,.65f,1.6f};
+    spec.lengthRadius=lengths[spec.futureKind];spec.widthRadius=breadths[spec.futureKind];
+    const float length=WorldContent::TilesToMetres(spec.lengthRadius*2.f);
+    const float width=WorldContent::TilesToMetres(spec.widthRadius*2.f);
+    spec.width=WorldContent::ProjectedWidth(length,width);
+    spec.height=WorldContent::ProjectedBuildingHeight(length,width,heightsMetres[spec.futureKind]);
     if(result) *result=spec;
     return true;
+}
+
+int PrototypeWorld::FuturePropStateAt(int x,int y) const
+{
+    auto stage=WorldContent::DevelopmentStage::Ruined;
+    for(const auto& site:m_Facilities)
+        if(abs(x-site.x)<=WorldContent::FacilityParcelRadius(site.type)+4 &&
+           abs(y-site.y)<=WorldContent::FacilityParcelRadius(site.type)+4 && int(site.developmentStage)>int(stage)) stage=site.developmentStage;
+    for(const auto& parcel:m_Buildings)
+        if(abs(x-parcel.x)<=4 && abs(y-parcel.y)<=4 && int(parcel.developmentStage)>int(stage)) stage=parcel.developmentStage;
+    return stage==WorldContent::DevelopmentStage::Ruined?0:stage==WorldContent::DevelopmentStage::Stabilized?1:2;
 }
 
 void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elapsedSeconds)
@@ -2143,8 +3678,21 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
 	const float n=Noise(x,y,101);
     if(m_Renderer->HasPhotoAssets())
     {
+        if(abs(x)>kWorldExtent || abs(y)>kWorldExtent ||
+           !m_StreetPropTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]) return;
         StreetPropSpec prop;
         if(!StreetPropAt(x,y,&prop)) return;
+        if(m_Renderer->HasFutureProps() && prop.futureKind>=0) {
+            const int state=m_BackgroundReferenceLook && IsBackgroundPilot(x,y)?2:FuturePropStateAt(x,y);
+            float px,py;ActorWorldToScreen(m_PlayerX,m_PlayerY,&px,&py,true);
+            const float ground=sy-6.f;
+            const float alpha=m_PlayerX+m_PlayerY>x+y+.05f &&
+                m_Renderer->SpriteCoversPlayer(8192+prop.futureKind*3+state,0,sx,ground,
+                    prop.width*prop.size,prop.height*prop.size,prop.mirror,px,py)? .5f:1.f;
+            m_Renderer->DrawGroundShadow(sx,ground,prop.width*prop.size*.65f,10.f,.65f);
+            m_Renderer->DrawFutureProp(prop.futureKind,state,sx,ground,prop.width*prop.size,prop.height*prop.size,prop.mirror,alpha);
+            return;
+        }
         DrawPhotoProp(m_Renderer,sx+(Noise(x,y,104)-0.5f)*8.f,
             sy,prop.quadrant,prop.width*prop.size,
             prop.height*prop.size,1.f,prop.layer,prop.mirror,
@@ -2198,110 +3746,20 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
 		LandscapePatch(m_Renderer,sx-9,sy,14,6,n,0.20f,0.25f,0.25f);
 	}
 }
-void PrototypeWorld::DrawLandscapeLandmark(int kind, float sx, float sy)
-{
-	float px,py;
-	WorldToScreen(m_PlayerX,m_PlayerY,&px,&py);
-	const float a=fabsf(sx-px)<115 && sy<py+30 && sy+170>py?0.4f:1.f;
-	LandscapePatch(m_Renderer,sx+15,sy-8,83,24,static_cast<float>(kind),0.045f,0.08f,0.065f,0.3f);
-	if(kind==0)
-	{
-		// The old station's immense support frame shelters improvised living space.
-		m_Renderer->DrawLine(sx-70,sy+7,sx-63,sy+173,15,0.21f,0.29f,0.33f,a);
-		m_Renderer->DrawLine(sx+59,sy+2,sx+52,sy+145,13,0.16f,0.23f,0.27f,a);
-		const float viaduct[]={sx-103,sy+182,sx-72,sy+200,sx+91,sy+153,sx+71,sy+134};
-		m_Renderer->DrawPolygon(viaduct,4,0.28f,0.36f,0.40f,a);
-		m_Renderer->DrawLine(sx-88,sy+183,sx+67,sy+139,3,0.45f,0.47f,0.44f,a);
-		m_Renderer->DrawLine(sx-88,sy+191,sx+76,sy+145,2,0.10f,0.36f,0.43f,a);
-		m_Renderer->DrawLine(sx+65,sy+148,sx+93,sy+126,2,0.46f,0.31f,0.22f,a);
-		// A lived-in workshop occupies the shell of an old neighborhood building.
-		const float wall[]={sx-65,sy+7,sx+20,sy-20,sx+23,sy+47,sx-59,sy+68};
-		const float side[]={sx+20,sy-20,sx+57,sy+1,sx+52,sy+62,sx+23,sy+47};
-		m_Renderer->DrawPolygon(wall,4,0.37f,0.36f,0.28f,a);
-		m_Renderer->DrawPolygon(side,4,0.24f,0.28f,0.24f,a);
-		m_Renderer->DrawRect(sx-12,sy+23,25,42,0.10f,0.14f,0.12f,a);
-		m_Renderer->DrawRect(sx-42,sy+40,20,18,0.09f,0.17f,0.16f,a);
-		const float roof[]={sx-72,sy+66,sx-25,sy+92,sx+61,sy+62,sx+20,sy+43};
-		m_Renderer->DrawPolygon(roof,4,0.27f,0.36f,0.33f,a);
-		for(int seam=0;seam<5;++seam)
-			m_Renderer->DrawLine(sx-66+seam*19,sy+66-seam*5,sx-23+seam*19,sy+88-seam*5,1.5f,0.43f,0.47f,0.36f,a);
-		const float awning[]={sx-54,sy+39,sx+13,sy+21,sx+8,sy+6,sx-63,sy+23};
-		m_Renderer->DrawPolygon(awning,4,0.57f,0.40f,0.24f,a);
-		m_Renderer->DrawLine(sx-61,sy-4,sx-61,sy+23,3,0.43f,0.31f,0.18f,a);
-		m_Renderer->DrawLine(sx+8,sy-18,sx+8,sy+6,3,0.43f,0.31f,0.18f,a);
-		m_Renderer->DrawLine(sx-42,sy-4,sx-6,sy-15,6,0.45f,0.31f,0.17f,a);
-		LandscapePatch(m_Renderer,sx+58,sy+7,12,16,2,0.38f,0.26f,0.16f,a);
-		LandscapePatch(m_Renderer,sx+57,sy+20,10,4,2,0.12f,0.20f,0.18f,a);
-		// Timber offcuts and a low amber lantern, beside a dead rooftop antenna.
-		m_Renderer->DrawLine(sx-50,sy-16,sx-23,sy-24,5,0.38f,0.28f,0.15f,a);
-		m_Renderer->DrawCircle(sx-28,sy+16,4,8,0.95f,0.55f,0.22f,a);
-		m_Renderer->DrawLine(sx+29,sy+75,sx+32,sy+118,2,0.39f,0.43f,0.37f,a);
-		m_Renderer->DrawLine(sx+11,sy+107,sx+47,sy+99,2,0.35f,0.40f,0.35f,a);
-	}
-	else if(kind==1)
-	{
-		// Collapsed energy / transit nexus, sunk into the city's lower service levels.
-		const float foundation[]={sx-85,sy+8,sx-12,sy+36,sx+82,sy+7,sx+8,sy-28};
-		m_Renderer->DrawPolygon(foundation,4,0.22f,0.29f,0.33f,a);
-		LandscapePatch(m_Renderer,sx,sy+6,67,23,3,0.026f,0.07f,0.10f,a);
-		m_Renderer->DrawLine(sx-54,sy+13,sx-48,sy+119,13,0.25f,0.33f,0.37f,a);
-		m_Renderer->DrawLine(sx+54,sy+4,sx+47,sy+98,11,0.17f,0.25f,0.30f,a);
-		// Broken elliptical induction ring: the gap and exposed cores show catastrophic damage.
-		for(int arc=0;arc<22;++arc)
-		{
-			if(arc>=4 && arc<=7) continue;
-			const float t=arc*6.2831853f/22, u=(arc+1)*6.2831853f/22;
-			m_Renderer->DrawLine(sx+cosf(t)*79,sy+104+sinf(t)*32,sx+cosf(u)*79,sy+104+sinf(u)*32,
-				7,0.36f,0.45f,0.49f,a);
-			if(arc%3==0)
-				m_Renderer->DrawLine(sx+cosf(t)*74,sy+104+sinf(t)*27,sx+cosf(u)*74,sy+104+sinf(u)*27,
-					2,0.16f,0.52f,0.63f,0.6f*a);
-		}
-		m_Renderer->DrawLine(sx-17,sy+20,sx-12,sy+73,18,0.11f,0.20f,0.25f,a);
-		m_Renderer->DrawLine(sx-19,sy+27,sx-17,sy+61,2,0.21f,0.50f,0.59f,a);
-		m_Renderer->DrawLine(sx+10,sy+9,sx+24,sy+30,9,0.32f,0.27f,0.24f,a);
-		m_Renderer->DrawLine(sx-66,sy+11,sx-24,sy-3,5,0.37f,0.30f,0.22f,a);
-	}	else
-	{
-		// Former automated residential arcology, with a dead network spine.
-		const float wall[]={sx-68,sy+8,sx+21,sy-23,sx+19,sy+125,sx-57,sy+157};
-		const float side[]={sx+21,sy-23,sx+59,sy+1,sx+50,sy+140,sx+19,sy+125};
-		m_Renderer->DrawPolygon(wall,4,0.29f,0.34f,0.32f,a);
-		m_Renderer->DrawPolygon(side,4,0.15f,0.23f,0.23f,a);
-		for(int floor=0;floor<4;++floor)
-			for(int window=0;window<4;++window)
-			{
-				const float x=sx-53+window*19,y=sy+30+floor*29-window*6;
-				m_Renderer->DrawRect(x,y,10,17,0.07f,0.15f,0.17f,a);
-				if((floor+window)%3==0)
-					m_Renderer->DrawLine(x-7,y-10,x+8,y-14,2,0.45f,0.45f,0.36f,a);
-			}
-		m_Renderer->DrawLine(sx+39,sy+21,sx+35,sy+135,6,0.08f,0.16f,0.21f,a);
-		m_Renderer->DrawLine(sx+39,sy+40,sx+38,sy+75,2,0.18f,0.48f,0.59f,a);
-		const float display[]={sx-79,sy+100,sx-46,sy+91,sx-46,sy+128,sx-79,sy+137};
-		m_Renderer->DrawPolygon(display,4,0.05f,0.15f,0.21f,a);
-		m_Renderer->DrawLine(sx-74,sy+115,sx-52,sy+108,2,0.25f,0.51f,0.57f,0.5f*a);
-		const float broken[]={sx-57,sy+157,sx-32,sy+151,sx-11,sy+167,sx+19,sy+125};
-		m_Renderer->DrawPolygon(broken,4,0.13f,0.20f,0.19f,a);
-		m_Renderer->DrawLine(sx-15,sy+144,sx-8,sy+177,2,0.45f,0.43f,0.32f,a);
-		m_Renderer->DrawLine(sx+40,sy+128,sx+44,sy+154,2,0.39f,0.39f,0.30f,a);
-		for(int vine=0;vine<2;++vine)
-			LandscapePatch(m_Renderer,sx+36-vine*7,sy+18+vine*18,12,14,static_cast<float>(vine),0.18f,0.25f,0.21f,a);
-	}
-}
 void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player)
 {
-    const float bob=moving?sinf((m_PlayerX+m_PlayerY)*4.f)*1.2f:0.f;
+    const float bob=moving?sinf((m_PlayerX+m_PlayerY)*4.f)*WorldContent::ProjectedHeight(.035f):0.f;
     if(m_Renderer->HasPhotoAssets())
     {
-        m_Renderer->DrawGroundShadow(screenX+2.f,screenY-3.f,
-            40.f,13.f,0.65f);
+        if(player && m_Renderer->HasPlayerAnimation())
+            m_Renderer->DrawPlayerShadow(screenX,screenY,WorldContent::kPlayerScreenHeight,m_Interior.model<0);
+        else m_Renderer->DrawGroundShadow(screenX,screenY,6.8f,3.9f,0.65f);
         if(player && m_Renderer->HasPlayerAnimation()) {
-            m_Renderer->DrawPlayerSprite(screenX,screenY-4.f,WorldContent::kPlayerScreenHeight);
+            m_Renderer->DrawPlayerSprite(screenX,screenY,WorldContent::kPlayerScreenHeight,PlayerRenderElevation());
             return;
         }
         m_Renderer->DrawSprite(7,player?0:1,
-            screenX,screenY-4.f+bob,
+            screenX,screenY+bob,
             WorldContent::kHumanSpriteWidth,player?WorldContent::kPlayerScreenHeight:WorldContent::kNpcScreenHeight,
             legacy?0.93f:1.f);
         return;
@@ -2368,7 +3826,14 @@ std::wstring PrototypeWorld::GetEquipmentText() const
 {
 	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
 	if(m_Reloading) text+=L" · 장전 중";
-	return text+L"\nG 채집  B 배낭  V 보관  T 도구\nQ 조사  E 대화  K 학습  I 마을\nY 지원  P 연구  U 공개  H 위치\nR 라디오  M 모스  J 기록  N 새 월드";
+	const auto prompt=GetInteractionPrompt();
+	if(m_Interior.model>=0) {
+		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";
+		if(!prompt.empty()) text+=L"\n"+prompt;
+		return text+L"\nQ 실내 확인  H 주소  J 기록";
+	}
+	if(!prompt.empty()) text+=L"\n"+prompt;
+	return text+L"\nF1 안내  F5 저장  F9 이어하기\nG 채집  B 배낭  V 보관  T 도구\nQ 조사  E 행동  K 학습  I 마을\nY 지원  P 연구  U 공개  H 위치";
 }
 
 void PrototypeWorld::DismissDialogue()

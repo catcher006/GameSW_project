@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -29,26 +29,26 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -87,23 +87,30 @@
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
-      <Optimization>Disabled</Optimization>
+      <Optimization>MaxSpeed</Optimization>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <SupportJustMyCode>false</SupportJustMyCode>
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>true</SDLCheck>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <LargeAddressAware>true</LargeAddressAware>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>.\Dependencies;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);opengl32.lib;freeglut.lib;glew32.lib;</AdditionalDependencies>
+      <AdditionalLibraryDirectories>.\Dependencies;$(ProjectDir)Dependencies\GLFW\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);opengl32.lib;glfw3dll.lib;glew32.lib;</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
-      <Optimization>Disabled</Optimization>
+      <Optimization>MaxSpeed</Optimization>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <SupportJustMyCode>false</SupportJustMyCode>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>true</SDLCheck>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -111,8 +118,8 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>.\Dependencies\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);freeglut.lib;glew32.lib;</AdditionalDependencies>
+      <AdditionalLibraryDirectories>.\Dependencies\x64;$(ProjectDir)Dependencies\GLFW\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);opengl32.lib;glfw3dll.lib;glew32.lib;</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -128,11 +135,12 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <LargeAddressAware>true</LargeAddressAware>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>.\Dependencies;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);freeglut.lib;glew32.lib;</AdditionalDependencies>
+      <AdditionalLibraryDirectories>.\Dependencies;$(ProjectDir)Dependencies\GLFW\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);opengl32.lib;glfw3dll.lib;glew32.lib;</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -151,8 +159,8 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);freeglut.lib;glew32.lib;</AdditionalDependencies>
-      <AdditionalLibraryDirectories>.\Dependencies\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies);opengl32.lib;glfw3dll.lib;glew32.lib;</AdditionalDependencies>
+      <AdditionalLibraryDirectories>.\Dependencies\x64;$(ProjectDir)Dependencies\GLFW\$(Platform);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -160,14 +168,34 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Actor.h" />
+    <ClInclude Include="GlfwWindow.h" />
+    <ClInclude Include="Win32EventProfile.h" />
     <ClInclude Include="FacilityCatalog.h" />
-    <ClInclude Include="FacilityVisual.h" />
     <ClInclude Include="FacilityArtRules.h" />
     <ClInclude Include="AssetDevelopment.h" />
+    <ClInclude Include="AssetCache.h" />
+    <ClInclude Include="GameLayout.h" />
+    <ClInclude Include="BackgroundSpace.h" />
+    <ClInclude Include="BackgroundAppearance.h" />
+    <ClInclude Include="BackgroundGeometry.h" />
+    <ClInclude Include="BackgroundRenderMesh.h" />
+    <ClInclude Include="GroundIndirectLight.h" />
+    <ClInclude Include="BackgroundRenderer.h" />
+    <ClInclude Include="WorldBackground.h" />
+    <ClInclude Include="JunctionGround.h" />
+    <ClInclude Include="BridgeRoad.h" />
+    <ClInclude Include="BlockAlleys.h" />
+    <ClInclude Include="AlleySurface.h" />
+    <ClInclude Include="UrbanPlanning.h" />
     <ClInclude Include="SceneGraph.h" />
     <ClInclude Include="PlayerAnimation.h" />
     <ClInclude Include="PrototypeWorld.h" />
     <ClInclude Include="Renderer.h" />
+    <ClInclude Include="LivingBuildingModel.h" />
+    <ClInclude Include="BuildingInterior.h" />
+    <ClInclude Include="BuildingDoors.h" />
+    <ClInclude Include="ModularBuildingModel.h" />
+    <ClInclude Include="ModularBuildingData.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>
@@ -175,8 +203,10 @@
     <ClCompile Include="Actor.cpp" />
     <ClCompile Include="PrototypeWorld.cpp" />
     <ClCompile Include="SceneGraph.cpp" />
+    <ClCompile Include="WorldSave.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
     <ClCompile Include="Renderer.cpp" />
+    <ClCompile Include="BackgroundRenderer.cpp" />
     <ClCompile Include="SimpleGame.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
@@ -194,19 +224,46 @@
     <None Include="Shaders\PostProcess.vs" />
     <None Include="Shaders\SolidRect.fs" />
     <None Include="Shaders\SolidRect.vs" />
+    <None Include="Shaders\Background.vs" />
+    <None Include="Shaders\Background.fs" />
+    <None Include="Shaders\BackgroundShadow.fs" />
+    <None Include="Shaders\LivingBuilding.vs" />
+    <None Include="Shaders\LivingBuilding.fs" />
   </ItemGroup>
   <ItemGroup>
-    <RuntimeAsset Include="Assets\\*.png" />
+    <RuntimeAsset Include="Assets\terrain-city-photoreal-v3.png" />
+    <RuntimeAsset Include="Assets\terrain-wilderness-photoreal-v3.png" />
+    <RuntimeAsset Include="Assets\street-props-future-ruin.png" />
+    <RuntimeAsset Include="Assets\characters-future-ruin.png" />
+    <RuntimeAsset Include="Assets\world-items-cutout-future-ruin.png" />
+    <RuntimeAsset Include="Assets\address-sign-street-v2.png" />
+    <RuntimeAsset Include="Assets\bridge-pier-future-ruin.png" />
+    <RuntimeAsset Include="Assets\street-variants-future-ruin.png" />
+    <RuntimeAsset Include="Assets\terrain-variants-natural-v2.png" />
+    <RuntimeAsset Include="Assets\nature-props-future-ruin.png" />
+    <RuntimeAsset Include="Assets\street-furniture-future-ruin.png" />
+    <RuntimeAsset Include="Assets\nature-trees-future-ruin.png" />
+    <RuntimeAsset Include="Assets\terrain-built-photoreal-v4.png" />
+    <RuntimeAsset Include="Assets\terrain-natural-photoreal-v4.png" />
+    <RuntimeAsset Include="Assets\player-rig-idle-8dir-16-v1.png" />
+    <RuntimeAsset Include="Assets\player-rig-walk-8dir-16-v1.png" />
+    <RuntimeAsset Include="Assets\player-rig-run-8dir-16-v1.png" />
+    <RuntimeAsset Include="Assets\Background\**\*.png" />
+    <RuntimeAsset Include="Assets\Models\**\*.lfbm" />
+    <RuntimeAsset Include="Assets\Models\**\*.basecolor.png" />
+    <RuntimeAsset Include="Assets\Models\Materials\**\*.png" />
+    <RuntimeAsset Include="Assets\Models\Materials\manifest.json" />
     <RuntimeAsset Include="Shaders\\*.fs;Shaders\\*.vs" />
   </ItemGroup>
   <Target Name="CompileFacilityRules" BeforeTargets="ClCompile">
     <Exec Command="py -3 &quot;$(ProjectDir)..\tools\generate_facility_balance.py&quot;" />
   </Target>
+  <Target Name="CopyGlfwRuntime" AfterTargets="Build">
+    <Copy SourceFiles="$(ProjectDir)Dependencies\GLFW\$(Platform)\glfw3.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="CopyRuntimeArtwork" AfterTargets="Build">
     <MakeDir Directories="$(TargetDir)Assets;$(TargetDir)Shaders" />
-    <Copy SourceFiles="@(RuntimeAsset)"
-      DestinationFiles="@(RuntimeAsset->'$(TargetDir)%(Identity)')"
-      SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(RuntimeAsset)" DestinationFiles="@(RuntimeAsset->'$(TargetDir)%(Identity)')" SkipUnchangedFiles="true" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

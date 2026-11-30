@@ -3,8 +3,8 @@
 namespace PlayerMotion {
 enum State { Idle=0, Walk=1, Run=2 };
 // World tiles are four metres. Full cycle contains left and right foot contacts.
-constexpr float WalkSpeed=2.00f, RunSpeed=4.00f;
-constexpr float WalkCycleDistance=1.40f, RunCycleDistance=2.25f;
+constexpr float WalkSpeed=.35f, RunSpeed=1.25f;
+constexpr float WalkCycleDistance=.35f, RunCycleDistance=.5625f;
 inline int Direction(float screenX,float screenY) {
     const float angle=std::atan2(-screenX,-screenY);
     return (int(std::floor(angle/0.78539816339f+.5f))+8)%8;

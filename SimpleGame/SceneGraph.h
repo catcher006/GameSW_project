@@ -22,7 +22,7 @@ public:
 		int chunkTileSize, int activeChunkRadius);
 
 private:
-	ActorId m_NextActorId = 1;
+	// Actor IDs are one-based indexes. Actors are appended until Clear().
 	std::vector<std::unique_ptr<Actor>> m_Actors;
 	std::vector<Actor*> m_ActiveActors;
 };
