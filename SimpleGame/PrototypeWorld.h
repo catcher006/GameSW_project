@@ -106,6 +106,7 @@ private:
 		int relationship=0;
 		int personalKnowledge=0;
 		int workDone=0;
+        float machineRecovery=0.f;
         int crateWorkshop=-1;
         bool crateOrderPending=false;
 		float goalX=0.f,goalY=0.f;
@@ -245,6 +246,8 @@ private:
     bool NearWaterPoint() const;
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
     enum class GuardState { Idle, Warning, Pursuit, Windup, Recovering };
+    static constexpr int PlayerTarget=-1, NoTarget=-2;
+    int m_GuardTarget=NoTarget; // Nonnegative values are resident indices.
     GuardState m_GuardState=GuardState::Idle;
     float m_GuardTimer=0.f, m_GuardOffset=0.f;
     bool HasSupplyGuard() const { return m_FieldPath.size()>=3; }

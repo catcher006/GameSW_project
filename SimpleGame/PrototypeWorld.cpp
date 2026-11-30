@@ -108,6 +108,7 @@ struct PrototypeWorld::MonitoringSnapshot {
     float m_WorldSeconds, m_PlayerX, m_PlayerY;
     int m_StartX, m_StartY, m_StartCity;
     bool m_BossDefeated;
+    int machineDistrict;
     InteriorTarget m_Interior;
     int m_PlayerFloor;
     float m_PlayerElevation;
@@ -127,7 +128,8 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
     const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
-        m_WorldSeed,m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,m_Interior,
+        m_WorldSeed,m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,
+        HasSupplyGuard()?MonitoringDistrictAt(float(m_FieldPath.back()[0]),float(m_FieldPath.back()[1]),m_StartCity):-1,m_Interior,
         m_PlayerFloor,m_PlayerElevation,timestamp};
 }
 
@@ -142,7 +144,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         << ",\"coordinateUnit\":\"tile\",\"metersPerTile\":" << WorldContent::kTileMetres
         << ",\"referencePlayerHeightMeters\":" << WorldContent::kPlayerHeightMetres
         << ",\"worldSeed\":" << m_WorldSeed << ",\"worldSeconds\":" << m_WorldSeconds
-        << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << (m_BossDefeated?0:1) << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
+        << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << ((m_BossDefeated?0:1)+int(machineDistrict>=0)) << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
     const int playerDistrict=MonitoringDistrictAt(m_Cities,m_PlayerX,m_PlayerY);
     const int playerCity=MonitoringCityForDistrict(m_Cities,playerDistrict);
     out << (playerDistrict<0?"null":MonitorQuote("district-"+std::to_string(playerDistrict))) << ",\"cityId\":"
@@ -162,7 +164,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
             << ",\"averageRelationship\":" << average << ",\"food\":" << v.food << ",\"materials\":" << v.materials
             << ",\"improvements\":" << v.improvements << ",\"npcCount\":" << count
-            << ",\"monsterCount\":" << (int(i)==m_StartCity&&!m_BossDefeated?1:0)
+            << ",\"monsterCount\":" << (int(i)==m_StartCity?int(!m_BossDefeated)+int(machineDistrict>=0):0)
             << ",\"position\":{\"x\":" << m_Cities[i].x << ",\"y\":" << m_Cities[i].y << "},\"radius\":" << m_Cities[i].radius
             << ",\"bounds\":{\"minX\":" << cityBounds.minX << ",\"minY\":" << cityBounds.minY
             << ",\"maxX\":" << cityBounds.maxX << ",\"maxY\":" << cityBounds.maxY << '}'
@@ -192,7 +194,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
                 << ",\"position\":{\"x\":" << districtX << ",\"y\":" << districtY << '}'
                 << ",\"bounds\":{\"minX\":" << districtBounds.minX << ",\"minY\":" << districtBounds.minY
                 << ",\"maxX\":" << districtBounds.maxX << ",\"maxY\":" << districtBounds.maxY << '}'
-                << ",\"monsterCount\":" << (d==bossDistrict&&!m_BossDefeated?1:0) << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
+                << ",\"monsterCount\":" << (int(d==bossDistrict&&!m_BossDefeated)+int(d==machineDistrict)) << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
                 << ",\"mood\":" << MonitorQuote(!people?"주민 없음":average>=18?"우호":average< -12?"경계":"중립")
                 << ",\"developmentStage\":" << stages[dominant] << ",\"hostileNpcCount\":" << hostile << '}';
         }
@@ -205,7 +207,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(names[i%12])
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
-            << ",\"state\":" << MonitorQuote(hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
+            << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
             << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
             << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
         if(n.relationship< -45) out << "\"player\"";
@@ -743,6 +745,10 @@ void PrototypeWorld::Update(float deltaTime)
 	SyncSceneActors();
 	for(size_t i=0;i<m_Residents.size();++i) {
 		ResidentNpc& npc=m_Residents[i];
+		if(npc.machineRecovery>0.f) {
+            npc.machineRecovery=fmaxf(0.f,npc.machineRecovery-motionDt);
+            continue;
+        }
 		if(npc.rethinkAt<=m_WorldSeconds) {
 			Village& village=m_Villages[npc.village];
 			const int cycle=int(m_WorldSeconds/11.f)+int(i);
@@ -1632,7 +1638,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             if(entry.x+entry.y>farEdge) continue;
             paintAt(entry.x,entry.y,[&](float sx,float sy) {
                 if(entry.kind==9) {
-                    DrawCharacter(sx,sy,true,m_GuardState==GuardState::Pursuit);
+                    // Tracked chassis, sensor housing and articulated strike arm.
+                    const float h=WorldContent::kNpcScreenHeight;
+                    m_Renderer->DrawRect(sx,sy+h*.13f,h*.78f,h*.23f,.16f,.19f,.20f);
+                    m_Renderer->DrawRect(sx,sy+h*.44f,h*.56f,h*.46f,.46f,.51f,.48f);
+                    m_Renderer->DrawRect(sx,sy+h*.71f,h*.38f,h*.15f,.14f,.22f,.23f);
+                    m_Renderer->DrawLine(sx+h*.25f,sy+h*.48f,sx+h*.46f,
+                        sy+h*(m_GuardState==GuardState::Windup?.83f:.22f),3,.76f,.59f,.28f);
                     const float head=sy+WorldContent::kNpcScreenHeight+6;
                     const bool strike=m_GuardState==GuardState::Windup;
                     m_Renderer->DrawDiamond(sx,head,strike?15.f:9.f,strike?12.f:7.f,1.f,strike?.15f:.58f,.14f);
@@ -3837,8 +3849,8 @@ std::wstring PrototypeWorld::GetEquipmentText() const
 {
 	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
 	if(m_Reloading) text+=L" · 장전 중";
-    if(m_GuardState==GuardState::Windup) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
-    else if(m_GuardState!=GuardState::Idle) text+=L"\n보급처 경계 중 · 거리를 벌리세요";
+    if(m_GuardTarget==PlayerTarget && m_GuardState==GuardState::Windup) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
+    else if(m_GuardTarget==PlayerTarget && m_GuardState!=GuardState::Idle) text+=L"\n보급처 경계 중 · 거리를 벌리세요";
 	const auto prompt=GetInteractionPrompt();
 	if(m_Interior.model>=0) {
 		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";

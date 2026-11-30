@@ -434,6 +434,23 @@ struct WorldExplorationTests
                     auto resumed=PrototypeWorld::LoadGame(name,nullptr,1280,720);
                     assert(resumed && resumed->m_GuardState==State::Recovering &&
                            resumed->m_GuardTimer==w.m_GuardTimer && resumed->m_Resources[5]==2);
+                    auto& npc=resumed->m_Residents[0];
+                    npc.worldX=npc.goalX=resumed->m_PlayerX;
+                    npc.worldY=npc.goalY=resumed->m_PlayerY;
+                    npc.interior.model=-1;
+                    npc.rethinkAt=resumed->m_WorldSeconds+60.f;
+                    resumed->m_PlayerX+=20.f;
+                    for(int tick=0;tick<100 && resumed->m_GuardState!=State::Windup;++tick) resumed->Update(.1f);
+                    assert(resumed->m_GuardState==State::Windup && resumed->m_GuardTarget==0);
+                    resumed->BlockSupplyGuard();
+                    assert(resumed->m_GuardState==State::Windup);
+                    for(int tick=0;tick<14;++tick) resumed->Update(.1f);
+                    assert(npc.machineRecovery>0.f && resumed->m_Health==health);
+                    assert(resumed->SaveGame(name));
+                    const float remaining=npc.machineRecovery;
+                    resumed.reset();
+                    auto loaded=PrototypeWorld::LoadGame(name,nullptr,1280,720);
+                    assert(loaded && loaded->m_Residents[0].machineRecovery==remaining);
                 }
                 waitForWindup();
                 for(int i=0;i<14;++i) w.Update(.1f);
@@ -860,7 +877,7 @@ struct WorldExplorationTests
         assert(monitor.find("\"type\":\"knowledge_shared\"")!=std::string::npos);
         std::ofstream("Debug/monitoring-test.json",std::ios::binary) << monitor;
         w.m_BossDefeated=true;
-        assert(w.GetMonitoringJson().find("\"monsters\":0")!=std::string::npos);
+        assert(w.GetMonitoringJson().find(w.HasSupplyGuard()?"\"monsters\":1":"\"monsters\":0")!=std::string::npos);
         for(int i=0;i<105;++i) w.RecordMonitorEvent(0,"test","bounded history");
         int history=0;for(const auto& event:w.m_MonitorEvents) if(event.city==0) ++history;
         assert(history==100);
