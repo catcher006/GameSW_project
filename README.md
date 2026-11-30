@@ -1,8 +1,6 @@
-# AI 기계 사냥 생존 시제품
+# 문명 재건 샌드박스 RPG
 
-새 시제품 **잔향**(작업명)은 Windows에서 Python 3와 Tk를 사용합니다. 루트의 `start-hunted.cmd`를 실행하고 Enter로 시작합니다. 이전 문명 재건 시제품은 `start-game.cmd`로 실행합니다.
-
-현재 기획과 향후 결정 사항은 [게임 개발 프로젝트 · AI 생존 게임 기획](https://app.notion.com/p/42836f4798358183af6fe3452909a958)에서 관리합니다.
+현재 기획과 향후 결정 사항은 [개인 게임 개발 프로젝트](https://app.notion.com/p/7f136f479835831ca883813f84604178)에서 관리합니다.
 
 실행은 Visual Studio 2022의 C++ 데스크톱 도구, Python 3, OpenGL 3.3 호환 프로필을 지원하는 Windows 그래픽 드라이버가 필요합니다. 솔루션의 Release | x86을 빌드한 뒤 루트의 `start-game.cmd`를 실행합니다. x64 빌드는 `x64\Release\SimpleGame.exe`를 실행합니다. GLFW는 저장소에 포함되며 빌드 시 각 플랫폼의 DLL이 출력 폴더에 복사됩니다.
 

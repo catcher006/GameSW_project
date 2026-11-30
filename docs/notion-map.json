@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-11-30",
+  "verifiedAt": "2026-12-01",
   "allowedLocalMarkdown": [
     "README.md",
     "AGENTS.md"
   ],
   "targets": {
     "projectHome": {
-      "id": "42836f4798358183af6fe3452909a958",
-      "title": "게임 개발 프로젝트 · AI 생존 게임 기획",
-      "url": "https://app.notion.com/p/42836f4798358183af6fe3452909a958"
+      "id": "7f136f479835831ca883813f84604178",
+      "title": "개인 게임 개발 프로젝트",
+      "url": "https://app.notion.com/p/7f136f479835831ca883813f84604178"
     }
   },
   "planningRoutes": {
