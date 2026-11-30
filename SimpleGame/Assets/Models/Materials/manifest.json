@@ -1,0 +1,391 @@
+{
+  "schema": 1,
+  "resolution": 1024,
+  "basecolor_space": "sRGB",
+  "normal_roughness_space": "linear",
+  "packed_channels": {
+    "R": "normal_x",
+    "G": "normal_y",
+    "B": "roughness",
+    "A": "ambient_occlusion"
+  },
+  "families": {
+    "concrete": {
+      "layer": 1,
+      "asset": "concrete_wall_009",
+      "source": "https://polyhaven.com/a/concrete_wall_009",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Charlotte Baglioni": "All"
+      },
+      "tile_metres": [
+        1.8049999475479126,
+        1.8049999475479126
+      ],
+      "mean_albedo_linear": [
+        0.3563842182256214,
+        0.31880960702078176,
+        0.2617389879625858
+      ],
+      "mean_roughness": 0.7983493356143727,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_wall_009/concrete_wall_009_diff_1k.png",
+          "source_md5": "82b75ca05c99208d0daa291cb940f8dc",
+          "sha256": "51c7de540de9b18b11ff35ce5286b025932aa8721c0f93a8b5eab97253309223"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_wall_009/concrete_wall_009_nor_gl_1k.png",
+          "source_md5": "f7f7f8dc1c03b2995b667326bd4c7d41",
+          "sha256": "3be79a945fd72c5c04d0fd3dd153f4eeec59eda9437439608713b1c1b362cd6c"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_wall_009/concrete_wall_009_rough_1k.png",
+          "source_md5": "195d23c91215166dd50b0b9892e8b11c",
+          "sha256": "985ad412170bae464d62ee186edeac61c16b936f6e590f9604b3e62fe0fcd296"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_wall_009/concrete_wall_009_ao_1k.png",
+          "source_md5": "8734bc8a1dbc621648d19f7c85f2c359",
+          "sha256": "1f9ed8cda078442de33c3a1833f8f56e89495849935e5199f93332e08691cdb0"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "cb14d018e25df34be432c92a19253ff3864ee4a67e0c67826eb36749b12284e7",
+        "normal_roughness.png": "492e1a2e32908b4d0ef5704da5cd78f9d6ddf1f00e1139212f90c3f0c91b6f0e"
+      }
+    },
+    "painted_metal": {
+      "layer": 2,
+      "asset": "blue_metal_plate",
+      "source": "https://polyhaven.com/a/blue_metal_plate",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Rob Tuytel": "All"
+      },
+      "tile_metres": [
+        2.5,
+        2.5
+      ],
+      "mean_albedo_linear": [
+        0.02309613249965325,
+        0.049024456823589094,
+        0.07320648352077376
+      ],
+      "mean_roughness": 0.2844798405965169,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_diff_1k.png",
+          "source_md5": "4a8d23e669c51e6bd11193d8de10072f",
+          "sha256": "2a18e5b8f51948d70c69c6048e0bdfec4d01b6f6e6b6aac6cee71d3a2d3320bc"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_nor_gl_1k.png",
+          "source_md5": "6fcde97d9970fbccfa443c3efe9e53ae",
+          "sha256": "fb35d90339391b257be451d818021eaabdb65f1c574d5b2979d15258cd1c953b"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_rough_1k.png",
+          "source_md5": "4508681759a8f3ef926c86c6ee2b3ce8",
+          "sha256": "99764f857c4b3a90be92e4c515fbe0476b7cd70decd1de33dc30e726f0b9ed6d"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_ao_1k.png",
+          "source_md5": "92984731a138ec89a80e2f477f2ccf73",
+          "sha256": "4a851f090ff1d9f39e79e3d467ffc4e53c321b42e122797d06dffcbd097fc9e3"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "6201fa533b477b7a14ffb34390cfede204a172f8acf16aa04a60d621a0dad033",
+        "normal_roughness.png": "9fa751a62cdb581c5c84b26f95923d0be6f6e7ef5efdc97c8576a4d020d5893c"
+      }
+    },
+    "brick": {
+      "layer": 3,
+      "asset": "brick_wall_006",
+      "source": "https://polyhaven.com/a/brick_wall_006",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Jan Burghardt": "All"
+      },
+      "tile_metres": [
+        3.0,
+        3.0
+      ],
+      "mean_albedo_linear": [
+        0.4358208588391593,
+        0.19287604903167826,
+        0.10106330535432274
+      ],
+      "mean_roughness": 0.7886411330279184,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/brick_wall_006/brick_wall_006_diff_1k.png",
+          "source_md5": "363e074f3dc9454c33335f7a4bd5cf36",
+          "sha256": "b2745cb9e9cbc50ed861684137dbfebe9b4e56e8324f13b6bdd95dbec041b6fd"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/brick_wall_006/brick_wall_006_nor_gl_1k.png",
+          "source_md5": "61c367a43a6b032596914afd70fe071e",
+          "sha256": "6161cbdef535d3b1d4d5d8e1b0dc1585db21029e5abcb9559f19239400d49849"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/brick_wall_006/brick_wall_006_rough_1k.png",
+          "source_md5": "58f51d7520ca8064127330e590271d8e",
+          "sha256": "876948f58fa48d60beb7896d9be9dc6f826e73d8b2385c465cec048aec2fc4d9"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/brick_wall_006/brick_wall_006_ao_1k.png",
+          "source_md5": "ca8e574c90580f9d36bf7b39b877f045",
+          "sha256": "f8058d06d3bac996460446e1b153987044b29be892ae6ae9b57cbd7829ed4ebe"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "659b85257a4200c134401b33a211ca427a4c610729169573a875e721b69a5c38",
+        "normal_roughness.png": "5a3de597503cb3d4c2a9ba99f90a4ed0511b347e85db80c84488f7fc33ad70a3"
+      }
+    },
+    "wood": {
+      "layer": 4,
+      "asset": "fine_grained_wood",
+      "source": "https://polyhaven.com/a/fine_grained_wood",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Rob Tuytel": "All"
+      },
+      "tile_metres": [
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "mean_albedo_linear": [
+        0.05515062325909695,
+        0.03024800550140607,
+        0.015446119279519992
+      ],
+      "mean_roughness": 0.8913556491627416,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/fine_grained_wood/fine_grained_wood_col_1k.png",
+          "source_md5": "ae1bae182e4b3fb6f97a6014c5dd3667",
+          "sha256": "9a396d55cd2c39a5e7c9b2af38f72918f4e346ff56770773828b487e672565e3"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/fine_grained_wood/fine_grained_wood_nor_gl_1k.png",
+          "source_md5": "35c4f86b7fbd91eba54a4d6e88fb16d7",
+          "sha256": "f1d003dab2b8c0054da6fd714a89d9455a62d11ba4b1923140b278d073a9b844"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/fine_grained_wood/fine_grained_wood_rough_1k.png",
+          "source_md5": "c1b63d1d9092c6bcd524c2ae690cca83",
+          "sha256": "1f3811ee20262ba082d12127a089ca4b86c51c43a76a3e645ce13937f3ab5c69"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/fine_grained_wood/fine_grained_wood_ao_1k.png",
+          "source_md5": "959cc644ff86b7537f34b1f51f59db47",
+          "sha256": "017988b6d8ba073410b917d768cc00a9a0e2e20d5ed899c354df4d123ef2dc43"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "7ce295ac95db6f24aaaf6df70133e857d78adaa7b2c9f7be70f2c731eede4b8b",
+        "normal_roughness.png": "f11d4dd6ae06090e462a83c7ad2dcf7025a380af589a26b4d26fa1dbe906fb0f"
+      }
+    },
+    "roof": {
+      "layer": 5,
+      "asset": "concrete_floor_02",
+      "source": "https://polyhaven.com/a/concrete_floor_02",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Rob Tuytel": "All"
+      },
+      "tile_metres": [
+        2.0,
+        2.0
+      ],
+      "mean_albedo_linear": [
+        0.2009120831083653,
+        0.1692538441055579,
+        0.11441004354542321
+      ],
+      "mean_roughness": 0.5171387017941942,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_floor_02/concrete_floor_02_diff_1k.png",
+          "source_md5": "e6b278dadc06f7550fc34eedd80a40ab",
+          "sha256": "fe55f45ccbd68dfe37a516592cdfdaf86799408f35a1a680a797c120a2c4a0c6"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_floor_02/concrete_floor_02_nor_gl_1k.png",
+          "source_md5": "fe71a8ff06acc83aadfdd694a42acfd6",
+          "sha256": "4f4dbb0713da2f89022ad103ddf8559b67231fd867c8e2e043026753a7b23a88"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_floor_02/concrete_floor_02_rough_1k.png",
+          "source_md5": "1828b2884b6dc899704410f74b35b2be",
+          "sha256": "da3b7ce278f5029a5c68a89a306d3c2b3bf1836319c57335b554236edfb20465"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_floor_02/concrete_floor_02_ao_1k.png",
+          "source_md5": "d2aa87af6dfd755381d66a0ec21ad628",
+          "sha256": "352210f6207421542f484f43ac5177daf129884ac45f5307b161d21d0b206dee"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "f09a79a77139afc9c612dbaab99dd0351e9e99afd31d34ee58503d0056aec5a3",
+        "normal_roughness.png": "d0aaec5aa89b34b1894ebe0651497caa2eb15472bc0ca73167ae5f363e542179"
+      }
+    },
+    "stone": {
+      "layer": 6,
+      "asset": "granite_tile_04",
+      "source": "https://polyhaven.com/a/granite_tile_04",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Amal Kumar": "All"
+      },
+      "tile_metres": [
+        2.0,
+        2.0
+      ],
+      "mean_albedo_linear": [
+        0.16738161581635563,
+        0.1314832551574247,
+        0.09517580395460447
+      ],
+      "mean_roughness": 0.7700640697105259,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_04/granite_tile_04_diff_1k.png",
+          "source_md5": "713702c86233970f401550fd442b1bbf",
+          "sha256": "059d53e15c27ad1f698707971acbccc20cb9649c4c506d15fa296bc4fae2d770"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_04/granite_tile_04_nor_gl_1k.png",
+          "source_md5": "b38ec1a6603e8654280e96f1b2f77f34",
+          "sha256": "3e4905847cf0486006079144f68a91841d00a2e1f7ca85c77c7469f64daf7883"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_04/granite_tile_04_rough_1k.png",
+          "source_md5": "9bf0bf5cbbad12171b91ac3d149f6fd2",
+          "sha256": "9f498f2400236db9f80156a1d6417bbf956efe238945be6b9c9184dcb3f1f7c7"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_04/granite_tile_04_ao_1k.png",
+          "source_md5": "778f192f585891a0fb7779bd3ff7de02",
+          "sha256": "39dbdebce2e5f25f8724c260c39846867535b1f240d2f0fa5a7f2e226f6cbfd5"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "15abf4c0bf62fb67dae31fb21dd55133f4d1f019642f175e6c5321e8210519c3",
+        "normal_roughness.png": "9514a59d569bcf15b5a816a5cb4863097d144bce6695da1ca1d86a8975ec77d3"
+      }
+    },
+    "bare_metal": {
+      "layer": 7,
+      "asset": "blue_metal_plate",
+      "source": "https://polyhaven.com/a/blue_metal_plate",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Rob Tuytel": "All"
+      },
+      "tile_metres": [
+        2.5,
+        2.5
+      ],
+      "mean_albedo_linear": [
+        0.02309613249965325,
+        0.049024456823589094,
+        0.07320648352077376
+      ],
+      "mean_roughness": 0.2844798405965169,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_diff_1k.png",
+          "source_md5": "4a8d23e669c51e6bd11193d8de10072f",
+          "sha256": "2a18e5b8f51948d70c69c6048e0bdfec4d01b6f6e6b6aac6cee71d3a2d3320bc"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_nor_gl_1k.png",
+          "source_md5": "6fcde97d9970fbccfa443c3efe9e53ae",
+          "sha256": "fb35d90339391b257be451d818021eaabdb65f1c574d5b2979d15258cd1c953b"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_rough_1k.png",
+          "source_md5": "4508681759a8f3ef926c86c6ee2b3ce8",
+          "sha256": "99764f857c4b3a90be92e4c515fbe0476b7cd70decd1de33dc30e726f0b9ed6d"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/blue_metal_plate/blue_metal_plate_ao_1k.png",
+          "source_md5": "92984731a138ec89a80e2f477f2ccf73",
+          "sha256": "4a851f090ff1d9f39e79e3d467ffc4e53c321b42e122797d06dffcbd097fc9e3"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "6201fa533b477b7a14ffb34390cfede204a172f8acf16aa04a60d621a0dad033",
+        "normal_roughness.png": "9fa751a62cdb581c5c84b26f95923d0be6f6e7ef5efdc97c8576a4d020d5893c"
+      }
+    },
+    "gravel": {
+      "layer": 8,
+      "asset": "gravel_floor_02",
+      "source": "https://polyhaven.com/a/gravel_floor_02",
+      "license": "CC0-1.0",
+      "license_url": "https://polyhaven.com/license",
+      "authors": {
+        "Jenelle van Heerden": "Processing",
+        "Dimitrios Savva": "Photography"
+      },
+      "tile_metres": [
+        2.0,
+        2.0
+      ],
+      "mean_albedo_linear": [
+        0.4246932685682565,
+        0.40288627367942914,
+        0.3479873251336898
+      ],
+      "mean_roughness": 0.4729973849128275,
+      "normal_convention": "OpenGL +Y",
+      "maps": {
+        "basecolor.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/gravel_floor_02/gravel_floor_02_diff_1k.png",
+          "source_md5": "e7932e026e53ef57be869dd29bf543a6",
+          "sha256": "fe760867fe977055f664d0f5ddc32db6906eaa63251084043b687dcb789aea83"
+        },
+        "normal.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/gravel_floor_02/gravel_floor_02_nor_gl_1k.png",
+          "source_md5": "4492b4c93c241d44ffb23277147a9aaf",
+          "sha256": "77b87fa5b40d63efe6c7223478bdfae9a54770f752de6bcb60d23aa355921975"
+        },
+        "roughness.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/gravel_floor_02/gravel_floor_02_rough_1k.png",
+          "source_md5": "8dbf78c4616eb57451efc491ec8f2291",
+          "sha256": "9e56da760c11d2175e4063aaea412640896226df22a2eb01e8bdc036917bea4b"
+        },
+        "ao.png": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/gravel_floor_02/gravel_floor_02_ao_1k.png",
+          "source_md5": "c0a87e086975db158a6bc4e837b82526",
+          "sha256": "0fab7d872455cbad46b6bef3edc95b19a7414611000bc4b67f9c450ae8561115"
+        }
+      },
+      "runtime_files": {
+        "basecolor.png": "f0d2a26bcfd532cc9dd1249c723da2e55d673c1156a76bca702ae1efdfc449da",
+        "normal_roughness.png": "69443c24235e7f81644debcf708e1c518b923ff601599685b002edc93358dc62"
+      }
+    }
+  }
+}

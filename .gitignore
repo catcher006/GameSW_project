@@ -15,12 +15,18 @@
 *.bmp
 *.png
 !SimpleGame/Assets/*.png
+!SimpleGame/Assets/Background/**/basecolor.png
+!SimpleGame/Assets/Background/**/normal.png
+!SimpleGame/Assets/Background/**/roughness.png
+!SimpleGame/Assets/Background/References/*.png
+!SimpleGame/Assets/Background/Props/**/*.png
 *.recipe
 *.iobj
 *.ipdb
 /Debug/render-before/
 
 MeshCache/
+AssetCache/
 PerformanceLogs/
 /Debug/Shaders/
 /Release/Shaders/
@@ -31,3 +37,18 @@ PerformanceLogs/
 *.res
 /Debug/*.gif
 /Debug/*.mp4
+/monitoring-snapshot.json
+/monitoring-snapshot.json.tmp
+/Release/camera-preview-current.txt
+/Release/render-comparison.json
+__pycache__/
+/artifacts/blender-session/
+# Local Blender connection and modeling automation (not game source).
+/tools/blender/
+/start-blender.cmd
+/art/blender/*.blend[0-9]*
+/Debug/monitoring-test.json
+/Debug/glfw3.dll
+/Release/glfw3.dll
+/x64/Debug/glfw3.dll
+/x64/Release/glfw3.dll

@@ -9,3 +9,6 @@
 *.fs text eol=lf
 *.dll binary
 *.lib binary
+art/blender/*.blend filter=lfs diff=lfs merge=lfs -text
+art/exports/**/*.glb filter=lfs diff=lfs merge=lfs -text
+SimpleGame/Assets/Models/**/*.lfbm filter=lfs diff=lfs merge=lfs -text

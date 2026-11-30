@@ -1,0 +1,897 @@
+{
+  "schema_version": 1,
+  "status": "specification",
+  "art_direction": {
+    "technology": "future_materials_and_infrastructure",
+    "damage": "long_abandonment_and_weathering",
+    "restoration": "temporary_repair_then_recover_original_technology",
+    "nature": "realistic_regional_ecosystems",
+    "buildings_in_scope": false
+  },
+  "stages": [
+    "Ruined",
+    "Stabilized",
+    "Restored",
+    "Advanced"
+  ],
+  "stage_slugs": {
+    "Ruined": "ruined",
+    "Stabilized": "stabilized",
+    "Restored": "restored",
+    "Advanced": "advanced"
+  },
+  "material_root": "SimpleGame/Assets/Background/Materials",
+  "coordinates": {
+    "units": "metres",
+    "up": "+Z",
+    "ground_u": "+X",
+    "ground_v": "+Y",
+    "normal_green": "+V",
+    "png_top_row": "V=1",
+    "mirror_allowed_initially": false
+  },
+  "map_contract": {
+    "basecolor": {
+      "filename": "basecolor.png",
+      "color_space": "sRGB",
+      "channel": "RGB",
+      "bit_depth": 8
+    },
+    "normal": {
+      "filename": "normal.png",
+      "color_space": "linear",
+      "channel": "RGB",
+      "bit_depth": 8
+    },
+    "roughness": {
+      "filename": "roughness.png",
+      "color_space": "linear",
+      "channel": "R",
+      "bit_depth": 8
+    }
+  },
+  "selection": {
+    "seed_inputs": [
+      "world_seed",
+      "district_id",
+      "surface_id",
+      "material_id"
+    ],
+    "preserve_variant_across_stages": true,
+    "preserve_repeat_across_stages": true,
+    "geometry_change_requires_space_update": true,
+    "power_independent_of_stage": true,
+    "weather_independent_of_stage": true
+  },
+  "materials": [
+    {
+      "id": "smart_asphalt",
+      "label_ko": "노후 스마트 아스팔트",
+      "region": "transport",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 1254,
+      "runtime_px": 512,
+      "variants": 3
+    },
+    {
+      "id": "reclaimed_asphalt",
+      "label_ko": "재생·회수 골재 노면",
+      "region": "service",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "composite_road_panel",
+      "label_ko": "복합재 도로 패널",
+      "region": "transport",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "ceramic_transit_surface",
+      "label_ko": "세라믹 내마모 노면",
+      "region": "transport",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 2
+    },
+    {
+      "id": "service_concrete",
+      "label_ko": "유지관리 구역 콘크리트",
+      "region": "service",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "permeable_road",
+      "label_ko": "투수성 복합 노면",
+      "region": "transport",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 2
+    },
+    {
+      "id": "maintenance_gravel",
+      "label_ko": "정비 구역 골재 포장",
+      "region": "service",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "composite_paving",
+      "label_ko": "복합재 보도 패널",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 1254,
+      "runtime_px": 512,
+      "variants": 3
+    },
+    {
+      "id": "ceramic_paving",
+      "label_ko": "세라믹 보행 타일",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 512,
+      "variants": 3
+    },
+    {
+      "id": "porous_paving",
+      "label_ko": "다공성 배수 포장",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 512,
+      "variants": 2
+    },
+    {
+      "id": "mineral_paving",
+      "label_ko": "미네랄 광장 포장",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 512,
+      "variants": 3
+    },
+    {
+      "id": "recycled_elastic_paving",
+      "label_ko": "재활용 탄성 포장",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 512,
+      "variants": 2
+    },
+    {
+      "id": "deck_composite",
+      "label_ko": "복합재 산책로 데크",
+      "region": "pedestrian",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 512,
+      "variants": 3
+    },
+    {
+      "id": "compacted_earth",
+      "label_ko": "다져진 흙",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "dry_dust",
+      "label_ko": "건조한 먼지·토양",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "clay_soil",
+      "label_ko": "점토질 토양",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "coarse_gravel",
+      "label_ko": "굵은 자갈",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "fine_pebbles",
+      "label_ko": "잔자갈·골재",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "sand_gravel_mix",
+      "label_ko": "모래·자갈 혼합 지반",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "salt_crust_ground",
+      "label_ko": "해안 염분 퇴적 지반",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 2
+    },
+    {
+      "id": "exposed_rock",
+      "label_ko": "노출된 암반",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "river_sediment",
+      "label_ko": "하천 퇴적토",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "leaf_humus",
+      "label_ko": "낙엽 부식토",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "moss_ground",
+      "label_ko": "이끼 지면",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "short_grass_soil",
+      "label_ko": "짧은 잔디·흙 혼합",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "dry_grass_soil",
+      "label_ko": "마른 잔디·흙 혼합",
+      "region": "greenway",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "riprap_stone",
+      "label_ko": "호안 사석",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "seawall_composite",
+      "label_ko": "미래 복합재 호안 마감",
+      "region": "shore",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "bank_silt",
+      "label_ko": "강변 실트·흙",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "coastal_sand",
+      "label_ko": "해안 모래",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "shore_rock",
+      "label_ko": "물때가 남은 강변 암석",
+      "region": "shore",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "bioswale_soil",
+      "label_ko": "배수 완충대 토양",
+      "region": "boundary",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "retaining_composite",
+      "label_ko": "복합재 보강 사면 마감",
+      "region": "boundary",
+      "repeat_m": [
+        2,
+        2
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    },
+    {
+      "id": "reclaimed_ground",
+      "label_ko": "복원 중인 지반",
+      "region": "boundary",
+      "repeat_m": [
+        4,
+        4
+      ],
+      "master_px": 2048,
+      "runtime_px": 1024,
+      "variants": 3
+    }
+  ],
+  "overlays": [
+    {
+      "id": "fine_cracks",
+      "label_ko": "미세 균열",
+      "size_m": [
+        0.25,
+        1.5
+      ],
+      "variants": 4
+    },
+    {
+      "id": "panel_joint_damage",
+      "label_ko": "패널 이음 손상",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 4
+    },
+    {
+      "id": "surface_delamination",
+      "label_ko": "표면 박리",
+      "size_m": [
+        0.5,
+        3
+      ],
+      "variants": 4
+    },
+    {
+      "id": "aggregate_exposure",
+      "label_ko": "기반 골재 노출",
+      "size_m": [
+        0.5,
+        2
+      ],
+      "variants": 3
+    },
+    {
+      "id": "repair_patch",
+      "label_ko": "임시 노면 덧댐",
+      "size_m": [
+        0.5,
+        4
+      ],
+      "variants": 4
+    },
+    {
+      "id": "precision_joint_repair",
+      "label_ko": "정밀 접합 보수",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 3
+    },
+    {
+      "id": "replacement_panel_edge",
+      "label_ko": "교체 패널 접합 흔적",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 3
+    },
+    {
+      "id": "faded_lane_paint",
+      "label_ko": "퇴색·벗겨진 도색 마스크",
+      "size_m": [
+        0.25,
+        4
+      ],
+      "variants": 4
+    },
+    {
+      "id": "rust_runoff",
+      "label_ko": "녹물 자국",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 3
+    },
+    {
+      "id": "drain_stains",
+      "label_ko": "배수 물때",
+      "size_m": [
+        0.25,
+        3
+      ],
+      "variants": 4
+    },
+    {
+      "id": "sediment_accumulation",
+      "label_ko": "퇴적 토사",
+      "size_m": [
+        0.5,
+        4
+      ],
+      "variants": 4
+    },
+    {
+      "id": "dust_accumulation",
+      "label_ko": "먼지 누적",
+      "size_m": [
+        0.5,
+        4
+      ],
+      "variants": 3
+    },
+    {
+      "id": "leaf_accumulation",
+      "label_ko": "낙엽 누적",
+      "size_m": [
+        0.25,
+        3
+      ],
+      "variants": 4
+    },
+    {
+      "id": "moss_invasion",
+      "label_ko": "틈새 이끼",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 4
+    },
+    {
+      "id": "lichen_colonies",
+      "label_ko": "지의류 군락",
+      "size_m": [
+        0.25,
+        1
+      ],
+      "variants": 3
+    },
+    {
+      "id": "algae_waterline",
+      "label_ko": "수위선 조류·물때",
+      "size_m": [
+        0.25,
+        4
+      ],
+      "variants": 3
+    },
+    {
+      "id": "salt_efflorescence",
+      "label_ko": "염분·백화 흔적",
+      "size_m": [
+        0.25,
+        2
+      ],
+      "variants": 3
+    },
+    {
+      "id": "root_pressure_cracks",
+      "label_ko": "뿌리 압력 균열",
+      "size_m": [
+        0.5,
+        3
+      ],
+      "variants": 3
+    },
+    {
+      "id": "maintenance_scuffs",
+      "label_ko": "정비·운반 마모",
+      "size_m": [
+        0.25,
+        3
+      ],
+      "variants": 3
+    },
+    {
+      "id": "cleaned_surface_edge",
+      "label_ko": "청소된 면의 경계",
+      "size_m": [
+        0.5,
+        4
+      ],
+      "variants": 3
+    }
+  ],
+  "structures": [
+    {
+      "id": "composite_curb",
+      "label_ko": "복합재 연석 모듈",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "drain_slot",
+      "label_ko": "매립 배수 슬롯",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "drain_cover",
+      "label_ko": "배수 덮개",
+      "kind": "mesh"
+    },
+    {
+      "id": "inspection_panel",
+      "label_ko": "기반 시설 점검 패널",
+      "kind": "mesh"
+    },
+    {
+      "id": "cable_trench",
+      "label_ko": "매립 케이블 트렌치",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "guidance_node",
+      "label_ko": "보행·교통 유도 노드",
+      "kind": "mesh"
+    },
+    {
+      "id": "tactile_guidance",
+      "label_ko": "촉각 유도 포장 모듈",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "future_streetlight",
+      "label_ko": "미래 가로등",
+      "kind": "mesh"
+    },
+    {
+      "id": "modular_guardrail",
+      "label_ko": "모듈 난간·가드레일",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "temporary_barrier",
+      "label_ko": "임시 위험 구역 차단물",
+      "kind": "mesh"
+    },
+    {
+      "id": "temporary_walkway",
+      "label_ko": "임시 보행판",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "retaining_cell",
+      "label_ko": "사면 보강 셀",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "seawall_section",
+      "label_ko": "복합재 호안 모듈",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "bioswale_channel",
+      "label_ko": "식생 배수로",
+      "kind": "modular_mesh"
+    },
+    {
+      "id": "silt_trap",
+      "label_ko": "퇴적물 포집 설비",
+      "kind": "mesh"
+    },
+    {
+      "id": "inactive_sensor_housing",
+      "label_ko": "노면 관리 센서 외함",
+      "kind": "mesh"
+    }
+  ],
+  "vegetation": [
+    {
+      "id": "grass_tuft",
+      "label_ko": "풀 군락",
+      "kind": "vegetation"
+    },
+    {
+      "id": "dry_grass_tuft",
+      "label_ko": "마른 풀 군락",
+      "kind": "vegetation"
+    },
+    {
+      "id": "crevice_weeds",
+      "label_ko": "틈새 잡초",
+      "kind": "vegetation"
+    },
+    {
+      "id": "reed_cluster",
+      "label_ko": "갈대 군락",
+      "kind": "vegetation"
+    },
+    {
+      "id": "sedge_cluster",
+      "label_ko": "사초 군락",
+      "kind": "vegetation"
+    },
+    {
+      "id": "low_shrub",
+      "label_ko": "낮은 관목",
+      "kind": "vegetation"
+    },
+    {
+      "id": "restored_shrub",
+      "label_ko": "복원 구역의 정비 관목",
+      "kind": "vegetation"
+    },
+    {
+      "id": "vine_cluster",
+      "label_ko": "덩굴 군락",
+      "kind": "vegetation"
+    },
+    {
+      "id": "exposed_roots",
+      "label_ko": "드러난 뿌리",
+      "kind": "vegetation"
+    },
+    {
+      "id": "fallen_branch",
+      "label_ko": "떨어진 가지·고사목",
+      "kind": "vegetation"
+    },
+    {
+      "id": "pine_tree",
+      "label_ko": "소나무",
+      "kind": "vegetation"
+    },
+    {
+      "id": "oak_tree",
+      "label_ko": "참나무",
+      "kind": "vegetation"
+    },
+    {
+      "id": "ginkgo_tree",
+      "label_ko": "은행나무",
+      "kind": "vegetation"
+    },
+    {
+      "id": "poplar_tree",
+      "label_ko": "포플러",
+      "kind": "vegetation"
+    }
+  ],
+  "first_batch": [
+    {
+      "material": "smart_asphalt",
+      "stage": "Ruined",
+      "variant": 1,
+      "status": "planned"
+    },
+    {
+      "material": "smart_asphalt",
+      "stage": "Restored",
+      "variant": 1,
+      "status": "planned"
+    },
+    {
+      "material": "composite_paving",
+      "stage": "Ruined",
+      "variant": 1,
+      "status": "planned"
+    },
+    {
+      "material": "composite_paving",
+      "stage": "Restored",
+      "variant": 1,
+      "status": "planned"
+    }
+  ],
+  "deliveries": [
+    {
+      "material": "smart_asphalt",
+      "stage": "Ruined",
+      "variant": 1,
+      "status": "ready",
+      "quality": "pilot_not_photometric",
+      "maps": {
+        "basecolor": "SimpleGame/Assets/Background/Materials/smart_asphalt/ruined/v01/basecolor.png",
+        "normal": "SimpleGame/Assets/Background/Materials/smart_asphalt/ruined/v01/normal.png",
+        "roughness": "SimpleGame/Assets/Background/Materials/smart_asphalt/ruined/v01/roughness.png"
+      }
+    },
+    {
+      "material": "smart_asphalt",
+      "stage": "Restored",
+      "variant": 1,
+      "status": "ready",
+      "quality": "pilot_not_photometric",
+      "maps": {
+        "basecolor": "SimpleGame/Assets/Background/Materials/smart_asphalt/restored/v01/basecolor.png",
+        "normal": "SimpleGame/Assets/Background/Materials/smart_asphalt/restored/v01/normal.png",
+        "roughness": "SimpleGame/Assets/Background/Materials/smart_asphalt/restored/v01/roughness.png"
+      }
+    },
+    {
+      "material": "composite_paving",
+      "stage": "Ruined",
+      "variant": 1,
+      "status": "ready",
+      "quality": "pilot_not_photometric",
+      "maps": {
+        "basecolor": "SimpleGame/Assets/Background/Materials/composite_paving/ruined/v01/basecolor.png",
+        "normal": "SimpleGame/Assets/Background/Materials/composite_paving/ruined/v01/normal.png",
+        "roughness": "SimpleGame/Assets/Background/Materials/composite_paving/ruined/v01/roughness.png"
+      }
+    },
+    {
+      "material": "composite_paving",
+      "stage": "Restored",
+      "variant": 1,
+      "status": "ready",
+      "quality": "pilot_not_photometric",
+      "maps": {
+        "basecolor": "SimpleGame/Assets/Background/Materials/composite_paving/restored/v01/basecolor.png",
+        "normal": "SimpleGame/Assets/Background/Materials/composite_paving/restored/v01/normal.png",
+        "roughness": "SimpleGame/Assets/Background/Materials/composite_paving/restored/v01/roughness.png"
+      }
+    }
+  ],
+  "implementation_status": {
+    "independent_material_loader": true,
+    "authored_normal_roughness_maps": true,
+    "restoration_appearance_binding": "preview_only_manual",
+    "overlay_renderer": false,
+    "water_shader_upgrade": false,
+    "full_world_integration": false
+  },
+  "single_material_per_image": true
+}
