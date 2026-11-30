@@ -48,6 +48,7 @@ __pycache__/
 /start-blender.cmd
 /art/blender/*.blend[0-9]*
 /Debug/monitoring-test.json
+/Release/**/chrome-[0-9]*/
 /Debug/glfw3.dll
 /Release/glfw3.dll
 /x64/Debug/glfw3.dll

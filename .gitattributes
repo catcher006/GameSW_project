@@ -12,3 +12,11 @@
 art/blender/*.blend filter=lfs diff=lfs merge=lfs -text
 art/exports/**/*.glb filter=lfs diff=lfs merge=lfs -text
 SimpleGame/Assets/Models/**/*.lfbm filter=lfs diff=lfs merge=lfs -text
+Debug/**/*.lfbm filter=lfs diff=lfs merge=lfs -text
+Release/**/*.lfbm filter=lfs diff=lfs merge=lfs -text
+x64/**/*.lfbm filter=lfs diff=lfs merge=lfs -text
+artifacts/**/*.lfbm filter=lfs diff=lfs merge=lfs -text
+artifacts/**/*.blend filter=lfs diff=lfs merge=lfs -text
+artifacts/**/*.blend1 filter=lfs diff=lfs merge=lfs -text
+artifacts/**/*.glb filter=lfs diff=lfs merge=lfs -text
+artifacts/**/*.zip filter=lfs diff=lfs merge=lfs -text
