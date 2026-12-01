@@ -1,5 +1,6 @@
 #pragma once
 #include "WorldLayout.h"
+#include "DayLighting.h"
 #include "PlayerAnimation.h"
 
 #include <array>
@@ -24,7 +25,7 @@ public:
 	void Resize(int width,int height);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed,
-        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::Rebuild);
+        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::Rebuild,bool expandPopulation=true);
 	~PrototypeWorld();
 	uint32_t GetWorldSeed() const { return m_WorldSeed; }
     std::array<int,2> BackgroundPilotLocation() const { return {{m_BackgroundPilotX,m_BackgroundPilotY}}; }
@@ -46,7 +47,7 @@ public:
 	void Interact(bool conversationOnly=false);
 	std::wstring GetInteractionPrompt() const;
 	void HelpResident(bool parts=false);
-    void EatCrop();
+    void EatCrop(int food=5);
     void ToggleSleep();
     bool IsSleeping() const { return m_Sleeping; }
     void ExchangeCrop(bool request);
@@ -115,11 +116,15 @@ private:
 		int relationship=0;
 		int personalKnowledge=0;
 		int workDone=0;
-        float machineRecovery=0.f;
+        float machineRecovery=0.f, gaitPhase=0.f, stepDistance=0.f;
+        int facing=0;
+        bool walking=false;
         int carriedCrops=0, workDestination=-1;
         std::array<int,17> belongings{};
-        int home=-1, field=-1, meals=0, personalCrates=0, pantry=0;
-        float nextMeal=90.f;
+        int home=-1, field=-1, foodSupply=-1, meals=0, personalCrates=0, pantry=0;
+        static constexpr float MealHunger=DayLighting::SecondsPerDay/2.f;
+        float hunger=0.f;
+        int mealsToday=0;
         std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
         bool crateOrderPending=false;
@@ -287,13 +292,23 @@ private:
     std::string WorkSiteAddress(int index) const;
     void RegisterCropBox(int index,bool select=false);
     std::unordered_map<int,std::array<int,17>> m_PlayerLockers;
-    void UpdateFoodWork(ResidentNpc& npc);
+    void InitializeResidentFood(size_t first);
+    void EatResidentMeal(ResidentNpc& npc);
+    bool UpdateFoodWork(ResidentNpc& npc);
     bool AtWorkStation(ResidentNpc& npc,int destination);
     enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
-    WorkshopStage m_WorkshopStage=WorkshopStage::Idle;
-    bool HasWorkshopStock() const;
-    void UpdatePoweredWork(ResidentNpc& npc);
-    std::string PoweredWorkshopNote() const;
+    struct CityWorkshop {
+        int site=-1, worker=-1;
+        WorkshopStage stage=WorkshopStage::Idle;
+        bool heard=false;
+    };
+    std::array<CityWorkshop,10> m_CityWorkshops{};
+    void AssignCityWorkshops();
+    int PlayerCity() const;
+    int WorkshopCityAt(int site) const;
+    bool HasDrill() const;
+    void UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop);
+    std::string PoweredWorkshopNote(int city) const;
     void FinishResidentWork(ResidentNpc& npc);
     mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
     std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20) const;
@@ -302,13 +317,21 @@ private:
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
     enum class GuardState { Idle, Warning, Pursuit, Windup, Recovering };
     static constexpr int PlayerTarget=-1, NoTarget=-2;
-    int m_GuardTarget=NoTarget; // Nonnegative values are resident indices.
-    GuardState m_GuardState=GuardState::Idle;
-    float m_GuardTimer=0.f, m_GuardOffset=0.f;
-    WalkTile m_GuardHome{}, m_GuardApproach{};
-    void PlaceSupplyGuard();
-    std::array<float,2> SupplyGuardPosition() const;
-    void UpdateSupplyGuard(float dt);
+    struct DistrictGuard {
+        int district=-1,target=NoTarget;
+        GuardState state=GuardState::Idle;
+        float timer=0.f,offset=0.f;
+        WalkTile home{},approach{};
+        bool patrol=false, outbound=true, facingRight=true;
+        float treadPhase=0.f;
+        ActorId actor=0;
+        std::array<float,2> Position() const;
+    };
+    std::vector<DistrictGuard> m_Guards;
+    void PlaceSupplyGuards();
+    void ExpandDistrictPopulation();
+    size_t m_OriginalResidents=0;
+    void UpdateSupplyGuard(DistrictGuard& guard,float dt);
     WalkTile m_WaterPoint{};
     int m_WaterServings=8;
     bool m_WaterInspected=false;
@@ -344,8 +367,7 @@ private:
 	std::vector<Village> m_Villages;
 	int m_PublicKnowledge=0;
 	int m_PlayerDiscovery=0;
-    bool m_HeardWorkshopDriveReport=false;
-    std::string WorkshopResearchNote() const;
+    std::string WorkshopResearchNote(int city) const;
 	std::vector<ActorId> m_FacilityActors;
 	std::vector<Terrain> m_Terrain;
 	std::vector<unsigned char> m_RailTiles;
@@ -399,11 +421,11 @@ private:
 	bool CanTalkToResident(const ResidentNpc& npc,float distance) const;
 	int FindNearbyResident() const;
 	int FindNearbyItem() const;
-	bool IsNearWeaponShop() const;
-	bool IsBossInRange(float range) const;
+	bool IsNearEquipmentCache() const;
+	int NearestGuard(float range) const;
 	void AddCombatExperience(float amount);
 	void AddSurvivalExperience(float amount);
-	void DamageBoss(float damage, const char* action);
+	void InterruptGuard(int index,float power);
 	float PerspectiveScale(float worldX, float worldY) const;
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;
@@ -458,9 +480,8 @@ private:
     bool StreetPropAt(int tileX,int tileY,StreetPropSpec* result) const;
     int FuturePropStateAt(int x,int y) const;
 	void DrawStreetProp(int tileX, int tileY, float screenX, float screenY, float elapsedSeconds);
-	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player = false);
+	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player = false,float gaitPhase=0.f);
 	void DrawLevelObject(int kind, int index, float elapsedSeconds);
-	void DrawHud(float elapsedSeconds);
 	void PrintGeneratedNpcDialogue(int npc);
 	void SetDialogue(const std::string& utf8Text);
 
@@ -470,9 +491,7 @@ private:
 	Renderer* m_Renderer = nullptr;
 	SceneGraph m_SceneGraph;
 	ActorId m_PlayerActor = 0;
-	ActorId m_WeaponShopActor = 0;
-	ActorId m_BossActor = 0;
-    ActorId m_GuardActor = 0;
+	ActorId m_EquipmentCacheActor = 0;
 	std::vector<ActorId> m_ResidentActors;
 	std::array<ActorId, 8> m_LootActors = {{}};
 	int m_WindowWidth = 0;
@@ -501,9 +520,6 @@ private:
 	bool m_HasGun = false;
 	bool m_Reloading = false;
 	float m_ReloadRemaining = 0.f;
-	float m_BossHealth = 260.f;
-	float m_BossAttackCooldown = 0.f;
-	bool m_BossDefeated = false;
 	bool m_MoveLeft = false;
 	bool m_MoveRight = false;
 	bool m_MoveUp = false;
@@ -521,6 +537,9 @@ private:
 	size_t m_DialoguePage = 0;
 	float m_DialogueRemaining = 0.f;
 	bool m_InspectionPanel = false;
+    bool m_BagOpen=false;
+    int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
+    unsigned m_BagRevision=0;
 	std::vector<ResidentNpc> m_Residents;
 	std::array<LootItem, 8> m_Loot =
 	{{

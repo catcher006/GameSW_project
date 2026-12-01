@@ -14,6 +14,11 @@ inline Point Mix(Point a,Point b,float t) {
     return CameraProjection::Add(CameraProjection::Scale(a,1-t),CameraProjection::Scale(b,t));
 }
 inline float Wrap(float hour) { float h=std::fmod(hour,24.f);return h<0?h+24:h; }
+// The game starts at 14:00. Rendering and resident schedules share this clock.
+constexpr float WorldStartHour=14.f, SecondsPerHour=50.f;
+constexpr float SecondsPerDay=24.f*SecondsPerHour;
+inline float WorldHour(float seconds) { return Wrap(WorldStartHour+seconds/SecondsPerHour); }
+inline float WorldDay(float seconds) { return std::floor((WorldStartHour*SecondsPerHour+seconds)/SecondsPerDay); }
 struct Clock {
     float hour=14.f,hoursPerSecond=.2f;
     bool paused=false;

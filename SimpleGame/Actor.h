@@ -9,8 +9,7 @@ enum class ActorType
 	Player,
 	Resident,
 	Loot,
-	WeaponShop,
-	Boss,
+	EquipmentCache,
 	Facility,
     MachineEnemy,
 };

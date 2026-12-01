@@ -1,3 +1,4 @@
+#include "../SimpleGame/ScreenScale.h"
 #include <crtdbg.h>
 #include <Windows.h>
 #include <algorithm>
@@ -13,19 +14,26 @@
 #include "../SimpleGame/PrototypeWorld.h"
 #include "../SimpleGame/BuildingInterior.h"
 #include "../SimpleGame/FacilityBalance.h"
+#include "../SimpleGame/ItemArt.h"
 
 using WorldContent::FacilityType;
 using WorldContent::TypeId;
 
 struct WorldExplorationTests
 {
+    static void RemovePopulationFlag(std::string& data) {
+        const auto start=data.find(' ',data.find(' ')+1)+1;
+        assert(data.at(start)=='0' || data.at(start)=='1');
+        assert(data.at(start+1)==' ');
+        data.erase(start,2);
+    }
     static void CheckLayoutSave() {
         constexpr unsigned seed=20260915;
         const std::wstring path=L"Debug/layout-save-"+std::to_wstring(GetCurrentProcessId())+L".tmp";
         size_t legacyCount=0;
         int locker=0,x=0,y=0;
         {
-            PrototypeWorld old(nullptr,1280,720,seed,WorldContent::LayoutVersion::Original);
+            PrototypeWorld old(nullptr,1280,720,seed,WorldContent::LayoutVersion::Original,false);
             legacyCount=old.m_Buildings.size();
             locker=int(old.m_Facilities.size()+legacyCount-1);
             x=old.m_Buildings.back().x;y=old.m_Buildings.back().y;
@@ -38,6 +46,7 @@ struct WorldExplorationTests
             std::ifstream input(path,std::ios::binary);
             std::string header,data;
             std::getline(input,header);std::getline(input,data);input.close();
+            RemovePopulationFlag(data);
             const std::string prefix=std::to_string(seed)+" 0 ";
             assert(data.compare(0,prefix.size(),prefix)==0);
             data.erase(prefix.size()-2,2);
@@ -52,12 +61,12 @@ struct WorldExplorationTests
             assert(old->m_PlayerLockers.at(locker)[0]==7);
             if(reload==0) assert(old->SaveGame(path));
         }
-        for(int version:{12,13,14}) {
-            const auto layout=static_cast<WorldContent::LayoutVersion>(version-11);
+        for(int version:{12,13,14,15,16}) {
+            const auto layout=static_cast<WorldContent::LayoutVersion>((std::min)(4,version-11));
             const int retired=TypeId(version==12?FacilityType::SharedResidence:version==13?FacilityType::TradeMarket:FacilityType::DetachedResidence);
             int index=-1;
             {
-                PrototypeWorld previous(nullptr,1280,720,seed,layout);
+                PrototypeWorld previous(nullptr,1280,720,seed,layout,false);
                 for(int i=0;i<int(previous.m_Buildings.size());++i)
                     if(previous.m_Buildings[i].appearance==retired) {index=i;break;}
                 assert(index>=0);
@@ -69,16 +78,31 @@ struct WorldExplorationTests
                     }));
                 }
                 previous.m_Buildings[index].inspected=true;
+                previous.m_CityWorkshops[previous.m_StartCity].stage=PrototypeWorld::WorkshopStage::Powered;
+                previous.m_CityWorkshops[previous.m_StartCity].heard=true;
                 assert(previous.SaveGame(path));
             }
             {
-                std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);
-                file<<"REASCEND-"<<version;
+                std::ifstream input(path,std::ios::binary);
+                std::string header,data;
+                std::getline(input,header); std::getline(input,data);
+                RemovePopulationFlag(data);
+                if(version==16) { std::string regions; std::getline(input,regions); data+="\n"+regions; }
+                input.close();
+                uint32_t hash=2166136261u;
+                for(unsigned char c:data) hash=(hash^c)*16777619u;
+                std::ofstream file(path,std::ios::binary);
+                file<<"REASCEND-"<<version<<" "<<hash<<"\n"<<data;
                 assert(file.good());
             }
             for(int load=0;load<2;++load) {
                 auto previous=PrototypeWorld::LoadGame(path,nullptr,1280,720);
-                assert(previous && previous->m_Layout==layout);
+                assert(previous && previous->m_Layout==layout && previous->m_Residents.size()>previous->m_OriginalResidents && previous->m_Guards.size()==87);
+                for(int city=0;city<10;++city) {
+                    const auto& shop=previous->m_CityWorkshops[city];
+                    assert(shop.heard==(city==previous->m_StartCity));
+                    assert(shop.stage==(city==previous->m_StartCity?PrototypeWorld::WorkshopStage::Powered:PrototypeWorld::WorkshopStage::Idle));
+                }
                 const auto& parcel=previous->m_Buildings.at(index);
                 assert(parcel.appearance==retired && parcel.inspected);
                 if(load==0) assert(previous->SaveGame(path));
@@ -747,25 +771,25 @@ struct WorldExplorationTests
         if(partsFirst) supply(); else research();
         reload();
         for(int i=0;i<60;++i) w->Update(.25f);
-        assert(w->m_WorkshopStage==Stage::ShaftOrdered);
+        assert(w->m_CityWorkshops[w->m_StartCity].stage==Stage::ShaftOrdered);
         if(partsFirst) research(); else supply();
         const auto original=w->m_PlayerLockers[shop];
         const auto parts=w->m_Residents[worker].belongings;
         auto waitFor=[&](Stage stage) {
-            for(int i=0;i<1200 && w->m_WorkshopStage!=stage;++i) w->Update(.25f);
-            assert(w->m_WorkshopStage==stage && w->m_Residents[worker].personalKnowledge>0);
+            for(int i=0;i<1200 && w->m_CityWorkshops[w->m_StartCity].stage!=stage;++i) w->Update(.25f);
+            assert(w->m_CityWorkshops[w->m_StartCity].stage==stage && w->m_Residents[worker].personalKnowledge>0);
         };
         waitFor(Stage::ShaftReady);
         assert(w->m_Residents[worker].belongings[2]==parts[2]-1 && w->m_Residents[worker].belongings[11]==parts[11]-1);
         reload(); enter(shop);
         if(!partsFirst) {
             w->OperatePoweredWorkshop();
-            assert(w->m_WorkshopStage==Stage::ShaftReady && w->m_PlayerLockers[shop][10]==original[10]);
+            assert(w->m_CityWorkshops[w->m_StartCity].stage==Stage::ShaftReady && w->m_PlayerLockers[shop][10]==original[10]);
             gather(16,1); enter(shop); w->StoreResources();
         }
         const int cells=w->m_PlayerLockers[shop][16];
         w->OperatePoweredWorkshop(); w->OperatePoweredWorkshop();
-        assert(w->m_WorkshopStage==Stage::Powered && w->m_PlayerLockers[shop][10]==original[10]-1 &&
+        assert(w->m_CityWorkshops[w->m_StartCity].stage==Stage::Powered && w->m_PlayerLockers[shop][10]==original[10]-1 &&
                w->m_PlayerLockers[shop][16]==cells-1);
         enter(mine); w->DrillBedrock();
         assert(!w->m_Resources[3]);
@@ -773,7 +797,7 @@ struct WorldExplorationTests
         assert(w->m_Residents[worker].belongings[2]==parts[2]-2 && w->m_Residents[worker].belongings[11]==parts[11]-2);
         enter(shop); w->OperatePoweredWorkshop();
         reload(); enter(mine);
-        assert(w->m_WorkshopStage==Stage::DrillCollected && !w->m_HasGatheringTool);
+        assert(w->m_CityWorkshops[w->m_StartCity].stage==Stage::DrillCollected && !w->m_HasGatheringTool);
         w->GatherResource();
         assert(!w->m_Resources[3]);
         w->DrillBedrock();
@@ -786,6 +810,143 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: powered workshop, resident-built drill and bedrock, seed "<<seed
                  <<(partsFirst?" parts first":" knowledge first")<<std::endl;
+    }
+
+    static void CheckDistrictLife(unsigned seed)
+    {
+        using Stage=PrototypeWorld::WorkshopStage;
+        using State=PrototypeWorld::GuardState;
+        auto w=std::make_unique<PrototypeWorld>(nullptr,1280,720,seed);
+        std::array<int,29> guards{};
+        for(const auto& guard:w->m_Guards) {
+            ++guards.at(guard.district);
+            const auto point=guard.Position();
+            assert(w->MonitoringDistrictAt(point[0],point[1])==guard.district && w->CanWalk(point[0],point[1]));
+            assert(w->m_SceneGraph.FindActor(guard.actor)->GetType()==ActorType::MachineEnemy);
+        }
+        for(int count:guards) assert(count==3);
+        assert(w->m_Residents.size()>=w->m_OriginalResidents*3);
+        std::cout<<"Population seed "<<seed<<": "<<w->m_Residents.size()<<" residents, "<<w->m_Guards.size()<<" guards"<<std::endl;
+        const auto remote=std::find_if(w->m_Guards.begin(),w->m_Guards.end(),[&](const auto& guard) {
+            return w->MonitoringCityForDistrict(guard.district)!=w->m_StartCity;
+        });
+        assert(remote!=w->m_Guards.end());
+        const int remoteIndex=int(remote-w->m_Guards.begin());
+        w->m_PlayerX=float(remote->home[0]); w->m_PlayerY=float(remote->home[1]);
+        for(int n=0;n<30 && remote->state!=State::Windup;++n) w->UpdateSupplyGuard(*remote,.1f);
+        assert(remote->state==State::Windup && remote->target==PrototypeWorld::PlayerTarget);
+        w->BlockSupplyGuard();
+        assert(remote->state==State::Recovering);
+
+        w->m_HasKnife=true;
+        const float stamina=w->m_Stamina;
+        w->MeleeAttack();
+        assert(w->m_Stamina<stamina && remote->state==State::Recovering && remote->target==PrototypeWorld::PlayerTarget);
+        const auto cache=w->m_SceneGraph.FindActor(w->m_EquipmentCacheActor);
+        assert(cache && cache->GetType()==ActorType::EquipmentCache);
+        w->m_PlayerX=cache->GetWorldX(); w->m_PlayerY=cache->GetWorldY();
+        w->m_SceneGraph.Cull(w->m_PlayerX,w->m_PlayerY,16,1);
+        w->Pickup();
+        assert(w->m_HasGun);
+
+        auto visitShop=[&](int site) {
+            w->m_Interior={};
+            if(site<int(w->m_Facilities.size())) StandAtFacility(*w,site);
+            else {
+                const int index=site-int(w->m_Facilities.size());
+                const auto& b=w->m_Buildings.at(index);
+                w->m_Interior={ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.x,b.y,b.facingX,b.facingY,index,false};
+                w->m_PlayerX=float(b.x); w->m_PlayerY=float(b.y);
+            }
+            assert(w->CurrentWorkSite()==site);
+        };
+        wchar_t directory[MAX_PATH],path[MAX_PATH];
+        assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"rgn",0,path));
+        auto reload=[&] {
+            assert(w->SaveGame(path));
+            w.reset();
+            w=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+            assert(w);
+        };
+        for(const auto& shop:w->m_CityWorkshops) {
+            if(shop.site<int(w->m_Facilities.size())) continue;
+            const int site=shop.site;
+            visitShop(site);
+            w->StudyFacility();
+            reload();
+            const auto& parcel=w->m_Buildings[site-w->m_Facilities.size()];
+            assert(parcel.studied && !parcel.inspected);
+            break;
+        }
+        int replacement=-1;
+        for(int n=1;n<=10;++n) {
+            const int city=(w->m_StartCity+n)%10;
+            auto& shop=w->m_CityWorkshops[city];
+            assert(shop.worker>=0 && shop.site>=0 && shop.stage==Stage::Idle);
+            int worker=shop.worker;
+            assert(w->m_Residents[worker].village==city && w->MonitoringCityForDistrict(w->GetWorkSite(shop.site).district)==city);
+            VisitResident(*w,worker);
+            w->Interact(true);
+            assert(shop.heard);
+            visitShop(shop.site);
+            assert(w->PlayerCity()==city);
+            w->ShowJournal();
+            assert(Text(*w).find(L"공방 동력 단서")!=std::wstring::npos);
+            w->StudyFacility(); w->InspectFacility(); w->PioneerKnowledge();
+            assert(w->m_PlayerDiscovery==1);
+            w->OperatePoweredWorkshop();
+            assert(shop.stage==Stage::ShaftOrdered);
+            if(n==1) {
+                for(int i=0;i<int(w->m_Residents.size());++i) {
+                    const auto& npc=w->m_Residents[i];
+                    if(i==worker || npc.village!=city || npc.home<0 || npc.personalKnowledge>0) continue;
+                    if(w->VillagePath(w->GetWorkSite(npc.home).access,w->GetWorkSite(shop.site).access).empty()) continue;
+                    worker=replacement=i; break;
+                }
+                assert(replacement>=0);
+            }
+            VisitResident(*w,worker);
+            // Older games allowed teaching a local before the city had an operator.
+            if(n==1 && seed==7) w->m_Residents[worker].personalKnowledge=w->m_PlayerDiscovery;
+            w->ShareKnowledge();
+            assert(shop.worker==worker && w->m_Residents[worker].personalKnowledge==1);
+            w->m_Resources[2]=2; w->m_Resources[11]=2;
+            w->HelpResident(true); w->HelpResident(true);
+            visitShop(shop.site);
+            w->m_Resources[10]=1; w->m_Resources[16]=1;
+            w->StoreResources();
+            assert(w->m_PlayerLockers.at(shop.site)[10]==1 && w->m_PlayerLockers.at(shop.site)[16]==1);
+            if(n==1) assert(w->m_CityWorkshops[w->m_StartCity].stage==Stage::Idle);
+        }
+        reload();
+        assert(w->m_CityWorkshops[(w->m_StartCity+1)%10].worker==replacement);
+        assert(w->m_Guards[remoteIndex].state==State::Recovering && w->m_Guards[remoteIndex].target==PrototypeWorld::PlayerTarget);
+        auto waitForAll=[&](Stage stage) {
+            for(int n=0;n<6000;++n) {
+                if(std::all_of(w->m_CityWorkshops.begin(),w->m_CityWorkshops.end(),[&](const auto& shop){return shop.stage==stage;})) return;
+                w->Update(.25f);
+            }
+            for(int city=0;city<10;++city) {
+                const auto& shop=w->m_CityWorkshops[city];
+                if(shop.stage!=stage) std::cerr<<"City "<<city<<" stage "<<int(shop.stage)<<" expected "<<int(stage)<<std::endl;
+            }
+            assert(false);
+        };
+        waitForAll(Stage::ShaftReady);
+        for(const auto& shop:w->m_CityWorkshops) {
+            visitShop(shop.site);
+            w->OperatePoweredWorkshop();
+            assert(shop.stage==Stage::Powered && w->m_PlayerLockers.at(shop.site)[10]==0 && w->m_PlayerLockers.at(shop.site)[16]==0);
+        }
+        reload();
+        waitForAll(Stage::DrillReady);
+        for(const auto& shop:w->m_CityWorkshops) {
+            visitShop(shop.site);
+            w->OperatePoweredWorkshop();
+            assert(shop.stage==Stage::DrillCollected && w->HasDrill());
+        }
+        DeleteFileW(path);
+        std::cout<<"PASS: 87 district guards, remote block and restore, 10 local workshops taught, powered and drills collected, seed "<<seed<<std::endl;
     }
 
     static void CheckFoodProduction(uint32_t seed=20260915u)
@@ -804,6 +965,7 @@ struct WorldExplorationTests
             w.m_SceneGraph.FindActor(w.m_ResidentActors[&npc-w.m_Residents.data()])->SetPosition(npc.worldX,npc.worldY);
             w.m_SceneGraph.Cull(npc.worldX,npc.worldY,16,1);
         };
+        a.foodSupply=-1; // No local packaged food: harvest edible crops instead.
         approach(a,a.field);
         w.UpdateFoodWork(a);
         const int harvest=a.belongings[5];assert(harvest>=2 && !b.belongings[5]);
@@ -812,12 +974,164 @@ struct WorldExplorationTests
         approach(b,b.home);
         w.ExchangeCrop(false);
         assert(b.belongings[5]==1 && !w.m_Resources[5]);
-        w.UpdateFoodWork(b);
-        assert(b.meals==1 && !b.belongings[5] && !a.meals && a.belongings[5]==harvest-1);
+        b.hunger=PrototypeWorld::ResidentNpc::MealHunger;
+        w.EatResidentMeal(b);
+        assert(!b.meals && !b.belongings[5] && !a.meals && a.belongings[5]==harvest-1);
         w.m_Resources[5]=1;w.m_Stamina=50.f;w.EatCrop();
         assert(w.m_Stamina>50.f && !w.m_Resources[5]);
-        std::cout<<"PASS: independent homes, real harvest, individual handover, cooking and eating"<<std::endl;
+        std::cout<<"PASS: independent homes, real harvest, individual handover and eating without cooking"<<std::endl;
     }
+    static void CheckResidentMealsAndGuards()
+    {
+        using State=PrototypeWorld::GuardState;
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915);
+        const auto resident=std::find_if(world->m_Residents.begin(),world->m_Residents.end(),
+            [](const PrototypeWorld::ResidentNpc& n){return n.foodSupply>=0;});
+        assert(resident!=world->m_Residents.end());
+        const int id=int(resident-world->m_Residents.begin()),city=resident->village;
+        // Keep this resident's progress observable independently of other workers.
+        for(auto& n:world->m_Residents) n.role=0;
+        resident->role=2;
+        auto standAt=[&](int site) {
+            auto& n=world->m_Residents[id];
+            const auto p=world->GetWorkSite(site).access;
+            n.worldX=n.goalX=float(p[0]);n.worldY=n.goalY=float(p[1]);
+            n.workRoute.clear();n.rethinkAt=0.f;n.interior={};
+        };
+        auto tickAt=[&](float seconds){world->m_WorldSeconds=seconds-.25f;world->Update(.25f);};
+        auto& n=*resident;
+        n.crateOrderPending=true;n.crateWorkshop=world->m_CityWorkshops[city].site;
+        n.belongings[0]=0;n.workDone=2;
+        standAt(n.foodSupply);
+        auto& stock=world->m_Facilities[n.foodSupply].stock;
+        const int before=stock.resourceTaken;
+        tickAt(100.f);
+        assert(n.meals>=2 && stock.resourceTaken==before+n.meals && n.crateOrderPending);
+        assert(n.workDone==3 && world->m_Villages[city].improvements==1);
+        const int idleSite=world->m_CityWorkshops[city].worker==id?n.crateWorkshop:n.home;
+        standAt(idleSite);
+        for(int i=0;i<100;++i) world->Update(.25f);
+        assert(n.workDone==3 && world->m_Villages[city].improvements==1);
+
+        constexpr float hungry=PrototypeWorld::ResidentNpc::MealHunger;
+        auto& other=world->m_Residents[(id+1)%world->m_Residents.size()];
+        n.meals=8;other.meals=8;n.hunger=other.hunger=hungry-.29f;
+        n.walking=true;other.walking=false;
+        tickAt(181.f); // 17:37. Moving expends more energy than waiting.
+        assert(n.meals==7 && n.mealsToday==1 && n.crateOrderPending);
+        assert(other.meals==8 && other.mealsToday==0);
+        world->Update(.25f);assert(other.meals==7 && other.mealsToday==1);
+        tickAt(300.f);assert(n.meals==7); // 20:00 alone doesn't trigger a meal.
+        n.hunger=hungry;tickAt(402.f);assert(n.meals==6 && n.mealsToday==2);
+        n.hunger=hungry;
+        wchar_t directory[MAX_PATH],path[MAX_PATH];
+        assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"eat",0,path));
+        assert(world->SaveGame(path));
+        world=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(world);
+        auto& restored=world->m_Residents[id];
+        assert(restored.crateOrderPending && restored.meals==6 && restored.mealsToday==2 && restored.hunger==hungry);
+        tickAt(499.75f);assert(restored.meals==6 && restored.mealsToday==2);
+        restored.meals=0;restored.belongings[5]=0;restored.machineRecovery=1.f;
+        tickAt(500.f); // Midnight resets the allowance even while recovering.
+        assert(!restored.mealsToday && restored.hunger==hungry);
+        restored.machineRecovery=0.f;
+        world->EatResidentMeal(restored);assert(!restored.mealsToday && restored.hunger==hungry);
+        restored.meals=3;tickAt(531.f);assert(restored.meals==2 && restored.mealsToday==1);
+        tickAt(900.f);assert(restored.meals==2); // 08:00 alone doesn't trigger a meal.
+        standAt(restored.crateWorkshop);restored.belongings[0]=4;
+        world->Update(.25f);
+        assert(!restored.crateOrderPending && !restored.belongings[0] && restored.personalCrates==1);
+
+        auto& guard=world->m_Guards.front();
+        guard.offset=0;guard.target=id;guard.state=State::Recovering;guard.timer=.25f;
+        world->m_PlayerX=float(guard.home[0]);world->m_PlayerY=float(guard.home[1]);
+        world->UpdateSupplyGuard(guard,.25f);
+        assert(guard.state==State::Recovering);
+        world->UpdateSupplyGuard(guard,.01f);
+        assert(guard.target==PrototypeWorld::PlayerTarget && guard.state==State::Warning && guard.timer==1.5f);
+        world->UpdateSupplyGuard(guard,1.25f);assert(guard.state==State::Warning);
+        world->UpdateSupplyGuard(guard,.25f);assert(guard.state==State::Windup);
+        // Reconstruct a v17 save made after the second scheduled meal of day 1.
+        world->m_WorldSeconds=1550.f;
+        for(auto& npc:world->m_Residents) npc.hunger=300.f;
+        restored.hunger=2100.f; // The v17 slot held the next deadline, not appetite.
+        assert(world->SaveGame(path));
+        {
+            std::ifstream input(path,std::ios::binary);
+            std::string header,data,regions;
+            std::getline(input,header);std::getline(input,data);std::getline(input,regions);input.close();
+            RemovePopulationFlag(data);
+            data+="\n"+regions;
+            uint32_t checksum=2166136261u;
+            for(unsigned char c:data) checksum=(checksum^c)*16777619u;
+            std::ofstream(path,std::ios::binary)<<"REASCEND-17 "<<checksum<<'\n'<<data;
+        }
+        world=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        DeleteFileW(path);assert(world);
+        assert(world->m_Residents[id].mealsToday==2 && world->m_Residents[id].hunger==50.f);
+        std::cout<<"PASS: wood-starved order, portable rations, individual hunger, two-meal cap and v17/v18 reload, productive vs idle development and new-target warning"<<std::endl;
+    }
+
+    static void CheckStreetEncounters()
+    {
+        PrototypeWorld w(nullptr,1280,720,20260915);
+        std::set<size_t> residents,machines;
+        std::set<int> districts;
+        for(size_t i=0;i<w.m_OriginalResidents;++i) {
+            const auto& npc=w.m_Residents[i];
+            if(!districts.insert(w.GetWorkSite(npc.home).district).second) continue;
+            auto route=w.VillagePath(w.GetWorkSite(npc.home).access,w.GetWorkSite(npc.field).access);
+            if(route.empty()) route=w.VillagePath(w.GetWorkSite(npc.home).access,w.GetWorkSite(npc.field).access,100);
+            assert(!route.empty());
+            for(const auto& tile:route) {
+                auto visible=[&](float x,float y) {
+                    if(std::hypot(x-tile[0],y-tile[1])>3.f) return false;
+                    for(int n=1;n<=12;++n)
+                        if(!w.CanWalk(tile[0]+(x-tile[0])*n/12.f,tile[1]+(y-tile[1])*n/12.f)) return false;
+                    return true;
+                };
+                for(size_t r=0;r<w.m_Residents.size();++r)
+                    if(visible(w.m_Residents[r].worldX,w.m_Residents[r].worldY)) residents.insert(r);
+                for(size_t g=0;g<w.m_Guards.size();++g) {
+                    const auto point=w.m_Guards[g].Position();
+                    if(visible(point[0],point[1])) machines.insert(g);
+                }
+            }
+        }
+        const auto oldPeople=std::count_if(residents.begin(),residents.end(),[&](size_t i){return i<w.m_OriginalResidents;});
+        const auto oldGuards=std::count_if(machines.begin(),machines.end(),[&](size_t i){return !w.m_Guards[i].patrol;});
+        std::cout<<"Existing residential-route encounters: "<<oldPeople<<" -> "<<residents.size()<<" residents, "
+                 <<oldGuards<<" -> "<<machines.size()<<" machines"<<std::endl;
+        assert(districts.size()==29 && residents.size()>oldPeople && machines.size()>oldGuards);
+        std::set<size_t> animated,treads;
+        for(int tick=0;tick<64;++tick) {
+            w.Update(.25f);
+            for(size_t i=0;i<w.m_Residents.size();++i)
+                if(w.m_Residents[i].walking && w.m_Residents[i].gaitPhase>0.f) animated.insert(i);
+            for(size_t i=0;i<w.m_Guards.size();++i)
+                if(w.m_Guards[i].patrol && w.m_Guards[i].treadPhase>0.f) treads.insert(i);
+        }
+        assert(animated.size()>29 && treads.size()>=29);
+        wchar_t directory[MAX_PATH],path[MAX_PATH];
+        assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"pop",0,path));
+        assert(w.SaveGame(path));
+        auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        DeleteFileW(path);
+        assert(loaded && loaded->m_Residents.size()==w.m_Residents.size() && loaded->m_Guards.size()==w.m_Guards.size());
+        for(size_t i=w.m_OriginalResidents;i<w.m_Residents.size();++i) {
+            const auto& a=w.m_Residents[i]; const auto& b=loaded->m_Residents[i];
+            assert(a.home==b.home && a.field==b.field && a.belongings==b.belongings &&
+                   a.worldX==b.worldX && a.worldY==b.worldY && a.facing==b.facing && a.gaitPhase==b.gaitPhase);
+        }
+        for(size_t i:treads) {
+            const auto& a=w.m_Guards[i]; const auto& b=loaded->m_Guards[i];
+            assert(a.Position()==b.Position() && a.target==b.target && a.outbound==b.outbound && a.treadPhase==b.treadPhase);
+        }
+        std::cout<<"PASS: 29 home-to-field routes, unique clear encounters within 12m residents "<<oldPeople<<" -> "<<residents.size()
+                 <<", machines "<<oldGuards<<" -> "<<machines.size()<<", animated residents "<<animated.size()<<", moving patrols "<<treads.size()<<std::endl;
+    }
+
     static void CheckAutonomousLife(int seconds=600)
     {
         PrototypeWorld world(nullptr,1280,720,20260915u);
@@ -826,7 +1140,7 @@ struct WorldExplorationTests
             world.Update(.25f);
             for(int i=0;i<int(world.m_Residents.size());++i) {
                 const auto& resident=world.m_Residents[i];
-                if(!resident.meals || !fed.insert(i).second) continue;
+                if(!resident.mealsToday || !fed.insert(i).second) continue;
                 districts.insert(world.GetWorkSite(resident.home).district);
             }
         }
@@ -873,7 +1187,7 @@ struct WorldExplorationTests
                     reload();
                 }
                 assert(w->m_Facilities[shop].inspected==seen[0] && w->m_Facilities[shop].studied==seen[1]);
-                assert(w->m_HeardWorkshopDriveReport==seen[2]);
+                assert(w->m_CityWorkshops[w->m_StartCity].heard==seen[2]);
                 w->ShowJournal();
                 const auto journal=Text(*w);
                 assert((journal.find(L"현장 ·")!=std::wstring::npos)==seen[0]);
@@ -889,7 +1203,7 @@ struct WorldExplorationTests
             assert(w->m_PublicKnowledge==1 && w->m_Residents[worker].personalKnowledge==1);
             if(order.front()==2 && order.back()==0) {
                 reload();
-                assert(w->m_PlayerDiscovery==1 && w->m_PublicKnowledge==1 && w->m_HeardWorkshopDriveReport);
+                assert(w->m_PlayerDiscovery==1 && w->m_PublicKnowledge==1 && w->m_CityWorkshops[w->m_StartCity].heard);
                 assert(w->m_Residents[worker].personalKnowledge==1);
                 for(int i=0;i<300 && !w->m_Residents[worker].personalKnowledge;++i) w->Update(.2f);
                 assert(w->m_Residents[worker].personalKnowledge==1);
@@ -917,17 +1231,19 @@ struct WorldExplorationTests
                 assert(actor && actor->GetType()==ActorType::Resident && actor->IsEnabled());
                 assert(actor->GetWorldX()==w.m_Residents[i].worldX && actor->GetWorldY()==w.m_Residents[i].worldY);
             }
-            const auto* guard=w.m_SceneGraph.FindActor(w.m_GuardActor);
-            const auto guardPos=w.SupplyGuardPosition();
+            const auto* guard=w.m_SceneGraph.FindActor(w.m_Guards.front().actor);
+            const auto guardPos=w.m_Guards.front().Position();
             assert(guard && guard->GetType()==ActorType::MachineEnemy && guard->IsEnabled());
             assert(guard->GetWorldX()==guardPos[0] && guard->GetWorldY()==guardPos[1] && w.CanWalk(guardPos[0],guardPos[1]));
+            const auto populationGuards=w.m_Guards;
             auto fieldPath=w.m_FieldPath;
             w.m_FieldPath.clear();
-            w.PlaceSupplyGuard();
-            assert(w.CanWalk(float(w.m_GuardHome[0]),float(w.m_GuardHome[1])));
-            assert(w.m_GuardHome!=w.m_GuardApproach);
+            w.PlaceSupplyGuards();
+            assert(w.CanWalk(float(w.m_Guards.front().home[0]),float(w.m_Guards.front().home[1])));
+            assert(w.m_Guards.front().home!=w.m_Guards.front().approach);
             w.m_FieldPath.swap(fieldPath);
-            w.PlaceSupplyGuard();
+            w.m_Guards=populationGuards;
+            w.RebuildSceneGraph();
             workshop=w.m_LocalWorkshop; worker=w.m_LocalWorker;
             assert(workshop>=0 && worker>=0 && w.m_LocalField>=0);
             std::cout<<"WALK seed "<<seed<<" field "<<w.m_FieldPath.size()<<" workshop "<<w.m_WorkshopPath.size()<<std::endl;
@@ -960,19 +1276,19 @@ struct WorldExplorationTests
                 }
                 w.SyncSceneActors();
                 auto waitForWindup=[&] {
-                    for(int i=0;i<70 && w.m_GuardState!=State::Windup;++i) w.Update(.1f);
-                    assert(w.m_GuardState==State::Windup);
+                    for(int i=0;i<70 && w.m_Guards.front().state!=State::Windup;++i) w.Update(.1f);
+                    assert(w.m_Guards.front().state==State::Windup);
                 };
                 waitForWindup();
                 const float health=w.m_Health;
                 w.BlockSupplyGuard();
                 for(int i=0;i<15;++i) w.Update(.1f);
-                assert(w.m_Health==health && w.m_GuardState==State::Recovering);
+                assert(w.m_Health==health && w.m_Guards.front().state==State::Recovering);
                 assert(w.SaveGame(name));
                 {
                     auto resumed=PrototypeWorld::LoadGame(name,nullptr,1280,720);
-                    assert(resumed && resumed->m_GuardState==State::Recovering &&
-                           resumed->m_GuardTimer==w.m_GuardTimer && resumed->m_Resources[5]==2);
+                    assert(resumed && resumed->m_Guards.front().state==State::Recovering &&
+                           resumed->m_Guards.front().timer==w.m_Guards.front().timer && resumed->m_Resources[5]==2);
                     auto& npc=resumed->m_Residents[0];
                     // Isolate the resident under attack; other residents have independent field routes.
                     for(size_t other=1;other<resumed->m_Residents.size();++other) {
@@ -990,10 +1306,10 @@ struct WorldExplorationTests
                     npc.interior.model=-1;
                     npc.rethinkAt=resumed->m_WorldSeconds+60.f;
                     resumed->m_PlayerX+=20.f;
-                    for(int tick=0;tick<100 && resumed->m_GuardState!=State::Windup;++tick) resumed->Update(.1f);
-                    assert(resumed->m_GuardState==State::Windup && resumed->m_GuardTarget==0);
+                    for(int tick=0;tick<100 && resumed->m_Guards.front().state!=State::Windup;++tick) resumed->Update(.1f);
+                    assert(resumed->m_Guards.front().state==State::Windup && resumed->m_Guards.front().target==0);
                     resumed->BlockSupplyGuard();
-                    assert(resumed->m_GuardState==State::Windup);
+                    assert(resumed->m_Guards.front().state==State::Windup);
                     for(int tick=0;tick<14;++tick) resumed->Update(.1f);
                     assert(npc.machineRecovery>0.f && resumed->m_Health==health);
                     assert(resumed->SaveGame(name));
@@ -1008,10 +1324,10 @@ struct WorldExplorationTests
                 for(int i=0;i<14;++i) w.Update(.1f);
                 assert(w.m_Health==health-8 && w.m_Resources[5]==2);
                 waitForWindup();
-                assert(w.m_GuardTarget==PrototypeWorld::PlayerTarget);
+                assert(w.m_Guards.front().target==PrototypeWorld::PlayerTarget);
                 // The return trail can lead straight toward the guard. Pick a clear
                 // sidestep away from its raised arm, then rejoin the trail.
-                const auto guardPosition=w.SupplyGuardPosition();
+                const auto guardPosition=w.m_Guards.front().Position();
                 const auto field=w.m_FieldPath.back();
                 auto escape=field;
                 float bestDistance=0.f;
@@ -1025,17 +1341,17 @@ struct WorldExplorationTests
                 }
                 assert(bestDistance>.85f);
                 WalkTile(w,escape,true);
-                for(int tick=0;tick<15 && w.m_GuardState==State::Windup;++tick) w.Update(.1f);
-                assert(w.m_Health==health-8 && w.m_GuardState!=State::Windup);
+                for(int tick=0;tick<15 && w.m_Guards.front().state==State::Windup;++tick) w.Update(.1f);
+                assert(w.m_Health==health-8 && w.m_Guards.front().state!=State::Windup);
                 WalkTile(w,field,true);
                 for(size_t step=1;step<w.m_FieldPath.size();++step)
                     WalkTile(w,w.m_FieldPath[w.m_FieldPath.size()-1-step],step<=3);
-                assert(w.m_Health==health-8 && w.m_GuardTarget!=PrototypeWorld::PlayerTarget);
+                assert(w.m_Health==health-8 && w.m_Guards.front().target!=PrototypeWorld::PlayerTarget);
                 assert(std::hypot(w.m_PlayerX-w.m_StartX,w.m_PlayerY-w.m_StartY)<.003f);
                 std::cout<<"PASS supply trip seed "<<seed<<": drank at tank, gathered 2 crops, blocked strike, "
                          <<"evaded next armed strike on retreat, returned to village with crops"<<std::endl;
             }
-            assert(w.m_GuardTarget!=PrototypeWorld::PlayerTarget && w.m_Resources[5]==2);
+            assert(w.m_Guards.front().target!=PrototypeWorld::PlayerTarget && w.m_Resources[5]==2);
             for(const auto& tile:w.m_WorkshopPath) WalkTile(w,tile);
             assert(w.FindNearbyFacility()==workshop);
             w.CraftCropCrate();
@@ -1121,6 +1437,8 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: supplies, workshop study, crop crates, resident order, two save/load cycles and damaged save rejection\n";
     }
+
+
     static void Run()
     {
         PrototypeWorld w(nullptr,1280,720,20260915u);
@@ -1506,8 +1824,7 @@ struct WorldExplorationTests
         assert(monitor.find("\"hostileTo\":[\"player\"]")!=std::string::npos);
         assert(monitor.find("\"type\":\"knowledge_shared\"")!=std::string::npos);
         std::ofstream("Debug/monitoring-test.json",std::ios::binary) << monitor;
-        w.m_BossDefeated=true;
-        assert(w.GetMonitoringJson().find("\"monsters\":1")!=std::string::npos);
+        assert(w.GetMonitoringJson().find("\"monsters\":87")!=std::string::npos);
         for(int i=0;i<105;++i) w.RecordMonitorEvent(0,"test","bounded history");
         int history=0;for(const auto& event:w.m_MonitorEvents) if(event.city==0) ++history;
         assert(history==100);
@@ -1528,6 +1845,7 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckAutonomousLife(argc==3?std::stoi(argv[2]):600);
         return 0;
     }
+
     if(argc==2 && std::strcmp(argv[1],"--ordinary-workshop")==0) {
         WorldExplorationTests::CheckOrdinaryWorkshop();
         return 0;
@@ -1539,12 +1857,21 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--layout-save")==0) {
         WorldExplorationTests::CheckLayoutSave();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--street-encounters")==0) {
+        WorldExplorationTests::CheckStreetEncounters(); return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"--district-life")==0) {
+        if(argc==2) WorldExplorationTests::CheckDistrictLife(20260915);
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckDistrictLife(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--powered-workshop")==0) {
         WorldExplorationTests::CheckPoweredWorkshop(20260915,true);
         WorldExplorationTests::CheckPoweredWorkshop(42,false);
         return 0;
     }
     if(argc>=2 && std::strcmp(argv[1],"--food-production")==0) {
+        WorldExplorationTests::CheckResidentMealsAndGuards();
         if(argc==2) WorldExplorationTests::CheckFoodProduction();
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckFoodProduction(std::stoul(argv[i]));
         return 0;
@@ -1570,12 +1897,15 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--resident-day [seconds] | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
+    WorldExplorationTests::CheckStreetEncounters();
+    WorldExplorationTests::CheckDistrictLife(20260915);
     WorldExplorationTests::CheckLayoutSave();
     WorldExplorationTests::CheckPoweredWorkshop(20260915,true);
     WorldExplorationTests::CheckPoweredWorkshop(42,false);
     WorldExplorationTests::CheckFoodProduction();
+    WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
     WorldExplorationTests::StarterLoop();
     WorldExplorationTests::CheckOrdinaryWorkshop();

@@ -44,10 +44,13 @@ uint32_t Checksum(const std::string& payload) {
 
 template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
 {
+    // Retired guardian fields occupy these slots in existing saves.
+    float unusedHealth=0.f,unusedCooldown=0.f;
+    bool retired=true;
     a(m_PlayerX,m_PlayerY,m_PlayerFloor,m_PlayerElevation,m_PlayerUsesBuildingSurface,m_PlayerFacing,
       m_Health,m_Stamina,m_Thirst,m_Contamination,m_ExerciseDistance,m_CombatExperience,m_SurvivalExperience,
       m_CombatLevel,m_SurvivalLevel,m_Ammo,m_AmmoReserve,m_WeaponUpgradeLevel,m_HasKnife,m_HasGun,
-      m_Reloading,m_ReloadRemaining,m_BossHealth,m_BossAttackCooldown,m_BossDefeated,m_NpcConversationCount,
+      m_Reloading,m_ReloadRemaining,unusedHealth,unusedCooldown,retired,m_NpcConversationCount,
       m_WorldSeconds,m_GatherReadyAt,m_HasGatheringTool,m_CrateWorkshop,m_PublicKnowledge,m_PlayerDiscovery,
       m_KnowsMorse,m_KnowsEnglish,m_RadioCount,m_MorseCount,m_JournalIndex);
     auto target=[&](InteriorTarget& t) {
@@ -103,34 +106,35 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
     payload<<std::setprecision(std::numeric_limits<float>::max_digits10)<<m_WorldSeed<<' ';
     ProgressArchive archive(payload);
     int layout=static_cast<int>(m_Layout);
-    archive(layout);
+    bool expanded=m_Residents.size()>m_OriginalResidents;
+    archive(layout,expanded);
     bool ok=false;
     if(!path.empty() && ArchiveProgress(archive)) {
         int pumpState=static_cast<int>(m_PumpState);
         archive(m_WaterInspected,m_WaterServings,pumpState,m_PumpReserve);
-        int guard=static_cast<int>(m_GuardState);
-        archive(guard,m_GuardTimer,m_GuardOffset);
-        archive(m_GuardTarget);
+        int guard=static_cast<int>(m_Guards.front().state);
+        archive(guard,m_Guards.front().timer,m_Guards.front().offset);
+        archive(m_Guards.front().target);
         for(auto& npc:m_Residents) archive(npc.machineRecovery);
-        archive(m_HeardWorkshopDriveReport);
+        archive(m_CityWorkshops[m_StartCity].heard);
         for(auto& npc:m_Residents) archive(npc.carriedCrops);
-        int stage=static_cast<int>(m_WorkshopStage);
+        int stage=static_cast<int>(m_CityWorkshops[m_StartCity].stage);
         archive(stage);
         for(auto& site:m_Facilities)
             if(site.type==TypeId(WorldContent::FacilityType::MineralExtractionSorting)) archive(site.bedrockMined);
         int count=0;
-        for(const auto& parcel:m_Buildings) if(parcel.inspected || parcel.crateCount) ++count;
+        for(const auto& parcel:m_Buildings) if(parcel.inspected || parcel.studied || parcel.crateCount) ++count;
         archive(count);
         for(int i=0;i<int(m_Buildings.size());++i) {
             auto& parcel=m_Buildings[i];
-            if(parcel.inspected || parcel.crateCount) archive(i,parcel.x,parcel.y,parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt,parcel.inspected,parcel.crateCount,parcel.storedCrops);
+            if(parcel.inspected || parcel.studied || parcel.crateCount) archive(i,parcel.x,parcel.y,parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt,parcel.inspected,parcel.crateCount,parcel.storedCrops);
         }
         for(int d=0;d<int(m_DistrictStores.size());++d)
             if(d!=WorkshopDistrict()) for(auto& value:m_DistrictStores[d]) archive(value);
         for(auto& village:m_Villages) archive(village.cropBox);
         for(auto& npc:m_Residents) {
             for(auto& item:npc.belongings) archive(item);
-            archive(npc.meals,npc.personalCrates,npc.pantry,npc.nextMeal);
+            archive(npc.meals,npc.personalCrates,npc.pantry,npc.hunger);
         }
         archive(m_Satiety,m_Fatigue,m_Sleeping);
         size_t lockers=m_PlayerLockers.size();
@@ -140,10 +144,27 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
             archive(id);
             for(auto& item:entry.second) archive(item);
         }
+        payload<<"\nREGIONS ";
+        for(auto& shop:m_CityWorkshops) {
+            int stageValue=static_cast<int>(shop.stage);
+            archive(shop.site,shop.worker,stageValue,shop.heard);
+        }
+        size_t guardCount=m_Guards.size();
+        archive(guardCount);
+        for(auto& machine:m_Guards) {
+            int state=static_cast<int>(machine.state);
+            archive(machine.district,state,machine.timer,machine.offset,machine.target);
+        }
+        if(expanded) {
+            for(auto& machine:m_Guards) archive(machine.outbound,machine.facingRight,machine.treadPhase);
+            for(auto& npc:m_Residents) archive(npc.facing,npc.gaitPhase,npc.walking,npc.stepDistance);
+        }
+        payload<<"\nMEALS ";
+        for(auto& npc:m_Residents) archive(npc.mealsToday);
         const auto data=payload.str();
         const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        file<<"REASCEND-15 "<<Checksum(data)<<'\n'<<data;
+        file<<"REASCEND-18 "<<Checksum(data)<<'\n'<<data;
         file.close();
         ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
         if(!ok) DeleteFileW(temporary.c_str());
@@ -160,15 +181,18 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     std::string version;
     uint32_t hash=0,seed=0;
     if(!(file>>version>>hash) || version.compare(0,9,"REASCEND-")!=0 ||
-       (version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
+       (version!="REASCEND-18" && version!="REASCEND-17" && version!="REASCEND-16" && version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
     const int format=std::stoi(version.substr(9));
     std::string data((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
     if(Checksum(data)!=hash) return {};
     std::istringstream input(data);
     if(!(input>>seed)) return {};
     int layout=0;
-    if(format>=12 && (!(input>>layout) || layout<0 || layout>format-11)) return {};
-    auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed,static_cast<WorldContent::LayoutVersion>(layout));
+    const int latestLayout=(std::min)(4,format-11);
+    if(format>=12 && (!(input>>layout) || layout<0 || layout>latestLayout)) return {};
+    bool expanded=format>=17;
+    if(format>=18 && !(input>>expanded)) return {};
+    auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed,static_cast<WorldContent::LayoutVersion>(layout),expanded);
     ProgressArchive archive(input);
     if(!world->ArchiveProgress(archive)) return {};
     if(format>=2) {
@@ -184,25 +208,25 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     }
     if(format>=4) {
         int guard=0;
-        archive(guard,world->m_GuardTimer,world->m_GuardOffset);
+        archive(guard,world->m_Guards.front().timer,world->m_Guards.front().offset);
         if(!archive.good() || guard<0 || guard>static_cast<int>(GuardState::Recovering) ||
-           !(world->m_GuardTimer>=0.f && world->m_GuardTimer<=5.f) ||
-           !(world->m_GuardOffset>=0.f && world->m_GuardOffset<=1.f)) return {};
-        world->m_GuardState=static_cast<GuardState>(guard);
-        world->m_GuardTarget=guard==0?NoTarget:PlayerTarget;
+           !(world->m_Guards.front().timer>=0.f && world->m_Guards.front().timer<=5.f) ||
+           !(world->m_Guards.front().offset>=0.f && world->m_Guards.front().offset<=1.f)) return {};
+        world->m_Guards.front().state=static_cast<GuardState>(guard);
+        world->m_Guards.front().target=guard==0?NoTarget:PlayerTarget;
     }
     if(format>=5) {
-        archive(world->m_GuardTarget);
-        if(!archive.good() || world->m_GuardTarget<NoTarget ||
-           world->m_GuardTarget>=int(world->m_Residents.size()) ||
-           (world->m_GuardState!=GuardState::Idle && world->m_GuardTarget==NoTarget)) return {};
+        archive(world->m_Guards.front().target);
+        if(!archive.good() || world->m_Guards.front().target<NoTarget ||
+           world->m_Guards.front().target>=int(world->m_Residents.size()) ||
+           (world->m_Guards.front().state!=GuardState::Idle && world->m_Guards.front().target==NoTarget)) return {};
         for(auto& npc:world->m_Residents) {
             archive(npc.machineRecovery);
             if(!archive.good() || !(npc.machineRecovery>=0.f && npc.machineRecovery<=8.f)) return {};
         }
     }
     if(format>=6) {
-        archive(world->m_HeardWorkshopDriveReport);
+        archive(world->m_CityWorkshops[world->m_StartCity].heard);
         if(!archive.good()) return {};
     } else if(world->m_PublicKnowledge==0) {
         // Older worlds counted the researcher's starting expertise as a public discovery.
@@ -219,7 +243,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         int stage=0;
         archive(stage);
         if(!archive.good() || stage<0 || stage>static_cast<int>(WorkshopStage::DrillCollected)) return {};
-        world->m_WorkshopStage=static_cast<WorkshopStage>(stage);
+        world->m_CityWorkshops[world->m_StartCity].stage=static_cast<WorkshopStage>(stage);
         for(auto& site:world->m_Facilities)
             if(site.type==TypeId(WorldContent::FacilityType::MineralExtractionSorting)) archive(site.bedrockMined);
         if(!archive.good()) return {};
@@ -275,8 +299,27 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=11) {
         for(auto& npc:world->m_Residents) {
             for(auto& item:npc.belongings) { archive(item); if(item<0) return {}; }
-            archive(npc.meals,npc.personalCrates,npc.pantry,npc.nextMeal);
-            if(!archive.good() || npc.meals<0 || npc.personalCrates<0 || npc.personalCrates>INT_MAX/12 || npc.pantry<0 || npc.pantry>npc.personalCrates*12 || !(npc.nextMeal>=0.f)) return {};
+            float mealState=0.f;
+            archive(npc.meals,npc.personalCrates,npc.pantry,mealState);
+            if(!archive.good() || npc.meals<0 || npc.personalCrates<0 || npc.personalCrates>INT_MAX/12 || npc.pantry<0 || npc.pantry>npc.personalCrates*12 || !std::isfinite(mealState) || mealState<0.f) return {};
+            if(format>=18) {
+                if(mealState>ResidentNpc::MealHunger) return {};
+                npc.hunger=mealState;
+            } else {
+                // Old files stored the next deadline, not hunger or a daily count.
+                const float interval=DayLighting::SecondsPerDay/2.f;
+                const float firstDinner=6.f*DayLighting::SecondsPerHour;
+                const bool scheduled=mealState>=firstDinner && std::fmod(mealState-firstDinner,interval)==0.f;
+                const float lastMeal=mealState-(scheduled?interval:90.f);
+                const float now=world->m_WorldSeconds;
+                if(lastMeal>=0.f && lastMeal<=now && (scheduled || now>=90.f)) {
+                    npc.hunger=fminf(ResidentNpc::MealHunger,now-lastMeal);
+                    if(DayLighting::WorldDay(lastMeal)==DayLighting::WorldDay(now)) {
+                        // A missed earlier meal cannot be recovered from this timestamp.
+                        npc.mealsToday=scheduled && (lastMeal==firstDinner || DayLighting::WorldHour(lastMeal)<20.f)?1:2;
+                    }
+                }
+            }
         }
         archive(world->m_Satiety,world->m_Fatigue,world->m_Sleeping);
         if(!archive.good() || !(world->m_Satiety>=0 && world->m_Satiety<=100 && world->m_Fatigue>=0 && world->m_Fatigue<=100) || (world->m_Sleeping && world->m_Interior.model<0)) return {};
@@ -291,13 +334,58 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             for(auto& item:world->m_PlayerLockers[id]) { archive(item); if(!archive.good() || item<0) return {}; }
         }
     }
-    if(!(input>>std::ws).eof()) return {};
+    if(format>=16) {
+        std::string marker;
+        if(!(input>>marker) || marker!="REGIONS") return {};
+        for(int city=0;city<int(world->m_CityWorkshops.size());++city) {
+            auto& shop=world->m_CityWorkshops[city];
+            int site=-1,worker=-1,stage=-1;
+            archive(site,worker,stage,shop.heard);
+            if(!archive.good() || site!=shop.site || stage<0 || stage>int(WorkshopStage::DrillCollected) ||
+               (site<0 ? worker!=-1 : worker<0 || worker>=int(world->m_Residents.size()) ||
+                world->m_Residents[worker].village!=city)) return {};
+            shop.stage=static_cast<WorkshopStage>(stage);
+            shop.worker=worker;
+        }
+        if(!archive.expect(world->m_Guards.size())) return {};
+        for(auto& guard:world->m_Guards) {
+            int district=-1,state=-1;
+            archive(district,state,guard.timer,guard.offset,guard.target);
+            if(!archive.good() || district!=guard.district || state<0 || state>int(GuardState::Recovering) ||
+               !(guard.timer>=0 && guard.timer<=5) || !(guard.offset>=0 && guard.offset<=1) ||
+               guard.target<NoTarget || guard.target>=int(world->m_Residents.size()) ||
+               (state!=int(GuardState::Idle) && guard.target==NoTarget)) return {};
+            guard.state=static_cast<GuardState>(state);
+        }
+    }
+    if(expanded) {
+        for(auto& machine:world->m_Guards) {
+            archive(machine.outbound,machine.facingRight,machine.treadPhase);
+            if(!(machine.treadPhase>=0.f && machine.treadPhase<1.f)) return {};
+        }
+        for(auto& npc:world->m_Residents) {
+            archive(npc.facing,npc.gaitPhase,npc.walking,npc.stepDistance);
+            if(npc.facing<0 || npc.facing>=8 || !(npc.gaitPhase>=0.f && npc.gaitPhase<1.f) || !(npc.stepDistance>=0.f)) return {};
+        }
+    }
+    if(format>=18) {
+        std::string marker;
+        if(!(input>>marker) || marker!="MEALS") return {};
+        for(auto& npc:world->m_Residents) {
+            archive(npc.mealsToday);
+            if(!archive.good() || npc.mealsToday<0 || npc.mealsToday>2) return {};
+        }
+    }
+    if(!archive.good() || !(input>>std::ws).eof()) return {};
+    if(!expanded) {
+        world->ExpandDistrictPopulation();
+        world->InitializeResidentFood(world->m_OriginalResidents);
+    }
     world->m_CameraX=world->m_PlayerX;
     world->m_CameraY=world->m_PlayerY;
     world->RebuildSceneGraph();
     for(size_t i=0;i<world->m_Loot.size();++i)
         world->m_SceneGraph.FindActor(world->m_LootActors[i])->SetEnabled(!world->m_Loot[i].collected);
-    world->m_SceneGraph.FindActor(world->m_BossActor)->SetEnabled(!world->m_BossDefeated);
     world->RefreshLocation();
     world->SetDialogue("[이어하기] 저장한 월드를 불러왔습니다.");
     return world;

@@ -1,10 +1,12 @@
 #include "stdafx.h"
+#include <numeric>
 #include "PrototypeWorld.h"
 #include "ScreenScale.h"
 #include "BuildingDoors.h"
 #include "BuildingInterior.h"
 #include "BuildingModel.h"
 #include "Renderer.h"
+#include "ItemArt.h"
 
 #include <Windows.h>
 
@@ -108,9 +110,8 @@ struct PrototypeWorld::MonitoringSnapshot {
     WorldContent::LayoutVersion m_Layout;
     int extentX,extentY;
     float m_WorldSeconds, m_PlayerX, m_PlayerY;
-    int m_StartX, m_StartY, m_StartCity;
-    bool m_BossDefeated;
-    int machineDistrict;
+    std::vector<DistrictGuard> guards;
+    std::array<int,29> machines;
     InteriorTarget m_Interior;
     int m_PlayerFloor;
     float m_PlayerElevation;
@@ -130,10 +131,12 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
     }
     const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
+    std::array<int,29> machines{};
+    for(const auto& guard:m_Guards) ++machines.at(guard.district);
     return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
         m_WorldSeed,m_Layout,PlayableExtentX(),PlayableExtentY(),
-        m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,
-        MonitoringDistrictAt(float(m_GuardHome[0]),float(m_GuardHome[1]),m_StartCity),m_Interior,
+        m_WorldSeconds,m_PlayerX,m_PlayerY,m_Guards,
+        machines,m_Interior,
         m_PlayerFloor,m_PlayerElevation,timestamp};
 }
 
@@ -148,7 +151,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         << ",\"coordinateUnit\":\"tile\",\"metersPerTile\":" << WorldContent::kTileMetres
         << ",\"referencePlayerHeightMeters\":" << WorldContent::kPlayerHeightMetres
         << ",\"worldSeed\":" << m_WorldSeed << ",\"worldSeconds\":" << m_WorldSeconds
-        << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << ((m_BossDefeated?0:1)+int(machineDistrict>=0)) << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
+        << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << guards.size() << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
     const int playerDistrict=MonitoringDistrictAt(m_Cities,m_Layout,m_PlayerX,m_PlayerY);
     const int playerCity=MonitoringCityForDistrict(m_Cities,playerDistrict);
     out << (playerDistrict<0?"null":MonitorQuote("district-"+std::to_string(playerDistrict))) << ",\"cityId\":"
@@ -168,7 +171,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
             << ",\"averageRelationship\":" << average << ",\"food\":" << food << ",\"materials\":" << materials
             << ",\"improvements\":" << v.improvements << ",\"npcCount\":" << count
-            << ",\"monsterCount\":" << (int(i)==m_StartCity?int(!m_BossDefeated)+int(machineDistrict>=0):0)
+            << ",\"monsterCount\":" << std::accumulate(machines.begin()+m_Cities[i].firstDistrict,machines.begin()+m_Cities[i].firstDistrict+m_Cities[i].districtCount,0)
             << ",\"position\":{\"x\":" << m_Cities[i].x << ",\"y\":" << m_Cities[i].y << "},\"radius\":" << m_Cities[i].radius
             << ",\"bounds\":{\"minX\":" << cityBounds.minX << ",\"minY\":" << cityBounds.minY
             << ",\"maxX\":" << cityBounds.maxX << ",\"maxY\":" << cityBounds.maxY << '}'
@@ -177,7 +180,6 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
     }
     out << "],\"districts\":[";
     bool firstDistrict=true;
-    const int bossDistrict=MonitoringDistrictAt(m_Cities,m_Layout,float(m_StartX+16),float(m_StartY),m_StartCity);
     static const char* stages[]={"\"폐허\"","\"안정화\"","\"복구\"","\"고도화\""};
     for(size_t city=0;city<m_Cities.size();++city) {
         const auto& c=m_Cities[city];
@@ -198,20 +200,29 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
                 << ",\"position\":{\"x\":" << districtX << ",\"y\":" << districtY << '}'
                 << ",\"bounds\":{\"minX\":" << districtBounds.minX << ",\"minY\":" << districtBounds.minY
                 << ",\"maxX\":" << districtBounds.maxX << ",\"maxY\":" << districtBounds.maxY << '}'
-                << ",\"monsterCount\":" << (int(d==bossDistrict&&!m_BossDefeated)+int(d==machineDistrict)) << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
+                << ",\"monsterCount\":" << machines[d] << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
                 << ",\"mood\":" << MonitorQuote(!people?"주민 없음":average>=18?"우호":average< -12?"경계":"중립")
                 << ",\"developmentStage\":" << stages[dominant] << ",\"hostileNpcCount\":" << hostile << '}';
         }
     }
     out << "],\"npcs\":[";
     static const char* names[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
-    static const char* roles[]={"보급 담당","취사 담당","기술 연구자"};
+    static const char* roles[]={"보급 담당","식량 담당","기술 연구자"};
     for(size_t i=0;i<m_Residents.size();++i) {
         if(i) out << ','; const auto& n=m_Residents[i];
+        const int facilityCount=int(m_Facilities.size());
+        std::string destinationId;
+        if(n.walking && !n.workRoute.empty() && n.workDestination>=0) {
+            const bool facility=n.workDestination<facilityCount;
+            destinationId=(facility?"facility-":"building-")+std::to_string(facility?n.workDestination:n.workDestination-facilityCount);
+        }
         out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(names[i%12])
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
-            << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
+            << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":n.walking?"이동 중":"작업 대기")
+            << ",\"buildingId\":" << (n.interior.model<0?"null":MonitorQuote((n.interior.facility?"facility-":"building-")+std::to_string(n.interior.index)))
+            << ",\"floor\":" << (n.interior.model<0?"null":std::to_string(n.floor+1))
+            << ",\"destinationId\":" << (destinationId.empty()?"null":MonitorQuote(destinationId))
             << ",\"personalMeals\":" << n.meals << ",\"personalCrops\":" << n.belongings[5]+n.pantry
             << ",\"homeSite\":" << n.home << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
             << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
@@ -219,6 +230,24 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         out << "],\"knownNews\":[";
         for(size_t j=0;j<n.knownNews.size();++j) {if(j) out << ',';out << MonitorQuote(n.knownNews[j]);}
         out << "]}";
+    }
+    out << "],\"enemies\":[";
+    static const char* states[]={"대기","경고","추적","공격 예고","회복"};
+    for(size_t i=0;i<guards.size();++i) {
+        const auto& g=guards[i];
+        const auto point=g.Position();
+        const bool targeting=g.state==GuardState::Warning || g.state==GuardState::Pursuit || g.state==GuardState::Windup;
+        std::string targetId;
+        if(targeting && g.target==PlayerTarget) targetId="player";
+        else if(targeting && g.target>=0 && size_t(g.target)<m_Residents.size()) targetId="npc-"+std::to_string(g.target);
+        if(i) out << ',';
+        out << "{\"id\":" << MonitorQuote("machine-"+std::to_string(i))
+            << ",\"role\":" << MonitorQuote(g.patrol?"순찰 경비":"시설 경비")
+            << ",\"state\":" << MonitorQuote(g.patrol && g.state==GuardState::Idle?"순찰":states[int(g.state)])
+            << ",\"targetId\":" << (targetId.empty()?"null":MonitorQuote(targetId))
+            << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(g.district))
+            << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(MonitoringCityForDistrict(m_Cities,g.district)))
+            << ",\"position\":{\"x\":" << point[0] << ",\"y\":" << point[1] << "}}";
     }
     out << "],\"events\":[";
     for(size_t i=0;i<m_MonitorEvents.size();++i) {
@@ -573,7 +602,7 @@ namespace
 PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight)
     : PrototypeWorld(renderer,windowWidth,windowHeight,NewWorldSeed()) {}
 
-PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed, WorldContent::LayoutVersion layout)
+PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed, WorldContent::LayoutVersion layout,bool expandPopulation)
 	: m_WorldSeed(seed), m_Layout(layout), m_Renderer(renderer), m_WindowWidth(windowWidth), m_WindowHeight(windowHeight)
 {
 	InitializeExploration();
@@ -582,10 +611,14 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     InitializeBlockAlleys();
     InitializeAlleySurfaces();
     InitializeVillageWalk();
-    PlaceSupplyGuard();
+    AssignCityWorkshops();
+    PlaceSupplyGuards();
+    m_OriginalResidents=m_Residents.size();
+    if(expandPopulation) ExpandDistrictPopulation();
+    InitializeResidentFood(0);
 	std::cout << "\n[기록 보관소] 신호가 감지되었습니다. WASD 또는 방향키로 폐허를 탐험하세요.\n";
-	std::cout << "[레벨 1] F: 습득·장비 회수, Z: 근접 공격, X: 사격, C: 장전.\n";
-	SetDialogue("[정착] 청록 표지 Q 급수 조사 / F 마시기 / F1 도보 안내 / F5 저장 / F9 이어하기. I 주민 / E 대화 / Y 인계 / P 연구 / U 전수. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
+	std::cout << "[레벨 1] F: 줍기·채집·마시기, B: 배낭, Z: 근접 공격, X: 사격, C: 장전.\n";
+	SetDialogue("[정착] 보급품이나 시설 곁에서 F로 줍거나 채집하세요. 식수 탱크에서는 F로 마십니다. B로 배낭을 열고 물품을 클릭해 사용하세요. F1 도보 안내 / F5 저장 / F9 이어하기.");
 
 	for (int index = 0; index < static_cast<int>(m_Loot.size()); ++index)
 	{
@@ -604,10 +637,11 @@ void PrototypeWorld::RebuildSceneGraph()
 	m_ResidentActors.clear();
 
 	m_PlayerActor = m_SceneGraph.AddActor(ActorType::Player, m_PlayerX, m_PlayerY, 30);
-	m_WeaponShopActor = m_SceneGraph.AddActor(ActorType::WeaponShop, m_StartX - 2.f, static_cast<float>(m_StartY), 20);
-	const auto guard=SupplyGuardPosition();
-    m_GuardActor=m_SceneGraph.AddActor(ActorType::MachineEnemy,guard[0],guard[1],20);
-	m_BossActor = m_SceneGraph.AddActor(ActorType::Boss, m_StartX + 16.f, static_cast<float>(m_StartY), 25);
+	m_EquipmentCacheActor = m_SceneGraph.AddActor(ActorType::EquipmentCache, m_StartX - 2.f, static_cast<float>(m_StartY), 20);
+    for(auto& guard:m_Guards) {
+        const auto pos=guard.Position();
+        guard.actor=m_SceneGraph.AddActor(ActorType::MachineEnemy,pos[0],pos[1],20);
+    }
 
 	for (const Facility& facility : m_Facilities)
 	{
@@ -633,8 +667,10 @@ void PrototypeWorld::RebuildSceneGraph()
 
 void PrototypeWorld::SyncSceneActors()
 {
-	const auto guard=SupplyGuardPosition();
-    m_SceneGraph.FindActor(m_GuardActor)->SetPosition(guard[0],guard[1]);
+    for(const auto& guard:m_Guards) {
+        const auto pos=guard.Position();
+        m_SceneGraph.FindActor(guard.actor)->SetPosition(pos[0],pos[1]);
+    }
 	Actor* player = m_SceneGraph.FindActor(m_PlayerActor);
 
 	if (player != nullptr)
@@ -693,6 +729,7 @@ void PrototypeWorld::Update(float deltaTime)
     AdvanceDoors(motionDt);
     const auto previousMotion=m_PlayerMotion;
     float actualDistance=0.f;
+    const float previousDay=DayLighting::WorldDay(m_WorldSeconds);
 	m_WorldSeconds += motionDt;
 	float screenMoveX = 0.f;
 	float screenMoveY = 0.f;
@@ -752,7 +789,16 @@ void PrototypeWorld::Update(float deltaTime)
 	{
 		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f * (m_Satiety<20.f?.45f:1.f) * (m_Thirst<20.f?.5f:1.f) * (m_Fatigue>75.f?.5f:1.f));
 	}
-    UpdateSupplyGuard(motionDt);
+    for(auto& guard:m_Guards) {
+        const float offset=guard.offset;
+        UpdateSupplyGuard(guard,motionDt);
+        const float segment=std::hypot(float(guard.approach[0]-guard.home[0]),float(guard.approach[1]-guard.home[1]));
+        if(guard.offset!=offset) {
+            const int dx=guard.approach[0]-guard.home[0],dy=guard.approach[1]-guard.home[1];
+            guard.facingRight=(guard.offset-offset)*(dx-dy)>0.f;
+        }
+        guard.treadPhase=std::fmod(guard.treadPhase+(guard.offset-offset)*segment*5.f+10.f,1.f);
+    }
     m_PlayerMotion=m_PlayerMoving?(m_RunHeld?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
     if((previousMotion==PlayerMotion::Idle)!=(m_PlayerMotion==PlayerMotion::Idle)) {
         m_PlayerGaitPhase=0.f;
@@ -767,34 +813,40 @@ void PrototypeWorld::Update(float deltaTime)
 	m_CameraX += (m_PlayerX + elevationOffset - m_CameraX) * fminf(1.f, deltaTime * 5.f);
 	m_CameraY += (m_PlayerY + elevationOffset - m_CameraY) * fminf(1.f, deltaTime * 5.f);
 	SyncSceneActors();
+    const bool newDay=DayLighting::WorldDay(m_WorldSeconds)!=previousDay;
 	for(size_t i=0;i<m_Residents.size();++i) {
 		ResidentNpc& npc=m_Residents[i];
-		if(npc.machineRecovery>0.f) {
+		const float previousX=npc.worldX,previousY=npc.worldY;
+        if(newDay) npc.mealsToday=0;
+        const float energyUsed=motionDt*(npc.walking && npc.machineRecovery<=0.f?1.25f:1.f);
+        npc.hunger=fminf(ResidentNpc::MealHunger,npc.hunger+energyUsed);
+        if(npc.machineRecovery>0.f) {
+            npc.walking=false; npc.stepDistance=0.f;
             npc.machineRecovery=fmaxf(0.f,npc.machineRecovery-motionDt);
             continue;
         }
-		const bool foodWork=!npc.crateOrderPending && npc.home>=0 && npc.field>=0 && m_WorldSeconds>=30.f && (npc.meals<2 || m_WorldSeconds>=npc.nextMeal);
-        const bool poweredWork=int(i)==m_LocalWorker && (!npc.crateOrderPending || npc.belongings[0]<kCrateWood) &&
-            npc.personalKnowledge>0 && HasWorkshopStock() &&
-            (m_WorkshopStage==WorkshopStage::ShaftOrdered || m_WorkshopStage==WorkshopStage::Powered);
-        if(poweredWork) UpdatePoweredWork(npc);
-        else if(npc.crateOrderPending) {
+        EatResidentMeal(npc);
+        auto& shop=m_CityWorkshops[npc.village];
+        const bool crateReady=npc.crateOrderPending && npc.belongings[0]>=kCrateWood;
+        const bool poweredWork=int(i)==shop.worker &&
+            npc.personalKnowledge>0 && npc.belongings[2]>0 && npc.belongings[11]>0 &&
+            (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
+        if(crateReady) {
             if(AtWorkStation(npc,npc.crateWorkshop)) {
-                auto shop=GetWorkSite(npc.crateWorkshop);
-                auto& wood=npc.belongings[0];
-                if(wood>=kCrateWood) {
-                    wood-=kCrateWood;
-                    ++npc.personalCrates;
-                    npc.crateOrderPending=false;
-                    RecordMonitorEvent(npc.village,"crate_produced","주민이 작물 보관 상자를 만들어 공방에 놓았습니다.",shop.district);
-                    FinishResidentWork(npc);
-                }
+                npc.belongings[0]-=kCrateWood;
+                ++npc.personalCrates;
+                npc.crateOrderPending=false;
+                RecordMonitorEvent(npc.village,"crate_produced","주민이 개인 보관 상자를 만들었습니다.",GetWorkSite(npc.crateWorkshop).district);
+                FinishResidentWork(npc);
             }
-        }
-        else if(foodWork) UpdateFoodWork(npc);
-        else if(npc.home>=0) {
-            const int destination=int(i)==m_LocalWorker && m_LocalWorkshop>=0?m_LocalWorkshop:npc.home;
-            if(AtWorkStation(npc,destination)) FinishResidentWork(npc);
+        } else if(poweredWork) {
+            UpdatePoweredWork(npc,shop);
+        } else if(npc.home>=0) {
+            const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
+            if(!provision || !UpdateFoodWork(npc)) {
+                const int destination=int(i)==shop.worker && shop.site>=0?shop.site:npc.home;
+                AtWorkStation(npc,destination);
+            }
         }
 
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
@@ -811,13 +863,26 @@ void PrototypeWorld::Update(float deltaTime)
 			Actor* actor=m_SceneGraph.FindActor(m_ResidentActors[i]);
 			if(actor) actor->SetPosition(npc.worldX,npc.worldY);
 		}
-	}
-	m_SceneGraph.Update(deltaTime);
+        const float movedX=npc.worldX-previousX,movedY=npc.worldY-previousY;
+        const float moved=std::hypot(movedX,movedY);
+        const bool walking=moved>.00001f;
+        if(walking!=npc.walking) { npc.gaitPhase=0.f; npc.stepDistance=0.f; }
+        npc.walking=walking;
+        if(walking) {
+            npc.stepDistance+=moved;
+            npc.facing=PlayerMotion::Direction(movedX-movedY,movedX+movedY);
+        }
+        npc.gaitPhase=PlayerMotion::Advance(npc.gaitPhase,moved,walking?PlayerMotion::Walk:PlayerMotion::Idle,motionDt);
+    }
+    m_SceneGraph.Update(deltaTime);
 	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 	m_InteractionPulse = fmaxf(0.f, m_InteractionPulse - deltaTime);
 	m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
 	m_LocationTimer -= deltaTime;
-	if(m_LocationTimer <= 0.f) { RefreshLocation(); m_LocationTimer = 0.3f; }
+	if(m_LocationTimer <= 0.f) {
+        RefreshLocation();m_LocationTimer=.3f;
+        if(m_BagOpen && CurrentWorkSite()!=m_BagSite) ShowResources();
+    }
 
 	if (m_Reloading)
 	{
@@ -834,17 +899,6 @@ void PrototypeWorld::Update(float deltaTime)
 		}
 	}
 
-	if (!m_BossDefeated)
-	{
-		m_BossAttackCooldown = fmaxf(0.f, m_BossAttackCooldown - deltaTime);
-
-		if (IsBossInRange(3.2f) && m_BossAttackCooldown <= 0.f)
-		{
-			m_Health = fmaxf(0.f, m_Health - 22.f);
-			m_BossAttackCooldown = 1.8f;
-			SetDialogue("[경고] 폐기형 수호자가 강한 충격 공격을 가했습니다. 거리를 확보하세요.");
-		}
-	}
 }
 
 void PrototypeWorld::Interact(bool conversationOnly)
@@ -918,26 +972,28 @@ void PrototypeWorld::ToggleSleep()
     SetDialogue("[수면] 쉬는 중 · 이동하거나 Shift+R로 일어납니다.");
 }
 
-void PrototypeWorld::EatCrop()
+void PrototypeWorld::EatCrop(int food)
 {
-    if(!m_Resources[5]) {SetDialogue("[식사] 배낭에 먹을 작물이 없습니다.");return;}
+    if((food!=ItemArt::Crop && food!=ItemArt::Fish) || !m_Resources[food]) {SetDialogue("[식사] 배낭에 먹을 식량이 없습니다.");return;}
     if(m_Satiety>=99.f && m_Stamina>=100.f && m_Health>=100.f) {SetDialogue("[식사] 지금은 충분히 회복했습니다.");return;}
-    --m_Resources[5];
+    --m_Resources[food];
     m_Satiety=fminf(100.f,m_Satiety+24.f);
     m_Stamina=fminf(100.f,m_Stamina+15.f);
     m_Health=fminf(100.f,m_Health+5.f);
-    SetDialogue("[식사] 내 작물 한 개를 먹고 기력을 회복했습니다.");
+    SetDialogue(food==ItemArt::Fish?"[식사] 수산물을 먹었습니다.":"[식사] 작물을 먹었습니다.");
+    m_FeedbackItem=food;
 }
 
 void PrototypeWorld::PioneerKnowledge()
 {
 	if(m_PlayerDiscovery>0) {SetDialogue("[근본 연구] 이미 이 시제품의 첫 지식 경계를 개척했습니다. U로 주민에게 공개하세요.");return;}
-    if(m_LocalWorkshop<0 || FindNearbyFacility()!=m_LocalWorkshop) {
-        SetDialogue("[근본 연구] 시작 마을의 제작·정비공방 입구에서 P로 연구하세요."); return;
+    const int site=CurrentWorkSite(),city=WorkshopCityAt(site);
+    if(city<0) {
+        SetDialogue("[근본 연구] F1에 표시되는 현지 동력 공방에서 P로 연구하세요."); return;
     }
-    const auto& workshop=m_Facilities[m_LocalWorkshop];
-    if(!workshop.studied || (!workshop.inspected && !m_HeardWorkshopDriveReport)) {
-        SetDialogue("[근본 연구] 정비서(K)를 현장 조사(Q) 또는 공방 주민 전언(E)과 대조하세요."+WorkshopResearchNote());
+    const bool studied=site<int(m_Facilities.size())?m_Facilities[site].studied:m_Buildings[site-m_Facilities.size()].studied;
+    if(!studied || (!GetWorkSite(site).inspected && !m_CityWorkshops[city].heard)) {
+        SetDialogue("[근본 연구] 정비서(K)를 현장 조사(Q) 또는 공방 주민 전언(E)과 대조하세요."+WorkshopResearchNote(city));
         return;
     }
 	m_PlayerDiscovery=1;
@@ -949,20 +1005,32 @@ void PrototypeWorld::ShareKnowledge()
 	const int index=FindNearbyResident();
 	if(index<0) {SetDialogue("[지식 공개] 주민에게 가까이 가서 U를 누르세요.");return;}
 	ResidentNpc& npc=m_Residents[index];
-    if(m_PlayerDiscovery<=npc.personalKnowledge) {SetDialogue("[전수] 이 주민에게 전수할 새로운 연구가 없습니다.");return;}
+    if(m_PlayerDiscovery==0) {SetDialogue("[전수] 아직 주민에게 전할 동력 연구가 없습니다.");return;}
+    auto& shop=m_CityWorkshops[npc.village];
+    // A resident taught before this city had a workshop can also take the job.
+    const bool takingOver=shop.worker>=0 && shop.worker!=index && !m_Residents[shop.worker].personalKnowledge &&
+        shop.site>=0 && npc.home>=0 && !VillagePath(GetWorkSite(npc.home).access,GetWorkSite(shop.site).access,100).empty();
+    if(takingOver) shop.worker=index;
+    if(m_PlayerDiscovery<=npc.personalKnowledge) {
+        SetDialogue(takingOver?"[전수] 이 주민이 이미 배운 기술로 현지 공방의 작업을 맡습니다.":
+            "[전수] 이 주민에게 전수할 새로운 연구가 없습니다.");
+        return;
+    }
     npc.personalKnowledge=m_PlayerDiscovery;
     m_PublicKnowledge=m_PlayerDiscovery;
     npc.relationship=(std::min)(100,npc.relationship+12);
 	RecordMonitorEvent(npc.village,"knowledge_shared","플레이어가 새로운 원리를 공개했습니다.");
-	SetDialogue("[지식 공개] 대화 중인 주민이 동력 원리를 배웠습니다. 다른 주민에게는 직접 전수하세요.");
+	SetDialogue(shop.worker==index?"[전수] 이 주민이 현지 공방의 동력 작업을 맡습니다. Shift+Y로 고철과 기계부품을 건네세요.":
+        "[전수] 이 주민이 동력 원리를 배웠습니다. F1에서 현지 공방을, 주민과 떨어진 곳에서 I로 담당자의 위치를 확인하세요.");
 }
 
 void PrototypeWorld::ShowVillage()
 {
 	const int i=FindNearbyResident();
     if(i<0) {
-        if(m_LocalWorker<0) {SetDialogue("[생활] 가까운 주민 앞에서 I로 살펴보세요.");return;}
-        const auto& worker=m_Residents[m_LocalWorker];
+        const int city=PlayerCity();
+        if(city<0 || m_CityWorkshops[city].worker<0) {SetDialogue("[생활] 가까운 주민 앞에서 I로 살펴보세요.");return;}
+        const auto& worker=m_Residents[m_CityWorkshops[city].worker];
         SetDialogue("[공방 주민] "+DirectionTo(worker.worldX,worker.worldY)+" · 약 "+
             std::to_string(int(std::hypot(worker.worldX-m_PlayerX,worker.worldY-m_PlayerY)*WorldContent::TilesToMetres(1.f)))+
             "m\n주민 가까이에서 I로 개인 상태 확인 · Shift+F 내 작물 먹기");
@@ -970,13 +1038,14 @@ void PrototypeWorld::ShowVillage()
     }
     const auto& npc=m_Residents[i];
     SetDialogue("[주민 "+std::to_string(i+1)+"] "+(npc.home>=0?WorkSiteAddress(npc.home):"거처 미정")+
-        "\n개인 작물 "+std::to_string(npc.belongings[5])+" · 식사 "+std::to_string(npc.meals)+" · 목재 "+std::to_string(npc.belongings[0])+
+        "\n개인 작물 "+std::to_string(npc.belongings[5])+" · 간편식(통조림·빵) "+std::to_string(npc.meals)+" · 목재 "+std::to_string(npc.belongings[0])+
         " · 상자 "+std::to_string(npc.personalCrates)+" · 개인 보관 작물 "+std::to_string(npc.pantry)+"\n동력 지식 "+std::to_string(npc.personalKnowledge)+
         "\nY 물건 인계 · Shift+Y 부품 · Ctrl+Y 작물 주기 · Alt+Y 작물 요청 · U 전수");
 }
 
 void PrototypeWorld::SetDialogue(const std::string& utf8Text)
 {
+    m_BagOpen=false;m_FeedbackItem=-1;
 	m_InspectionPanel=false;
 	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8Text.c_str(), -1, nullptr, 0);
 
@@ -1027,15 +1096,17 @@ void PrototypeWorld::Pickup()
         --m_WaterServings;
         m_Thirst=fminf(100.f,m_Thirst+32.f);
         SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
+        m_FeedbackItem=ItemArt::Water;
         return;
     }
 	if(m_Interior.model>=0) return;
-	if (IsNearWeaponShop())
+	if (IsNearEquipmentCache() && (!m_HasGun || FindNearbyItem()<0))
 	{
 		if (!m_HasKnife)
 		{
 			m_HasKnife = true;
 			SetDialogue("[폐허 장비함] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
+            m_FeedbackItem=ItemArt::Knife;
 			return;
 		}
 
@@ -1045,10 +1116,11 @@ void PrototypeWorld::Pickup()
 			m_Ammo = 6;
 			m_AmmoReserve = 18;
 			SetDialogue("[폐허 장비함] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
+            m_FeedbackItem=ItemArt::Pistol;
 			return;
 		}
 
-		SetDialogue("[폐허 장비함] 장비는 충분합니다. 보급품을 모아 보스 구역으로 가세요.");
+		SetDialogue("[폐허 장비함] 장비는 충분합니다. 필요할 때 장비를 사용하세요.");
 		return;
 	}
 
@@ -1077,8 +1149,9 @@ void PrototypeWorld::Pickup()
 		break;
 	case ItemType::Food:
 		m_Stamina = fminf(100.f, m_Stamina + 38.f);
+        m_Satiety=fminf(100.f,m_Satiety+24.f);
 		AddSurvivalExperience(15.f);
-		SetDialogue("[파밍] 보존 식량을 얻었습니다. 기력이 회복되고 생존 경험치를 얻었습니다.");
+		SetDialogue("[파밍] 보존 식량을 먹었습니다. 포만과 기력이 회복되었습니다.");
 		break;
 	case ItemType::MedKit:
 		m_Health = fminf(100.f, m_Health + 42.f);
@@ -1095,18 +1168,20 @@ void PrototypeWorld::Pickup()
 		SetDialogue("[파밍] 생존 훈련 칩을 분석했습니다. 생존 경험치를 얻었습니다.");
 		break;
 	}
+    m_FeedbackItem=ItemArt::Water+int(item.type);
 }
 
 void PrototypeWorld::MeleeAttack()
 {
-	if (!m_HasKnife || m_Stamina < 14.f || !IsBossInRange(2.8f))
+	const int guard=NearestGuard(2.8f);
+	if (!m_HasKnife || m_Stamina < 14.f || guard<0)
 	{
-		SetDialogue("[전투] 칼을 준비하고 보스 가까이 접근해야 합니다.");
+		SetDialogue("[전투] 칼을 준비하고 시야 안의 경비 기계에 접근하세요.");
 		return;
 	}
 
 	m_Stamina -= 14.f;
-	DamageBoss(24.f + m_WeaponUpgradeLevel * 7.f, "칼날이 수호자의 장갑을 갈랐습니다.");
+	InterruptGuard(guard,24.f + m_WeaponUpgradeLevel * 7.f);
 }
 
 void PrototypeWorld::RangedAttack()
@@ -1117,9 +1192,10 @@ void PrototypeWorld::RangedAttack()
 		return;
 	}
 
-	if (!IsBossInRange(15.f))
+	const int guard=NearestGuard(15.f);
+	if (guard<0)
 	{
-		SetDialogue("[전투] 사격 범위 안에 보스가 없습니다.");
+		SetDialogue("[전투] 사격 범위 안에 보이는 경비 기계가 없습니다.");
 		return;
 	}
 
@@ -1129,7 +1205,7 @@ void PrototypeWorld::RangedAttack()
 
 	if (hit)
 	{
-		DamageBoss(18.f + m_CombatLevel * 4.f + m_WeaponUpgradeLevel * 6.f, "사격이 약점을 관통했습니다.");
+		InterruptGuard(guard,18.f + m_CombatLevel * 4.f + m_WeaponUpgradeLevel * 6.f);
 	}
 	else
 	{
@@ -1175,27 +1251,32 @@ int PrototypeWorld::FindNearbyItem() const
 	return nearestIndex;
 }
 
-bool PrototypeWorld::IsNearWeaponShop() const
+bool PrototypeWorld::IsNearEquipmentCache() const
 {
-	const Actor* shop = m_SceneGraph.FindActor(m_WeaponShopActor);
+	const Actor* cache = m_SceneGraph.FindActor(m_EquipmentCacheActor);
 
-	if (shop == nullptr || !shop->IsActive()) return false;
+	if (cache == nullptr || !cache->IsActive()) return false;
 
-	const float dx = shop->GetWorldX() - m_PlayerX;
-	const float dy = shop->GetWorldY() - m_PlayerY;
+	const float dx = cache->GetWorldX() - m_PlayerX;
+	const float dy = cache->GetWorldY() - m_PlayerY;
 	return dx * dx + dy * dy < 5.8f;
 }
 
-bool PrototypeWorld::IsBossInRange(float range) const
+int PrototypeWorld::NearestGuard(float range) const
 {
-	if(m_Interior.model>=0) return false;
-	const Actor* boss = m_SceneGraph.FindActor(m_BossActor);
-
-	if (m_BossDefeated || boss == nullptr || !boss->IsActive()) return false;
-
-	const float dx = boss->GetWorldX() - m_PlayerX;
-	const float dy = boss->GetWorldY() - m_PlayerY;
-	return dx * dx + dy * dy <= range * range;
+    if(m_Interior.model>=0) return -1;
+    int selected=-1;
+    for(int i=0;i<int(m_Guards.size());++i) {
+        const auto point=m_Guards[i].Position();
+        const float dx=point[0]-m_PlayerX,dy=point[1]-m_PlayerY;
+        const float distance=std::hypot(dx,dy);
+        if(distance>range) continue;
+        const int steps=(std::max)(1,int(std::ceil(distance*10.f)));
+        bool clear=true;
+        for(int n=1;n<=steps && clear;++n) clear=CanWalk(m_PlayerX+dx*n/steps,m_PlayerY+dy*n/steps);
+        if(clear) {range=distance; selected=i;}
+    }
+    return selected;
 }
 
 void PrototypeWorld::AddCombatExperience(float amount)
@@ -1223,110 +1304,45 @@ void PrototypeWorld::AddSurvivalExperience(float amount)
 	}
 }
 
-void PrototypeWorld::DamageBoss(float damage, const char* action)
+void PrototypeWorld::InterruptGuard(int index,float power)
 {
-	m_BossHealth = fmaxf(0.f, m_BossHealth - damage);
-	AddCombatExperience(damage * 0.48f);
-
-	if (m_BossHealth <= 0.f)
-	{
-		m_BossDefeated = true;
-		RecordMonitorEvent(m_StartCity,"boss_defeated","폐기형 수호자가 처치되었습니다.",MonitoringDistrictAt(float(m_StartX+16),float(m_StartY),m_StartCity));
-		m_Loot[4] = { ItemType::WeaponUpgrade, m_StartX+16.f, float(m_StartY), false };
-		Actor* boss = m_SceneGraph.FindActor(m_BossActor);
-		Actor* reward = m_SceneGraph.FindActor(m_LootActors[4]);
-
-		if (boss != nullptr) boss->SetEnabled(false);
-
-		if (reward != nullptr)
-		{
-			reward->SetPosition(m_Loot[4].worldX, m_Loot[4].worldY);
-			reward->SetEnabled(true);
-		}
-
-		m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
-		SetDialogue("[보스 처치] 폐기형 수호자가 멈췄습니다. 강화 부품이 드랍되었습니다.");
-		return;
-	}
-
-	SetDialogue(std::string("[전투] ") + action + " 보스 체력이 감소했습니다.");
+    auto& guard=m_Guards[index];
+    guard.target=PlayerTarget;
+    guard.state=GuardState::Recovering;
+    guard.timer=(std::min)(5.f,power*.1f);
+    AddCombatExperience(power*.48f);
+    SetDialogue("[전투] 명중했습니다. 경비 기계가 잠시 멈춥니다.");
 }
 
 void PrototypeWorld::DrawLevelObject(int kind, int index, float elapsedSeconds)
 {
-    if(m_Renderer->HasPhotoAssets())
-    {
-        if(kind==0)
-        {
-            const Actor* shop=m_SceneGraph.FindActor(m_WeaponShopActor);
-            if(shop==nullptr || !shop->IsActive()) return;
-            float sx,sy;
-            WorldToScreen(shop->GetWorldX(),shop->GetWorldY(),&sx,&sy);
-            m_Renderer->DrawGroundShadow(sx+4.f,sy-4.f,42.f,13.f,0.70f);
-            m_Renderer->DrawSprite(8,0,sx,sy-5.f,42.f,36.f,0.94f);
-            m_Renderer->DrawSprite(7,2,sx+40.f,sy-4.f,WorldContent::kHumanSpriteWidth,WorldContent::kNpcScreenHeight,0.92f);
-            return;
-        }
-        if(kind==1)
-        {
-            const LootItem& item=m_Loot[index];
-            const Actor* actor=m_SceneGraph.FindActor(m_LootActors[index]);
-            if(item.collected || actor==nullptr || !actor->IsActive()) return;
-            float sx,sy;
-            WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&sx,&sy);
-            const int quadrant=item.type==ItemType::MedKit?2:
-                item.type==ItemType::ExperienceChip ||
-                item.type==ItemType::WeaponUpgrade?3:1;
-            const float bob=sinf(elapsedSeconds*2.f+actor->GetWorldX())*1.2f;
-            m_Renderer->DrawGroundShadow(sx,sy-4.f,18.f,6.f,0.52f);
-            m_Renderer->DrawSprite(8,quadrant,sx,sy-5.f+bob,
-                quadrant==1?20.f:18.f,quadrant==1?17.f:16.f,0.96f);
-            return;
-        }
-        const Actor* boss=m_SceneGraph.FindActor(m_BossActor);
-        if(m_BossDefeated || boss==nullptr || !boss->IsActive()) return;
-        float sx,sy;
-        WorldToScreen(boss->GetWorldX(),boss->GetWorldY(),&sx,&sy);
-        m_Renderer->DrawGroundShadow(sx+5.f,sy-7.f,62.f,19.f,0.78f);
-        m_Renderer->DrawSprite(7,3,sx,sy-9.f,WorldContent::kHumanSpriteWidth*1.35f,WorldContent::kBossScreenHeight,0.94f);
-        return;
-    }
-    if(kind==0)
-    {
-        const Actor* shop=m_SceneGraph.FindActor(m_WeaponShopActor);
-        if(shop==nullptr || !shop->IsActive()) return;
-        float sx,sy;
-        WorldToScreen(shop->GetWorldX(),shop->GetWorldY(),&sx,&sy);
-        m_Renderer->DrawRect(sx,sy+34.f,62.f,40.f,0.13f,0.20f,0.19f);
-        m_Renderer->DrawDiamond(sx,sy+56.f,72.f,30.f,0.20f,0.32f,0.28f);
-        m_Renderer->DrawRect(sx,sy+36.f,14.f,8.f,4.f,1.35f,0.18f);
-        return;
-    }
-    if(kind==1)
-    {
-        const LootItem& item=m_Loot[index];
-        const Actor* actor=m_SceneGraph.FindActor(m_LootActors[index]);
-        if(item.collected || actor==nullptr || !actor->IsActive()) return;
-        float sx,sy;
-        WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&sx,&sy);
-        const float pulse=0.52f+sinf(elapsedSeconds*3.f+actor->GetWorldX())*0.20f;
-        float red=0.22f,green=0.62f,blue=0.88f;
-        if(item.type==ItemType::Food) {red=0.74f;green=0.72f;blue=0.24f;}
-        if(item.type==ItemType::MedKit) {red=0.86f;green=0.24f;blue=0.30f;}
-        if(item.type==ItemType::WeaponUpgrade) {red=0.96f;green=0.52f;blue=0.14f;}
-        if(item.type==ItemType::ExperienceChip) {red=0.55f;green=0.25f;blue=0.95f;}
-        m_Renderer->DrawCircle(sx,sy+12.f,22.f+pulse*10.f,16,red,green,blue,0.13f);
-        m_Renderer->DrawRect(sx,sy+8.f,17.f,12.f,red*2.4f,green*2.4f,blue*2.4f);
-        return;
-    }
-    const Actor* boss=m_SceneGraph.FindActor(m_BossActor);
-    if(m_BossDefeated || boss==nullptr || !boss->IsActive()) return;
+    const bool cache=kind==0;
+    if(!cache && kind!=1) return;
+    if(!cache && m_Loot[index].collected) return;
+    const auto* actor=m_SceneGraph.FindActor(cache?m_EquipmentCacheActor:m_LootActors[index]);
+    if(!actor || !actor->IsActive()) return;
     float sx,sy;
-    WorldToScreen(boss->GetWorldX(),boss->GetWorldY(),&sx,&sy);
-    const float pulse=0.55f+sinf(elapsedSeconds*2.4f)*0.18f;
-    m_Renderer->DrawCircle(sx,sy+52.f,44.f+pulse*10.f,24,1.8f,0.12f,0.10f,0.18f);
-    m_Renderer->DrawRect(sx,sy+28.f,54.f,56.f,0.36f,0.05f,0.06f);
-    m_Renderer->DrawCircle(sx,sy+67.f,18.f,18,3.8f,0.18f,0.10f);
+    WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&sx,&sy);
+    const int art=cache?ItemArt::Cache:ItemArt::Water+int(m_Loot[index].type);
+    const float size=WorldContent::GroundItem(art).cellSize;
+    if(m_Renderer->HasPhotoAssets()) {
+        m_Renderer->DrawGroundShadow(sx,sy,size*.68f,size*.18f,.52f);
+        m_Renderer->DrawGroundItem(art,sx,sy);
+    } else if(cache) {
+        m_Renderer->DrawRect(sx,sy+size*.22f,size*.82f,size*.45f,.13f,.20f,.19f);
+        m_Renderer->DrawRect(sx,sy+size*.44f,size*.9f,size*.12f,.20f,.32f,.28f);
+        m_Renderer->DrawRect(sx,sy+size*.25f,size*.12f,size*.12f,.84f,.65f,.28f);
+    } else {
+        static const float colors[][3]={{.22f,.62f,.88f},{.74f,.72f,.24f},{.86f,.24f,.30f},
+            {.96f,.52f,.14f},{.55f,.25f,.95f}};
+        const auto& rgb=colors[int(m_Loot[index].type)];
+        m_Renderer->DrawRect(sx,sy+size*.28f,size*.60f,size*.52f,rgb[0],rgb[1],rgb[2]);
+    }
+    if(!cache || !m_HasGun) {
+        const float x=sx,y=sy+size+6.f+std::sin(elapsedSeconds*2.f)*.7f;
+        m_Renderer->DrawDiamond(x,y,7.f,9.f,.08f,.06f,.03f);
+        m_Renderer->DrawDiamond(x,y,4.f,6.f,1.f,.82f,.36f);
+    }
 }
 
 float PrototypeWorld::Noise(int x, int y, int salt) const
@@ -1473,7 +1489,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
     m_Renderer->SetWorldLayout(m_Layout);
     m_Renderer->BeginFrame(elapsedSeconds);
-    m_Renderer->SetWorldLight(DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f)));
+    m_Renderer->SetWorldLight(DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)));
     const auto setupDone=profile?Clock::now():started;
     if(m_Renderer->HasPhotoAssets()) {
         PrepareWorldBackground();
@@ -1500,12 +1516,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(actor && actor->IsActive())
             actors.push_back({actor->GetWorldX(),actor->GetWorldY(),kind,index,actors.size()});
     };
-    addActor(m_WeaponShopActor,0,0);
+    addActor(m_EquipmentCacheActor,0,0);
     for(int index=0;index<int(m_Loot.size());++index)
         if(!m_Loot[index].collected) addActor(m_LootActors[index],1,index);
     for(int index=0;index<int(m_Residents.size());++index)
         addActor(m_ResidentActors[index],2,index);
-    if(!m_BossDefeated) addActor(m_BossActor,3,0);
     addActor(m_PlayerActor,4,0);
     auto villageMarker=[&](const WalkTile& tile,int kind) {
         if(abs(tile[0]-centerX)<=radius && abs(tile[1]-centerY)<=radius)
@@ -1518,7 +1533,20 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     trail(m_FieldPath,7);
     trail(m_WorkshopPath,8);
     villageMarker(m_WaterPoint,6);
-    addActor(m_GuardActor,9,0);
+    for(int i=0;i<int(m_Guards.size());++i) addActor(m_Guards[i].actor,9,i);
+    m_Renderer->ClearActorSightlines();
+    const float playerHeight=PlayerRenderElevation();
+    auto elevation=[&](const RenderActor& actor) {
+        if(actor.kind==2 && m_Residents[actor.index].usesBuildingSurface) return m_Residents[actor.index].elevation;
+        return m_BackgroundPilotEnabled && m_Renderer->HasPhotoAssets()?AlleyHeightOffsetAt(actor.x,actor.y):0.f;
+    };
+    for(const auto& actor:actors) {
+        if(actor.kind!=2 && actor.kind!=9) continue;
+        float sx,sy; WorldToScreen(actor.x,actor.y,&sx,&sy);
+        if(std::abs(sx)>m_WindowWidth*.5f+kActorMargins[0] || std::abs(sy)>m_WindowHeight*.5f+kActorMargins[2]) continue;
+        m_Renderer->AddActorSightline({WorldContent::TilesToMetres(actor.x-m_PlayerX),
+            WorldContent::TilesToMetres(actor.y-m_PlayerY),elevation(actor)-playerHeight});
+    }
     const bool photo=m_Renderer->HasPhotoAssets();
     const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
     if(cacheDecorations && m_TerrainDecorations.empty())
@@ -1626,6 +1654,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         return depthA==depthB?a.order<b.order:depthA>depthB;
     });
     size_t nextActor=0;
+    const float npcHeight=WorldContent::kNpcScreenHeight;
     auto paintAt=[&](float x,float y,auto draw,bool groundActor=false,bool player=false) {
         float sx,sy;
         if(groundActor) ActorWorldToScreen(x,y,&sx,&sy,player);
@@ -1667,6 +1696,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             {
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
                     DrawBuilding(tileX,tileY,x,y);
+                    const auto& parcel=m_Buildings[building];
+                    if(m_Buildings[building].crateCount>0 && m_Renderer->HasPhotoAssets()) {
+                        const auto access=GetWorkSite(int(m_Facilities.size())+building).access;
+                        float crateX,crateY;
+                        WorldToScreen(float(access[0]),float(access[1]),&crateX,&crateY);
+                        m_Renderer->DrawGroundItem(ItemArt::Crate,crateX+WorldContent::kPixelsPerMetre*.75f,crateY);
+                    }
                 });
                 continue;
             }
@@ -1705,15 +1741,24 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             paintAt(entry.x,entry.y,[&](float sx,float sy) {
                 if(entry.kind==9) {
                     // Tracked chassis, sensor housing and articulated strike arm.
-                    const float h=WorldContent::kNpcScreenHeight;
+                    const float h=npcHeight;
+                    const auto& guard=m_Guards[entry.index];
+                    m_Renderer->BeginActorDepth(sy,elevation(entry),h);
+                    const float suspension=std::sin(guard.treadPhase*6.283185f)*h*.011f;
                     m_Renderer->DrawRect(sx,sy+h*.13f,h*.78f,h*.23f,.16f,.19f,.20f);
+                    for(int tread=0;tread<5;++tread)
+                        m_Renderer->DrawRect(sx+h*(-.36f+(tread+guard.treadPhase)*.145f),sy+h*.12f,h*.045f,h*.085f,.35f,.39f,.36f);
+                    sy+=suspension;
                     m_Renderer->DrawRect(sx,sy+h*.44f,h*.56f,h*.46f,.46f,.51f,.48f);
                     m_Renderer->DrawRect(sx,sy+h*.71f,h*.38f,h*.15f,.14f,.22f,.23f);
-                    m_Renderer->DrawLine(sx+h*.25f,sy+h*.48f,sx+h*.46f,
-                        sy+h*(m_GuardState==GuardState::Windup?.83f:.22f),3,.76f,.59f,.28f);
-                    const float head=sy+WorldContent::kNpcScreenHeight+6;
-                    const bool strike=m_GuardState==GuardState::Windup;
-                    m_Renderer->DrawDiamond(sx,head,strike?15.f:9.f,strike?12.f:7.f,1.f,strike?.15f:.58f,.14f);
+                    const float facing=guard.facingRight?1.f:-1.f;
+                    const float lift=guard.state==GuardState::Windup?1.f-(std::min)(1.f,guard.timer/1.2f):0.f;
+                    m_Renderer->DrawLine(sx+facing*h*.25f,sy+h*.48f,sx+facing*h*.46f,
+                        sy+h*(.22f+.61f*lift),h*.055f,.76f,.59f,.28f);
+                    const float head=sy+h*.95f;
+                    const bool strike=m_Guards[entry.index].state==GuardState::Windup;
+                    m_Renderer->DrawDiamond(sx,head,(strike?9.f:7.f),(strike?8.f:5.f),1.f,strike?.15f:.58f,.14f);
+                    m_Renderer->EndActorDepth();
                 } else if(entry.kind==6) {
                     m_Renderer->DrawRect(sx,sy+9,17,18,.10f,.47f,.55f);
                     m_Renderer->DrawRect(sx,sy+20,21,5,.34f,.86f,.89f);
@@ -1727,7 +1772,20 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     DrawTerrainDecoration(entry.x,entry.y,sx,sy);
                 else if(entry.kind==2) {
                     const auto& npc=m_Residents[entry.index];
-                    DrawCharacter(sx,sy+WorldContent::ProjectedHeight(npc.elevation),npc.isLegacy,false);
+                    const float z=elevation(entry);
+                    if(npc.usesBuildingSurface) sy+=WorldContent::ProjectedHeight(z);
+                    if(m_Renderer->HasPlayerAnimation()) {
+                        m_Renderer->SetPlayerAnimation(npc.walking?PlayerMotion::Walk:PlayerMotion::Idle,npc.facing,npc.gaitPhase,
+                            npc.walking?(std::min)(1.f,npc.stepDistance/.12f):1.f);
+                        m_Renderer->DrawPlayerShadow(sx,sy,npcHeight,npc.interior.model<0);
+                        m_Renderer->DrawPlayerSprite(sx,sy,npcHeight,z,
+                            npc.role==1?.92f:.72f,npc.isLegacy?.68f:.90f,npc.role==2?.94f:.70f);
+                        m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
+                    } else {
+                        m_Renderer->BeginActorDepth(sy,z,npcHeight);
+                        DrawCharacter(sx,sy,npc.isLegacy,npc.walking,false,npc.gaitPhase);
+                        m_Renderer->EndActorDepth();
+                    }
                 }
                 else if(entry.kind==4)
                     DrawCharacter(sx,sy,false,m_PlayerMoving,true);
@@ -1735,8 +1793,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             },entry.kind==4 || entry.kind==9 || (entry.kind==2 && !m_Residents[entry.index].usesBuildingSurface),entry.kind==4);
         }
     }
+    m_Renderer->ClearActorSightlines();
     m_Renderer->ResetWorldLight();
-    DrawHud(elapsedSeconds);
+
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
     if(profile) {
@@ -2094,7 +2153,7 @@ bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const Inte
 
 std::wstring PrototypeWorld::GetInteractionPrompt() const
 {
-    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"식수 탱크 · Q 조사";
+    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"식수 탱크 · F 마시기";
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
     const bool nearbyResident=FindNearbyResident()>=0;
@@ -2688,11 +2747,11 @@ void PrototypeWorld::DrawWorldBackground() {
     camera.center={(m_CameraX-m_BackgroundCenterX)*4,(m_CameraY-m_BackgroundCenterY)*4,
         WorldContent::kCameraGroundOffsetPixels/(CameraProjection::Fixed35().up.z*camera.pixelsPerMetre)};
     const bool groundLighting=m_BackgroundPilotEnabled && m_GroundLightingEnabled;
-    m_Renderer->DrawWorldBackground(nullptr,camera,DayLighting::Wrap(14.f+m_WorldSeconds*.02f),groundLighting);
+    m_Renderer->DrawWorldBackground(nullptr,camera,DayLighting::WorldHour(m_WorldSeconds),groundLighting);
 }
 
 void PrototypeWorld::DrawFacadeShadows() {
-    const auto light=DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f));
+    const auto light=DayLighting::At(DayLighting::WorldHour(m_WorldSeconds));
     const float horizontal=hypotf(light.direction.x,light.direction.y);
     if(light.strength<.04f || horizontal<.02f || light.direction.z<.03f) return;
     const float dx=-light.direction.x/horizontal,dy=-light.direction.y/horizontal;
@@ -2903,7 +2962,7 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
 	{
         // Cast one soft outline for each continuous deck interior. All of the
         // deck textures then render over their shadows, including the approaches.
-        const auto light=DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f));
+        const auto light=DayLighting::At(DayLighting::WorldHour(m_WorldSeconds));
         if(waterVisible && light.strength>.03f && light.direction.z>.03f) {
             const float reach=(std::min)(2.5f,1.4f/light.direction.z);
             const float shadowUv[]={0,0,1,0,1,1,0,1};
@@ -3840,24 +3899,38 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
 		LandscapePatch(m_Renderer,sx-9,sy,14,6,n,0.20f,0.25f,0.25f);
 	}
 }
-void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player)
+void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player,float gaitPhase)
 {
-    const float bob=moving?sinf((m_PlayerX+m_PlayerY)*4.f)*WorldContent::ProjectedHeight(.035f):0.f;
+    const float height=WorldContent::kPlayerScreenHeight;
+    if(player) {
+        // A ground ring identifies the controlled character against both bright paving and dark roads.
+        m_Renderer->BeginActorDepth(screenY,PlayerRenderElevation(),height);
+        for(int i=0;i<20;++i) {
+            const float a=i*6.2831853f/20.f,b=(i+1)*6.2831853f/20.f;
+            const float x0=screenX+cosf(a)*height*.26f,y0=screenY+sinf(a)*height*.088f;
+            const float x1=screenX+cosf(b)*height*.26f,y1=screenY+sinf(b)*height*.088f;
+            m_Renderer->DrawLine(x0,y0,x1,y1,2.f,.04f,.13f,.14f);
+            m_Renderer->DrawLine(x0,y0,x1,y1,1.f,.36f,1.f,.87f);
+        }
+        m_Renderer->EndActorDepth();
+    }
+    const float bob=moving?sinf((player?m_PlayerGaitPhase:gaitPhase)*6.283185f)*WorldContent::ProjectedHeight(.035f):0.f;
     if(m_Renderer->HasPhotoAssets())
     {
         if(player && m_Renderer->HasPlayerAnimation())
-            m_Renderer->DrawPlayerShadow(screenX,screenY,WorldContent::kPlayerScreenHeight,m_Interior.model<0);
+            m_Renderer->DrawPlayerShadow(screenX,screenY,height,m_Interior.model<0);
         else m_Renderer->DrawGroundShadow(screenX,screenY,6.8f,3.9f,0.65f);
         if(player && m_Renderer->HasPlayerAnimation()) {
-            m_Renderer->DrawPlayerSprite(screenX,screenY,WorldContent::kPlayerScreenHeight,PlayerRenderElevation());
+            m_Renderer->DrawPlayerSprite(screenX,screenY,height,PlayerRenderElevation());
             return;
         }
         m_Renderer->DrawSprite(7,player?0:1,
             screenX,screenY+bob,
-            WorldContent::kHumanSpriteWidth,player?WorldContent::kPlayerScreenHeight:WorldContent::kNpcScreenHeight,
+            height*1.5f,height,
             legacy?0.93f:1.f);
         return;
     }
+    m_Renderer->SetObjectScale(screenX,screenY,height/69.f);
     screenY+=29.f;
     const float coatR=legacy?0.50f:0.19f;
     const float coatG=legacy?0.28f:0.43f;
@@ -3899,18 +3972,6 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
     m_Renderer->DrawCircle(screenX,screenY+40+bob,15,18,
         legacy?0.60f:0.18f,legacy?0.25f:0.52f,0.61f,0.09f);
 }
-void PrototypeWorld::DrawHud(float)
-{
-	// Keep combat feedback local to an actual encounter; native panels label survival stats.
-	if (!m_BossDefeated && IsBossInRange(9.f))
-	{
-		const float y=m_WindowHeight*0.5f-38;
-		m_Renderer->DrawRect(0,y,286,10,0.10f,0.03f,0.04f,0.9f);
-		const float width=280.f*m_BossHealth/260.f;
-		m_Renderer->DrawRect(-140+width*0.5f,y,width,5,0.86f,0.22f,0.18f);
-	}
-}
-
 std::array<int,6> PrototypeWorld::GetHudValues() const
 {
 	return {{static_cast<int>(m_Health),static_cast<int>(m_Stamina),static_cast<int>(m_Thirst),static_cast<int>(m_Contamination),int(m_Satiety),int(m_Fatigue)}};
@@ -3920,20 +3981,26 @@ std::wstring PrototypeWorld::GetEquipmentText() const
 {
 	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
 	if(m_Reloading) text+=L" · 장전 중";
-    if(m_GuardTarget==PlayerTarget && m_GuardState==GuardState::Windup) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
-    else if(m_GuardTarget==PlayerTarget && m_GuardState!=GuardState::Idle) text+=L"\n보급처 경계 중 · 거리를 벌리세요";
+    bool warning=false,strike=false;
+    for(const auto& guard:m_Guards) if(guard.target==PlayerTarget) {
+        warning=warning || guard.state!=GuardState::Idle;
+        strike=strike || guard.state==GuardState::Windup;
+    }
+    if(strike) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
+    else if(warning) text+=L"\n경비 구역 · 거리를 벌리세요";
 	const auto prompt=GetInteractionPrompt();
 	if(m_Interior.model>=0) {
 		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";
 		if(!prompt.empty()) text+=L"\n"+prompt;
-		return text+L"\nQ 조사  G 채집  Shift+R 수면";
+		return text+L"\nF 물품 얻기  B 배낭·사용  Shift+R 수면";
 	}
 	if(!prompt.empty()) text+=L"\n"+prompt;
-	return text+L"\nF1 조작  F5 저장  F9 이어하기\nG 채집  B 배낭  V 보관  T 도구\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
+	return text+L"\nF1 조작  F5 저장  F9 이어하기\nF 물품 얻기  B 배낭·사용  V 보관\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
 }
 
 void PrototypeWorld::DismissDialogue()
 {
+    m_BagOpen=false;m_FeedbackItem=-1;
 	m_InspectionPanel=false;
 	m_DialogueRemaining=0.f;
 	m_DialogueText.clear();

@@ -1,6 +1,9 @@
 #include "stdafx.h"
+#include <tuple>
 #include "PrototypeWorld.h"
 #include "Renderer.h"
+#include "ItemArt.h"
+#include "ScreenScale.h"
 #include "FacilityCatalog.h"
 #include "FacilityBalance.h"
 #include "UrbanPlanning.h"
@@ -1657,8 +1660,10 @@ std::string PrototypeWorld::InspectionText(const Facility& site) const
     if(rule.item>=0 && remaining==0) resource+=rule.renewal>0?" · 재생 대기":" · 고갈";
     else if(rule.tool) resource+=" · 도구 필요";
     std::string actions="G 채집 · J 기록 · H 가까운 주소";
-    if(m_LocalWorkshop>=0 && &site==&m_Facilities[m_LocalWorkshop])
-        actions=(m_WorkshopStage<WorkshopStage::Powered?"빈 구동축 결합부 · ":"")+PoweredWorkshopNote();
+    const int city=MonitoringCityForDistrict(site.district);
+    const int workshop=m_CityWorkshops[city].site;
+    if(workshop>=0 && workshop<int(m_Facilities.size()) && &site==&m_Facilities[workshop])
+        actions=(m_CityWorkshops[city].stage<WorkshopStage::Powered?"빈 구동축 결합부 · ":"")+PoweredWorkshopNote(city);
     if(site.type==TypeId(FacilityType::MineralExtractionSorting))
         actions=site.bedrockMined?"암반 광맥 소진 · G 표층 채집":"단단한 암반 발견 · Shift+G 착암기 · G 표층 채집";
     return "[건물] "+FacilitySignText(site)+"\n[유형] "+FacilityTypeName(site)+
@@ -1682,7 +1687,8 @@ void PrototypeWorld::InspectFacility()
         const auto& info=kSites[parcel.appearance];
         const auto resource=ResourceStatus(parcel.stock,ResourceFor(parcel.appearance));
         const int owner=HomeResident(CurrentWorkSite());
-        const char* actions=owner>=0?"거주 중 · 주민과 대화해 물건 인계":parcel.appearance==TypeId(FacilityType::FabricationRepairWorkshop)?
+        const int workshopCity=WorkshopCityAt(CurrentWorkSite());
+        const std::string actions=workshopCity>=0?PoweredWorkshopNote(workshopCity):owner>=0?"거주 중 · 주민과 대화해 물건 인계":parcel.appearance==TypeId(FacilityType::FabricationRepairWorkshop)?
             "L 상자 제작 · Shift+L 내 작업장 지정 · Shift+J 작물 보관 · V 자재":"G 채집 · H 주소";
         OpenInspectionText("[건물] "+std::string(info.name)+"\n[유형] "+info.name+"\n[위치] "+BuildingAddress(parcel)+
             resource.substr(0,resource.find(" · "))+"\n[지식] "+kDomains[info.domain]+" · "+kLevels[m_Knowledge[info.domain]]+
@@ -1728,8 +1734,8 @@ void PrototypeWorld::StudyFacility()
 {
 	const int index=FindNearbyFacility();
 	auto* parcel=m_Interior.model>=0 && !m_Interior.facility?&m_Buildings[m_Interior.index]:nullptr;
-    const bool local=index>=0 && index==m_LocalWorkshop;
-    if(parcel?!parcel->inspected:(index<0 || (!local && !m_Facilities[index].inspected)))
+    const bool local=WorkshopCityAt(CurrentWorkSite())>=0;
+    if(parcel?(!local && !parcel->inspected):(index<0 || (!local && !m_Facilities[index].inspected)))
 	{
 		SetDialogue("[자료 학습] 먼저 시설 입구에서 Q로 조사하여 자료를 찾아야 한다.");
 		return;
@@ -1739,8 +1745,9 @@ void PrototypeWorld::StudyFacility()
 	const SiteInfo& info=kSites[type];
     const char* material=parcel?info.material:m_Facilities[index].ResearchMaterial();
 	const std::string serviceLog=local?
-        "\n[공방 정비서] 동력은 축의 결합부를 통해 전달된다. 구동축 조립도와 착암기 가공 도면이 붙어 있다. J 단서 기록.\n[급수대 정비 기록] 밀폐 식수 비축조와 탱크 사이의 수동 펌프. 나무 손잡이가 갈라지면 목재 2개로 교체한다. 급수대에서 Enter로 상태를 대조한다.":"";
-    if(studied) { SetDialogue("[자료 학습] 이미 학습한 자료입니다."+serviceLog); return; }
+        "\n[공방 정비서] 동력은 축의 결합부를 통해 전달된다. 구동축 조립도와 착암기 가공 도면이 붙어 있다. J 단서 기록.":"";
+    const std::string pumpLog=index>=0 && index==m_LocalWorkshop?"\n[급수대 정비 기록] 밀폐 식수 비축조와 탱크 사이의 수동 펌프. 나무 손잡이가 갈라지면 목재 2개로 교체한다. 급수대에서 Enter로 상태를 대조한다.":"";
+    if(studied) { SetDialogue("[자료 학습] 이미 학습한 자료입니다."+serviceLog+pumpLog); return; }
 	const int prerequisite=kPrerequisites[info.domain];
 	if(prerequisite>=0 && m_Knowledge[prerequisite]==0)
 	{
@@ -1758,23 +1765,26 @@ void PrototypeWorld::StudyFacility()
 	if(english) m_KnowsEnglish=true;
 	SetDialogue("[자료 학습] "+std::string(material)+"\n"+kDomains[info.domain]+" 지식: "+kLevels[m_Knowledge[info.domain]]+
 		(morse?" · 모스 해독 가능":"")+(english?" · 기초 영어 해석 가능":"")+
-        (type==TypeId(FacilityType::FabricationRepairWorkshop)?"\n작물 보관 상자 도면 · 목재 4개로 L 제작":"")+serviceLog+
+        (type==TypeId(FacilityType::FabricationRepairWorkshop)?"\n작물 보관 상자 도면 · 목재 4개로 L 제작":"")+serviceLog+pumpLog+
 		"\nQ 시설 정보 확인");
 }
 
-std::string PrototypeWorld::WorkshopResearchNote() const
+std::string PrototypeWorld::WorkshopResearchNote(int city) const
 {
-    if(m_LocalWorkshop<0) return {};
-    const auto& workshop=m_Facilities[m_LocalWorkshop];
-    if(!workshop.inspected && !workshop.studied && !m_HeardWorkshopDriveReport) return {};
-    std::string note="\n[공방 동력 단서] "+FacilityAddress(workshop);
-    if(workshop.inspected) note+="\n현장 · 구동축 결합부가 비어 있다.";
-    if(workshop.studied) note+="\n정비서 · 축의 결합부가 동력을 전달한다.";
-    if(m_HeardWorkshopDriveReport) note+="\n주민 전언 · 축이 빠지면 작업대가 멈춘다고 한다.";
+    if(city<0 || m_CityWorkshops[city].site<0) return {};
+    const auto& shop=m_CityWorkshops[city];
+    const bool facility=shop.site<int(m_Facilities.size());
+    const bool inspected=facility?m_Facilities[shop.site].inspected:m_Buildings[shop.site-m_Facilities.size()].inspected;
+    const bool studied=facility?m_Facilities[shop.site].studied:m_Buildings[shop.site-m_Facilities.size()].studied;
+    if(!inspected && !studied && !shop.heard) return {};
+    std::string note="\n[공방 동력 단서] "+WorkSiteAddress(shop.site);
+    if(inspected) note+="\n현장 · 구동축 결합부가 비어 있다.";
+    if(studied) note+="\n정비서 · 축의 결합부가 동력을 전달한다.";
+    if(shop.heard) note+="\n주민 전언 · 축이 빠지면 작업대가 멈춘다고 한다.";
     if(m_PlayerDiscovery>0) note+=m_PublicKnowledge>0?"\n연구 완료 · 개인 전수 기록 있음":"\n연구 완료 · U로 주민에게 전수";
-    else if(workshop.studied && (workshop.inspected || m_HeardWorkshopDriveReport))
+    else if(studied && (inspected || shop.heard))
         note+="\n단서 일치 · 공방에서 P로 동력 연구";
-    else note+=workshop.studied?"\n현장(Q)이나 공방 주민(E)에게서 확인하세요.":"\n공방 입구의 정비서(K)와 대조하세요.";
+    else note+=studied?"\n현장(Q)이나 공방 주민(E)에게서 확인하세요.":"\n공방 입구의 정비서(K)와 대조하세요.";
     return note;
 }
 
@@ -1784,13 +1794,16 @@ void PrototypeWorld::ShowJournal()
 	for(size_t i=0;i<m_Facilities.size();++i)
 		if(m_Facilities[i].exteriorObserved || m_Facilities[i].signRead || m_Facilities[i].inspected || m_Facilities[i].reported) visited.push_back(static_cast<int>(i));
 	for(size_t i=0;i<m_Buildings.size();++i)
-        if(m_Buildings[i].inspected) visited.push_back(int(m_Facilities.size()+i));
+        if(m_Buildings[i].inspected || m_Buildings[i].studied) visited.push_back(int(m_Facilities.size()+i));
+    for(const auto& shop:m_CityWorkshops)
+        if(shop.heard && shop.site>=int(m_Facilities.size()) && !m_Buildings[shop.site-m_Facilities.size()].inspected &&
+           !m_Buildings[shop.site-m_Facilities.size()].studied) visited.push_back(shop.site);
     if(visited.empty()) { SetDialogue("[조사 기록] 아직 조사나 제보 기록이 없다. Q 시설 조사 / E 대화 / R 라디오"); return; }
 	const int index=visited[m_JournalIndex++%visited.size()];
     if(index>=int(m_Facilities.size())) {
         const auto& parcel=m_Buildings[index-m_Facilities.size()];
         SetDialogue("[조사 기록] "+std::string(kSites[parcel.appearance].name)+"\n"+BuildingAddress(parcel)+
-            (parcel.studied?" · 자료 학습 완료":" · 자료 미학습")+"\nJ 다음 장소");
+            (parcel.studied?" · 자료 학습 완료":" · 자료 미학습")+"\nJ 다음 장소"+WorkshopResearchNote(PlayerCity()));
         return;
     }
     const Facility& site=m_Facilities[index];
@@ -1798,7 +1811,7 @@ void PrototypeWorld::ShowJournal()
         "\n"+FacilityTypeName(site)+"\n"+FacilityAddress(site)+" · "+DirectionTo(float(site.x),float(site.y))+
         (site.inspected && site.type==TypeId(FacilityType::MineralExtractionSorting)?
             (site.bedrockMined?"\n암반 광맥 · 채굴 완료":"\n암반 광맥 · 착암기로 채굴 가능"):"")+
-        "\nJ 다음 장소 · Q 현장 조사"+WorkshopResearchNote());
+        "\nJ 다음 장소 · Q 현장 조사"+WorkshopResearchNote(PlayerCity()));
 }
 
 void PrototypeWorld::NextDialoguePage()
@@ -1870,7 +1883,7 @@ void PrototypeWorld::ShowLocation()
 void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 {
 	const ResidentNpc& person=m_Residents[npc];
-	static const char* roles[]={"보급 담당","취사 담당","기술 연구자"};
+	static const char* roles[]={"보급 담당","식량 담당","기술 연구자"};
 	const char* bond=person.relationship>=50?"신뢰":(person.relationship>=18?"친밀":(person.relationship>=-12?"중립":(person.relationship>=-45?"경계":"적대")));
 	static const char* names[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
 	static const char* reports[]={
@@ -1894,10 +1907,20 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	std::vector<int> local;
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다.");return;}
-	const bool workshopLead=npc==m_LocalWorker && m_LocalWorkshop>=0 && !m_HeardWorkshopDriveReport;
-    Facility& site=m_Facilities[workshopLead?m_LocalWorkshop:local[(npc*3+turn/8)%local.size()]];
-    const char* report=workshopLead?"공방 작업대는 축이 빠지면 멈춘다고 들었어. 입구 정비서에 결합부 그림이 있어.":reports[turn%8];
-    if(workshopLead) m_HeardWorkshopDriveReport=true;
+	auto& workshop=m_CityWorkshops[person.village];
+    const bool workshopLead=npc==workshop.worker && workshop.site>=0 && !workshop.heard;
+    if(workshopLead) {
+        workshop.heard=true;
+        const std::string news=WorkSiteAddress(workshop.site)+" · 공방 작업대는 축이 빠지면 멈춘대. 정비서의 결합부 그림을 봐.";
+        auto& known=m_Residents[npc].knownNews;
+        if(known.size()>=20) known.erase(known.begin());
+        known.push_back(news);
+        if(workshop.site<int(m_Facilities.size())) m_Facilities[workshop.site].reported=true;
+        SetDialogue("[공방 주민 전언] "+news+" · J 단서 기록");
+        return;
+    }
+    Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
+    const char* report=reports[turn%8];
     const std::string news=FacilityAddress(site)+" · "+report;
 	auto& known=m_Residents[npc].knownNews;
 	if(std::find(known.begin(),known.end(),news)==known.end()) {
@@ -1963,8 +1986,8 @@ void PrototypeWorld::DrawFacility(int index,float sx,float sy)
         const auto access=WorldContent::FacilityAccessOffset(site.type);
         float x,y;
         WorldToScreen(float(site.x+access.x),float(site.y+access.y),&x,&y);
-        m_Renderer->DrawRect(x+10,y+5,18,12,.42f,.25f,.11f);
-        m_Renderer->DrawRect(x+10,y+9,20,3,.69f,.46f,.24f);
+        if(m_Renderer->HasPhotoAssets()) m_Renderer->DrawGroundItem(ItemArt::Crate,x+WorldContent::kPixelsPerMetre*.75f,y);
+        else m_Renderer->DrawRect(x+10,y+5,18,12,.42f,.25f,.11f);
     }
 }
 
@@ -2032,6 +2055,7 @@ void PrototypeWorld::GatherResource()
     SetDialogue("[채집 완료] "+std::string(kResourceNames[rule.item])+" +"+std::to_string(amount)+
         "\n"+(parcel?BuildingAddress(*parcel):FacilityAddress(m_Facilities[index]))+"\n배낭 "+std::to_string(ResourceLoad())+"/120 · B 목록"+ResourceStatus(stock,rule)+
         (rule.item==4?"\n수자원시설에서 Enter로 내 원수를 정수해 마십니다.":""));
+    m_FeedbackItem=rule.item;
 }
 int PrototypeWorld::WorkshopDistrict() const
 {
@@ -2054,7 +2078,7 @@ void PrototypeWorld::ShowResources()
     for(int item=0;item<WorldContent::kResourceTypeCount;++item)
         text+=std::string(kResourceNames[item])+" "+std::to_string(m_Resources[item])+" / "+(locker!=m_PlayerLockers.end()?std::to_string(locker->second[item]):"0")+"\n";
     text+=m_HasGatheringTool?"기본 채굴 도구 보유\n":"기본 채굴 도구 없음 · 목재 6 + 석재 6\n";
-    if(m_WorkshopStage==WorkshopStage::DrillCollected) text+="휴대용 전동 착암기 보유\n";
+    if(HasDrill()) text+="휴대용 전동 착암기 보유\n";
     text+="Shift+F 내 작물 먹기 · 공방 Q 조사·K 도면 학습 · L 상자 제작 · O 주민 전수 · G 채집 · V 개인 보관\n";
     text+="G 채집 · V 보관/회수 · T 도구 제작\n제작·정비공방 또는 물류창고에서 V. 배낭이 비면 회수합니다.";
     SetDialogue(text);
@@ -2085,20 +2109,75 @@ void PrototypeWorld::CraftGatheringTool()
     }
     m_Resources[0]-=6; m_Resources[1]-=6; m_HasGatheringTool=true;
     SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n채굴·광물선별장 입구에서 G로 표층 광석을 얻을 수 있습니다.");
+    m_FeedbackItem=ItemArt::Pick;
 }
 
 namespace {
 constexpr int Scrap=2, Ore=3, Electronics=10, MachineParts=11, EnergyCell=16;
 }
 
-bool PrototypeWorld::HasWorkshopStock() const
+int PrototypeWorld::PlayerCity() const
 {
-    return m_LocalWorker>=0 && m_Residents[m_LocalWorker].belongings[Scrap]>=1 && m_Residents[m_LocalWorker].belongings[MachineParts]>=1;
+    if(m_Interior.model>=0) {
+        const int district=m_Interior.facility?m_Facilities[m_Interior.index].district:m_Buildings[m_Interior.index].district;
+        return MonitoringCityForDistrict(district);
+    }
+    return MonitoringCityForDistrict(MonitoringDistrictAt(m_PlayerX,m_PlayerY));
 }
 
-std::string PrototypeWorld::PoweredWorkshopNote() const
+int PrototypeWorld::WorkshopCityAt(int site) const
 {
-    switch(m_WorkshopStage) {
+    if(site>=0)
+        for(int city=0;city<int(m_CityWorkshops.size());++city)
+            if(m_CityWorkshops[city].site==site) return city;
+    return -1;
+}
+
+bool PrototypeWorld::HasDrill() const
+{
+    return std::any_of(m_CityWorkshops.begin(),m_CityWorkshops.end(),[](const CityWorkshop& shop) {
+        return shop.stage==WorkshopStage::DrillCollected;
+    });
+}
+
+void PrototypeWorld::AssignCityWorkshops()
+{
+    for(int city=0;city<int(m_CityWorkshops.size());++city) {
+        auto& shop=m_CityWorkshops[city];
+        if(city==m_StartCity && m_LocalWorker>=0 && m_LocalWorkshop>=0) {
+            shop.site=m_LocalWorkshop; shop.worker=m_LocalWorker;
+            continue;
+        }
+        // Prefer an existing repair workshop with a short, walkable commute.
+        // Reuse a local production bench or a supply shop service counter in sparse layouts.
+        for(auto type:{FacilityType::FabricationRepairWorkshop,FacilityType::TextileWorkshop,FacilityType::DailySupplyShop}) {
+            std::vector<std::tuple<int,int,int>> candidates;
+            for(int site=0;site<int(m_Facilities.size()+m_Buildings.size());++site) {
+                const auto lot=GetWorkSite(site);
+                if(lot.type!=TypeId(type) || MonitoringCityForDistrict(lot.district)!=city) continue;
+                for(int i=0;i<int(m_Residents.size());++i) {
+                    const auto& npc=m_Residents[i];
+                    if(npc.village!=city || npc.home<0) continue;
+                    const auto door=GetWorkSite(npc.home).access;
+                    candidates.emplace_back(abs(door[0]-lot.access[0])+abs(door[1]-lot.access[1]),site,i);
+                }
+            }
+            std::sort(candidates.begin(),candidates.end());
+            for(const auto& candidate:candidates) {
+                const int site=std::get<1>(candidate), worker=std::get<2>(candidate);
+                const auto home=GetWorkSite(m_Residents[worker].home).access,door=GetWorkSite(site).access;
+                if(VillagePath(home,door).empty() && VillagePath(home,door,100).empty()) continue;
+                shop.site=site; shop.worker=worker; break;
+            }
+            if(shop.site>=0) break;
+        }
+    }
+}
+
+std::string PrototypeWorld::PoweredWorkshopNote(int city) const
+{
+    if(city<0 || m_CityWorkshops[city].site<0) return "도시에서 F1로 현지 공방 주소를 확인하세요.";
+    switch(m_CityWorkshops[city].stage) {
     case WorkshopStage::Idle: return "Shift+T 구동축 조립 의뢰 · 동력 연구를 공방 주민에게 U로 전수하세요.";
     case WorkshopStage::ShaftOrdered: return "구동축 조립 대기 · 동력을 배운 공방 주민의 고철 1·기계부품 1 필요";
     case WorkshopStage::ShaftReady: return "구동축 준비 · 내 보관함의 전자부품 1·에너지 셀 1로 Shift+T 가동";
@@ -2111,32 +2190,37 @@ std::string PrototypeWorld::PoweredWorkshopNote() const
 
 void PrototypeWorld::OperatePoweredWorkshop()
 {
-    if(m_LocalWorkshop<0 || FindNearbyFacility()!=m_LocalWorkshop) {
-        SetDialogue("[동력 공방] 시작 마을 제작·정비공방 입구에서 조작하세요."); return;
+    const int city=WorkshopCityAt(CurrentWorkSite());
+    if(city<0) {
+        SetDialogue("[동력 공방] 이 도시의 동력 공방에서 조작하세요. F1로 주소를 확인하세요."); return;
     }
-    if(m_WorkshopStage==WorkshopStage::Idle) {
-        if(m_LocalWorker<0) { SetDialogue("[동력 공방] 조립을 맡을 공방 주민이 없습니다."); return; }
-        m_WorkshopStage=WorkshopStage::ShaftOrdered;
-    } else if(m_WorkshopStage==WorkshopStage::ShaftReady &&
-              m_PlayerLockers[m_LocalWorkshop][Electronics]>0 && m_PlayerLockers[m_LocalWorkshop][EnergyCell]>0) {
-        --m_PlayerLockers[m_LocalWorkshop][Electronics]; --m_PlayerLockers[m_LocalWorkshop][EnergyCell];
-        m_WorkshopStage=WorkshopStage::Powered;
-        RecordMonitorEvent(m_StartCity,"workshop_powered","공방의 동력 공작기계가 가동됐습니다.",m_Facilities[m_LocalWorkshop].district);
-    } else if(m_WorkshopStage==WorkshopStage::DrillReady) {
-        m_WorkshopStage=WorkshopStage::DrillCollected;
+    auto& shop=m_CityWorkshops[city];
+    const auto previous=shop.stage;
+    if(shop.stage==WorkshopStage::Idle) {
+        if(shop.worker<0) { SetDialogue("[동력 공방] 조립을 맡을 공방 주민이 없습니다."); return; }
+        shop.stage=WorkshopStage::ShaftOrdered;
+    } else if(shop.stage==WorkshopStage::ShaftReady &&
+              m_PlayerLockers[shop.site][Electronics]>0 && m_PlayerLockers[shop.site][EnergyCell]>0) {
+        --m_PlayerLockers[shop.site][Electronics]; --m_PlayerLockers[shop.site][EnergyCell];
+        shop.stage=WorkshopStage::Powered;
+        RecordMonitorEvent(city,"workshop_powered","공방의 동력 공작기계가 가동됐습니다.",GetWorkSite(shop.site).district);
+    } else if(shop.stage==WorkshopStage::DrillReady) {
+        shop.stage=WorkshopStage::DrillCollected;
     }
-    SetDialogue("[동력 공방] "+PoweredWorkshopNote()+"\nV로 배낭의 전자부품·셀은 V로 보관하고, 고철·기계부품은 공방 주민 앞에서 Shift+Y로 건네세요.");
+    SetDialogue("[동력 공방] "+PoweredWorkshopNote(city)+"\n배낭의 전자부품·셀은 V로 보관하고, 고철·기계부품은 공방 주민 앞에서 Shift+Y로 건네세요.");
+    if(previous==WorkshopStage::DrillReady) m_FeedbackItem=ItemArt::Drill;
+    else if(previous==WorkshopStage::ShaftReady) m_FeedbackItem=ItemArt::Shaft;
 }
 
-void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc)
+void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop)
 {
-    if(!AtWorkStation(npc,m_LocalWorkshop)) return;
+    if(!AtWorkStation(npc,shop.site)) return;
     if(npc.personalKnowledge>0) {
-        const bool shaft=m_WorkshopStage==WorkshopStage::ShaftOrdered;
-        --m_Residents[m_LocalWorker].belongings[Scrap]; --m_Residents[m_LocalWorker].belongings[MachineParts];
-        m_WorkshopStage=shaft?WorkshopStage::ShaftReady:WorkshopStage::DrillReady;
+        const bool shaft=shop.stage==WorkshopStage::ShaftOrdered;
+        --npc.belongings[Scrap]; --npc.belongings[MachineParts];
+        shop.stage=shaft?WorkshopStage::ShaftReady:WorkshopStage::DrillReady;
         RecordMonitorEvent(npc.village,shaft?"shaft_assembled":"drill_built",
-            shaft?"주민이 구동축을 조립했습니다.":"주민이 동력 공작기계로 착암기를 제작했습니다.",m_Facilities[m_LocalWorkshop].district);
+            shaft?"주민이 구동축을 조립했습니다.":"주민이 동력 공작기계로 착암기를 제작했습니다.",GetWorkSite(shop.site).district);
     }
     FinishResidentWork(npc);
 }
@@ -2150,7 +2234,7 @@ void PrototypeWorld::DrillBedrock()
     auto& site=m_Facilities[index];
     if(!site.inspected) { SetDialogue("[암반 채굴] Q로 광맥을 조사하세요."); return; }
     if(site.bedrockMined) { SetDialogue("[암반 채굴] 이 암반 광맥의 광석은 모두 회수했습니다."); return; }
-    if(m_WorkshopStage!=WorkshopStage::DrillCollected) {
+    if(!HasDrill()) {
         SetDialogue("[암반 채굴] 휴대용 착암기가 필요합니다. 표층 광석은 기본 채굴 도구로 G 채집."); return;
     }
     const int amount=ResourceFor(site.type).amount;
@@ -2184,7 +2268,7 @@ std::string PrototypeWorld::PumpNote() const
 void PrototypeWorld::ServiceWaterPump()
 {
     if(InteractionSiteType()==TypeId(FacilityType::IntegratedWaterFacility)) {
-        if(!m_Resources[4]) {SetDialogue("[정수] Q 조사 후 G로 원수를 확보하세요.");return;}
+        if(!m_Resources[4]) {SetDialogue("[정수] 시설에서 F로 원수를 확보하세요.");return;}
         if(m_Thirst>=99.f) {SetDialogue("[정수] 지금은 물이 충분합니다.");return;}
         --m_Resources[4];
         m_Thirst=fminf(100.f,m_Thirst+32.f);
@@ -2216,22 +2300,26 @@ void PrototypeWorld::ServiceWaterPump()
 }
 
 // The guard follows the last traversable approach segment and never leaves the supply site.
-std::array<float,2> PrototypeWorld::SupplyGuardPosition() const
+std::array<float,2> PrototypeWorld::DistrictGuard::Position() const
 {
-    const auto& home=m_GuardHome;
-    const auto& approach=m_GuardApproach;
-    return {{home[0]+(approach[0]-home[0])*m_GuardOffset,
-             home[1]+(approach[1]-home[1])*m_GuardOffset}};
+    return {{home[0]+(approach[0]-home[0])*offset,
+             home[1]+(approach[1]-home[1])*offset}};
 }
 
-void PrototypeWorld::UpdateSupplyGuard(float dt)
+void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 {
-    const auto& home=m_GuardHome;
-    const auto pos=SupplyGuardPosition();
+    if(guard.state==GuardState::Recovering && guard.timer>0.f) {
+        guard.timer=fmaxf(0.f,guard.timer-dt);
+        return;
+    }
+    const auto& home=guard.home;
+    const auto pos=guard.Position();
     int selected=NoTarget;
     float best=100.f, targetX=0.f, targetY=0.f;
     auto consider=[&](int id,float x,float y) {
-        if(std::abs(x-home[0])>3.f || std::abs(y-home[1])>3.f || hypotf(x-home[0],y-home[1])>3.f) return;
+        const float ox=guard.patrol?pos[0]:float(home[0]),oy=guard.patrol?pos[1]:float(home[1]);
+        const float radius=guard.patrol?4.f:3.f;
+        if(std::abs(x-ox)>radius || std::abs(y-oy)>radius || hypotf(x-ox,y-oy)>radius) return;
         const float dx=x-pos[0],dy=y-pos[1],distance=dx*dx+dy*dy;
         if(distance>=best) return;
         for(int i=1;i<=12;++i)
@@ -2239,11 +2327,11 @@ void PrototypeWorld::UpdateSupplyGuard(float dt)
         selected=id; best=distance; targetX=x; targetY=y;
     };
     // Commit the warning and strike to one target; losing sight cancels that attack.
-    if(m_GuardState==GuardState::Windup) {
-        if(m_GuardTarget==PlayerTarget && m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
-        if(m_GuardTarget>=0) {
-            const auto& npc=m_Residents[m_GuardTarget];
-            if(npc.interior.model<0) consider(m_GuardTarget,npc.worldX,npc.worldY);
+    if(guard.state==GuardState::Windup) {
+        if(guard.target==PlayerTarget && m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
+        if(guard.target>=0) {
+            const auto& npc=m_Residents[guard.target];
+            if(npc.interior.model<0) consider(guard.target,npc.worldX,npc.worldY);
         }
     } else {
         if(m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
@@ -2253,27 +2341,30 @@ void PrototypeWorld::UpdateSupplyGuard(float dt)
         }
     }
     if(selected==NoTarget) {
-        m_GuardTarget=NoTarget;
-        m_GuardState=GuardState::Idle;
-        m_GuardTimer=0.f;
-        m_GuardOffset=fmaxf(0.f,m_GuardOffset-dt*.5f);
+        guard.target=NoTarget;
+        guard.state=GuardState::Idle;
+        guard.timer=0.f;
+        if(guard.patrol) {
+            guard.offset=(std::max)(0.f,(std::min)(1.f,guard.offset+(guard.outbound?1.f:-1.f)*dt*.14f));
+            if(guard.offset<=0.f || guard.offset>=1.f) guard.outbound=guard.offset<=0.f;
+        } else guard.offset=fmaxf(0.f,guard.offset-dt*.5f);
         return;
     }
-    if(selected!=m_GuardTarget && m_GuardState!=GuardState::Recovering) m_GuardState=GuardState::Idle;
-    m_GuardTarget=selected;
+    if(selected!=guard.target) guard.state=GuardState::Idle;
+    guard.target=selected;
     const float homeDistance=hypotf(targetX-home[0],targetY-home[1]);
     const float dx=targetX-pos[0],dy=targetY-pos[1];
-    m_GuardTimer=fmaxf(0.f,m_GuardTimer-dt);
-    if(m_GuardState==GuardState::Idle) {
-        m_GuardState=GuardState::Warning;
-        m_GuardTimer=1.5f;
+    guard.timer=fmaxf(0.f,guard.timer-dt);
+    if(guard.state==GuardState::Idle) {
+        guard.state=GuardState::Warning;
+        guard.timer=1.5f;
         if(selected==PlayerTarget) SetDialogue("[경비 로봇] 감지등이 켜지고 경고음이 울립니다.");
         return;
     }
-    if(m_GuardTimer>0.f) return;
+    if(guard.timer>0.f) return;
     const float reach=.85f;
     const float distance=hypotf(dx,dy);
-    if(m_GuardState==GuardState::Windup) {
+    if(guard.state==GuardState::Windup) {
         if(distance<=reach) {
             if(selected==PlayerTarget) {
                 m_Health=fmaxf(0.f,m_Health-8.f);
@@ -2285,49 +2376,63 @@ void PrototypeWorld::UpdateSupplyGuard(float dt)
                     MonitoringDistrictAt(resident.worldX,resident.worldY,resident.village));
             }
         }
-        m_GuardState=GuardState::Recovering;
-        m_GuardTimer=2.f;
+        guard.state=GuardState::Recovering;
+        guard.timer=2.f;
         return;
     }
-    if(homeDistance>1.9f) {
-        m_GuardState=GuardState::Warning;
-        m_GuardOffset=fmaxf(0.f,m_GuardOffset-dt*.5f);
+    if(!guard.patrol && homeDistance>1.9f) {
+        guard.state=GuardState::Warning;
+        guard.offset=fmaxf(0.f,guard.offset-dt*.5f);
         return;
     }
     if(distance<=reach) {
-        m_GuardState=GuardState::Windup;
-        m_GuardTimer=1.2f;
+        guard.state=GuardState::Windup;
+        guard.timer=1.2f;
         if(selected==PlayerTarget) SetDialogue("[경비 로봇] 작동음이 높아지고 타격 암을 듭니다. 왼쪽 Ctrl로 막거나 Shift와 이동 키로 달려서 거리를 벌리세요.");
         return;
     }
-    m_GuardState=GuardState::Pursuit;
-    const auto& approach=m_GuardApproach;
+    guard.state=GuardState::Pursuit;
+    const auto& approach=guard.approach;
     const float along=(targetX-home[0])*(approach[0]-home[0])+(targetY-home[1])*(approach[1]-home[1]);
-    const float target=fmaxf(0.f,fminf(1.f,along));
-    m_GuardOffset+=fmaxf(-dt*.6f,fminf(dt*.6f,target-m_GuardOffset));
+    const float length2=float((approach[0]-home[0])*(approach[0]-home[0])+(approach[1]-home[1])*(approach[1]-home[1]));
+    const float target=fmaxf(0.f,fminf(1.f,along/(std::max)(1.f,length2)));
+    const float step=dt*.6f/std::sqrt((std::max)(1.f,length2));
+    guard.offset+=fmaxf(-step,fminf(step,target-guard.offset));
 }
 
 void PrototypeWorld::BlockSupplyGuard()
 {
-    if(m_GuardTarget!=PlayerTarget || m_GuardState!=GuardState::Windup) return;
-    m_GuardState=GuardState::Recovering;
-    m_GuardTimer=5.f;
-    SetDialogue("[방어] 공격을 막았습니다. 로봇이 멈춘 동안 물자를 챙기거나 물러나세요.");
+    for(auto& guard:m_Guards) {
+        if(guard.target!=PlayerTarget || guard.state!=GuardState::Windup) continue;
+        guard.state=GuardState::Recovering;
+        guard.timer=5.f;
+        SetDialogue("[방어] 공격을 막았습니다. 로봇이 멈춘 동안 물자를 챙기거나 물러나세요.");
+    }
 }
 
 void PrototypeWorld::ShowWorkshopGuide()
 {
     std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
-        " · Q 조사 후 F 마시기. 녹색 말뚝은 재배지(Q 조사·G 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
+        " · F 마시기. 녹색 말뚝은 재배지(F 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
     text+="\n[개인 생활] I 주민 위치·상태 · Ctrl+Y 작물 주기 · Alt+Y 여분 요청 · Shift+F 식사 · 실내 Shift+R 수면";
-    text+="\n[동력 공방] "+PoweredWorkshopNote()+" · 부품 V 개인 보관";
+    const int city=PlayerCity();
+    if(city>=0 && m_CityWorkshops[city].site>=0) {
+        const auto& shop=m_CityWorkshops[city];
+        const auto site=GetWorkSite(shop.site);
+        text="[현지 동력 공방] "+WorkSiteAddress(shop.site)+" · "+DirectionTo(float(site.access[0]),float(site.access[1]))+
+            " · "+std::to_string(int(WorldContent::TilesToMetres(std::hypot(m_PlayerX-site.access[0],m_PlayerY-site.access[1]))))+"m · I 담당 주민 위치"+
+            (shop.site>=int(m_Facilities.size())?" · 작업대는 건물 안에 있습니다.":"")+
+            (city==m_StartCity?"\n"+text:"");
+    }
+    text+="\n[시야] 마우스 휠 또는 + / - 키로 거리와 출입구를 확대·축소합니다.";
+    text+="\n[동력 공방] "+PoweredWorkshopNote(city)+" · 부품 V 개인 보관";
     text+="\n부품 탐색 · 고철은 자원재생공장, 기계부품은 금속제련·합금공장, 전자부품은 통신교환·관제국, 에너지 셀은 통합전력시설 등에서 회수합니다.";
     text+="\n공방 동력 단서: Q 현장 조사 · K 정비서 · E 공방 주민 전언 · J 기록 · P 연구 · U 전수";
-    text+="\n재배지의 경비 로봇을 조심하세요. 공격 예고 때 왼쪽 Ctrl로 막거나 뒤로 물러나세요.";
+    text+="\n이 구의 시설 접근로를 지키는 경비 로봇을 조심하세요. 공격 예고 때 왼쪽 Ctrl로 막거나 뒤로 물러나세요.";
     if(m_WaterInspected) text+="\n[급수 설비] "+PumpNote();
     text+="\n제작·정비공방에서 Q 조사·K로 상자 도면 학습. 도면과 배낭 목재 4개가 있으면 어느 제작·정비공방에서든 L로 제작합니다.";
     text+="\nO로 주민에게 도면 전수 · 주민이 작업할 마을 공방을 먼저 확인하세요. 주민에게 Y로 목재를 건네면 주민이 자신의 목재 4개로 제작합니다.";
-    text+="\n재배 시설에서 Q 조사 후 G로 작물을 채집하세요. 공방에서 Shift+L로 내 작업장을 선택하세요. Shift+J로 작물을 넣고, 배낭에 작물이 없을 때 같은 키로 회수합니다.";
+    text+="\n재배 시설에서 F로 작물을 채집하세요. 공방에서 Shift+L로 내 작업장을 선택하세요. Shift+J로 작물을 넣고, 배낭에 작물이 없을 때 같은 키로 회수합니다.";
     if(m_CrateWorkshop>=0) {
         const auto site=GetWorkSite(m_CrateWorkshop);
         text+="\n[내 공방] "+WorkSiteAddress(m_CrateWorkshop)+" · "+DirectionTo(float(site.x),float(site.y))+
@@ -2390,6 +2495,7 @@ void PrototypeWorld::CraftCropCrate()
     ++workshop.crateCount;
     m_CrateWorkshop=index;
     SetDialogue("[상자 제작] 공방 입구에 작물 보관 상자를 놓았습니다. Shift+J로 작물 보관/회수. 같은 마을 주민에게 O로 전수하고 Y로 그 주민에게 목재를 건네세요.");
+    m_FeedbackItem=ItemArt::Crate;
 }
 
 void PrototypeWorld::TeachCropCrate()
@@ -2488,35 +2594,76 @@ bool PrototypeWorld::AtWorkStation(ResidentNpc& npc,int destination)
     return true;
 }
 
-void PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
+void PrototypeWorld::InitializeResidentFood(size_t first)
 {
-    if(npc.home<0 || npc.field<0) return;
-    if(npc.meals && m_WorldSeconds>=npc.nextMeal) {
-        --npc.meals;
-        npc.nextMeal=m_WorldSeconds+90.f;
+    for(size_t i=first;i<m_Residents.size();++i) {
+        auto& npc=m_Residents[i];
+        npc.hunger=ResidentNpc::MealHunger*(.35f+.4f*Noise(int(i),npc.village,508));
+        if(npc.home<0) continue;
+        const auto home=GetWorkSite(npc.home);
+        std::vector<std::pair<int,int>> candidates;
+        for(int j=0;j<int(m_Facilities.size());++j) {
+            const auto& site=m_Facilities[j];
+            if(site.district!=home.district || site.type!=TypeId(FacilityType::DailySupplyShop)) continue;
+            candidates.emplace_back(abs(site.x-home.x)+abs(site.y-home.y),j);
+        }
+        std::sort(candidates.begin(),candidates.end());
+        for(const auto& candidate:candidates) {
+            if(VillagePath(home.access,GetWorkSite(candidate.second).access).empty()) continue;
+            npc.foodSupply=candidate.second;
+            break;
+        }
     }
-    if(npc.meals>=2) return;
-    if(npc.belongings[5]>0 || npc.pantry>0) {
-        if(!AtWorkStation(npc,npc.home)) return;
-        const int deposit=(std::min)(npc.belongings[5],npc.personalCrates*12-npc.pantry);
-        npc.pantry+=deposit;
-        npc.belongings[5]-=deposit;
-        if(npc.pantry) --npc.pantry;
-        else --npc.belongings[5];
-        ++npc.meals;
-        RecordMonitorEvent(npc.village,"meal_cooked","주민이 자신의 집에서 자기 작물로 한 끼를 준비했습니다.");
-    } else {
-        if(!AtWorkStation(npc,npc.field)) return;
-        auto& field=m_Facilities[npc.field];
-        const auto rule=ResourceFor(field.type);
-        const int amount=AvailableHarvest(field.stock,rule);
-        if(amount<=0) return;
-        TakeHarvest(field.stock,rule,amount);
-        npc.belongings[5]+=amount;
-    }
-    FinishResidentWork(npc);
-    npc.rethinkAt=m_WorldSeconds;
+}
 
+void PrototypeWorld::EatResidentMeal(ResidentNpc& npc)
+{
+    if(npc.mealsToday>=2 || npc.hunger<ResidentNpc::MealHunger) return;
+    // Carried rations and edible crops can be eaten wherever the resident is.
+    const bool packaged=npc.meals>0;
+    if(packaged) --npc.meals;
+    else if(npc.belongings[5]>0) --npc.belongings[5];
+    else return;
+    npc.hunger=0.f;
+    ++npc.mealsToday;
+    RecordMonitorEvent(npc.village,"meal_eaten",packaged?"주민이 휴대 간편식(통조림·빵)으로 한 끼를 먹었습니다.":
+        "주민이 소지한 작물로 한 끼를 먹었습니다.",
+        MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
+}
+
+bool PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
+{
+    const int carried=npc.meals+npc.belongings[5];
+    constexpr int reserve=2;
+    // A positive transfer stores surplus crops at home; a negative one refills the bag.
+    const int transfer=carried<reserve ? -(std::min)(reserve-carried,npc.pantry) :
+        (std::min)({carried-reserve,npc.belongings[5],npc.personalCrates*12-npc.pantry});
+    if(transfer!=0) {
+        if(AtWorkStation(npc,npc.home)) {
+            npc.pantry+=transfer;
+            npc.belongings[5]-=transfer;
+        }
+        return true;
+    }
+    if(carried>=reserve) return false;
+    int source=npc.field;
+    if(npc.foodSupply>=0) {
+        auto& supply=m_Facilities[npc.foodSupply];
+        if(AvailableHarvest(supply.stock,ResourceFor(supply.type))>0) source=npc.foodSupply;
+    }
+    if(source<0) return false;
+    if(!AtWorkStation(npc,source)) return true;
+    auto& site=m_Facilities[source];
+    const auto rule=ResourceFor(site.type);
+    const int amount=AvailableHarvest(site.stock,rule);
+    if(amount>0) {
+        TakeHarvest(site.stock,rule,amount);
+        if(source==npc.foodSupply) npc.meals+=amount; // Packaged bread and tins from the local supply shop.
+        else npc.belongings[5]+=amount;
+        FinishResidentWork(npc);
+        npc.rethinkAt=m_WorldSeconds;
+    }
+    return true;
 }
 
 void PrototypeWorld::UseCropCrate()
@@ -2602,29 +2749,177 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start
     return {};
 }
 
-void PrototypeWorld::PlaceSupplyGuard()
+void PrototypeWorld::PlaceSupplyGuards()
 {
-    if(m_FieldPath.size()>=3) {
-        m_GuardHome=m_FieldPath.back();
-        m_GuardApproach=m_FieldPath[m_FieldPath.size()-2];
-        return;
-    }
-    // No usable field approach on this seed: start on a connected outdoor tile.
-    const WalkTile start={{m_StartX,m_StartY}};
-    for(int radius=6;radius>=1;--radius) {
-        for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx) {
-            if((std::max)(abs(dx),abs(dy))!=radius) continue;
-            WalkTile goal={{m_StartX+dx,m_StartY+dy}};
-            if(!CanWalk(float(goal[0]),float(goal[1]))) continue;
-            auto route=VillagePath(start,goal);
-            if(route.size()<2) continue;
-            m_GuardHome=goal;
-            m_GuardApproach=route[route.size()-2];
-            return;
+    m_Guards.clear();
+    DistrictGuard starter;
+    if(m_FieldPath.size()>=2) {
+        starter.home=m_FieldPath.back();
+        starter.approach=m_FieldPath[m_FieldPath.size()-2];
+    } else {
+        starter.home=starter.approach={{m_StartX,m_StartY}};
+        for(int radius=6;radius>=1 && starter.home==starter.approach;--radius) {
+            for(int dx=-radius;dx<=radius && starter.home==starter.approach;++dx) for(int dy=-radius;dy<=radius;++dy) {
+                if((std::max)(abs(dx),abs(dy))!=radius) continue;
+                const WalkTile end={{m_StartX+dx,m_StartY+dy}};
+                if(!CanWalk(float(end[0]),float(end[1]))) continue;
+                const auto route=VillagePath(starter.home,end);
+                if(route.size()<2) continue;
+                starter.home=end; starter.approach=route[route.size()-2]; break;
+            }
         }
     }
-    // A completely isolated starting tile permits only a stationary machine.
-    m_GuardHome=m_GuardApproach=start;
+    starter.district=MonitoringDistrictAt(float(starter.home[0]),float(starter.home[1]),m_StartCity);
+    m_Guards.push_back(starter);
+    for(int d=0;d<29;++d) {
+        if(d==starter.district) continue;
+        const int city=MonitoringCityForDistrict(d);
+        int cx,cy;
+        WorldContent::DistrictCenter(city,d-m_Cities[city].firstDistrict,cx,cy,m_Layout);
+        // Guard a real facility in the district's central activity area. Houses stay private.
+        const int zone=UrbanZoneAt(cx,cy,city);
+        std::vector<std::tuple<int,int,int>> lots;
+        for(int i=0;i<int(m_Facilities.size());++i) {
+            const auto& f=m_Facilities[i];
+            if(f.district!=d || f.type==TypeId(FacilityType::DetachedResidence) ||
+               f.type==TypeId(FacilityType::SharedResidence)) continue;
+            const int distance=abs(f.x-cx)+abs(f.y-cy);
+            const int affinity=WorldContent::UrbanFacilityWeight(WorldContent::kSiteBalance[f.type].basicType,zone);
+            lots.emplace_back(-affinity,distance,i);
+        }
+        std::sort(lots.begin(),lots.end());
+        DistrictGuard guard;
+        guard.district=d;
+        for(const auto& lot:lots) {
+            const auto door=GetWorkSite(std::get<2>(lot)).access;
+            for(const WalkTile step:{WalkTile{{1,0}},WalkTile{{-1,0}},WalkTile{{0,1}},WalkTile{{0,-1}}}) {
+                WalkTile home={{door[0]+step[0]*3,door[1]+step[1]*3}};
+                WalkTile approach={{home[0]-step[0],home[1]-step[1]}};
+                if(MonitoringDistrictAt(float(home[0]),float(home[1]))!=d ||
+                   MonitoringDistrictAt(float(approach[0]),float(approach[1]))!=d) continue;
+                bool clear=true;
+                for(int n=0;n<=30 && clear;++n)
+                    clear=CanWalk(door[0]+step[0]*n*.1f,door[1]+step[1]*n*.1f);
+                if(!clear) continue;
+                guard.home=home; guard.approach=approach;
+                break;
+            }
+            if(guard.home!=guard.approach) break;
+        }
+        // In dense older layouts a doorway may have no three-tile apron.
+        // Use the closest walkable street segment in the same district.
+        if(guard.home==guard.approach) {
+            const auto& town=m_Cities[city];
+            int best=INT_MAX;
+            for(int y=town.y-town.radius;y<=town.y+town.radius;++y) for(int x=town.x-town.radius;x<=town.x+town.radius;++x) {
+                const int distance=abs(x-cx)+abs(y-cy);
+                if(distance>=best || abs(x)>kExtent || abs(y)>kExtent || !m_RoadClasses[(y+kExtent)*kSide+x+kExtent] ||
+                   MonitoringDistrictAt(float(x),float(y))!=d || !CanWalk(float(x),float(y))) continue;
+                for(const WalkTile step:{WalkTile{{1,0}},WalkTile{{0,1}},WalkTile{{-1,0}},WalkTile{{0,-1}}}) {
+                    const WalkTile end={{x+step[0],y+step[1]}};
+                    if(MonitoringDistrictAt(float(end[0]),float(end[1]))!=d) continue;
+                    bool clear=true;
+                    for(int n=1;n<=10 && clear;++n) clear=CanWalk(x+n*.1f*step[0],y+n*.1f*step[1]);
+                    if(clear) { guard.home={{x,y}}; guard.approach=end; best=distance; break; }
+                }
+            }
+        }
+        if(guard.home!=guard.approach) m_Guards.push_back(guard);
+    }
+}
+
+void PrototypeWorld::ExpandDistrictPopulation()
+{
+    std::array<int,29> people{},patrols{};
+    std::vector<bool> occupied(m_Buildings.size());
+    std::vector<int> growers(m_Facilities.size());
+    for(const auto& npc:m_Residents) {
+        if(npc.home>=int(m_Facilities.size())) {
+            occupied[npc.home-m_Facilities.size()]=true;
+            ++people[GetWorkSite(npc.home).district];
+        }
+        if(npc.field>=0) ++growers[npc.field];
+    }
+    auto addPatrol=[&](int district,const WalkTile& a,const WalkTile& b) {
+        if(patrols[district]>=2 || MonitoringDistrictAt(float(a[0]),float(a[1]))!=district ||
+           MonitoringDistrictAt(float(b[0]),float(b[1]))!=district) return;
+        for(const auto& g:m_Guards)
+            if(std::hypot(float(g.home[0]-a[0]),float(g.home[1]-a[1]))<7.f) return;
+        if(std::hypot(float(a[0]-m_StartX),float(a[1]-m_StartY))<6.f) return;
+        DistrictGuard g;
+        g.district=district; g.home=a; g.approach=b; g.patrol=true;
+        g.offset=.25f*(1+patrols[district]);
+        m_Guards.push_back(g);
+        ++patrols[district];
+    };
+    auto patrolOnRoute=[&](int district,const std::vector<WalkTile>& route,int limit) {
+        for(size_t j=2;j+4<route.size() && patrols[district]<limit;++j) {
+            const auto a=route[j],b=route[j+3];
+            if((a[0]==b[0] && abs(a[1]-b[1])==3) || (a[1]==b[1] && abs(a[0]-b[0])==3))
+                addPatrol(district,a,b);
+        }
+    };
+    // Cover established supply runs as well as the new households' routes.
+    for(const auto& npc:m_Residents) {
+        if(npc.home<0 || npc.field<0) continue;
+        const auto home=GetWorkSite(npc.home);
+        if(patrols[home.district]) continue;
+        const auto field=GetWorkSite(npc.field).access;
+        auto route=VillagePath(home.access,field);
+        if(route.empty()) route=VillagePath(home.access,field,100);
+        patrolOnRoute(home.district,route,1);
+    }
+    for(int i=0;i<int(m_Buildings.size());++i) {
+        const auto& house=m_Buildings[i];
+        const int d=house.district;
+        if(people[d]>=6 || occupied[i] || house.appearance!=TypeId(FacilityType::DetachedResidence)) continue;
+        const int home=int(m_Facilities.size())+i;
+        const auto door=GetWorkSite(home).access;
+        if(!CanWalk(float(door[0]),float(door[1]))) continue;
+        std::vector<std::pair<int,int>> fields;
+        const int city=MonitoringCityForDistrict(d);
+        for(int f=0;f<int(m_Facilities.size());++f) {
+            const auto& site=m_Facilities[f];
+            if(site.type!=TypeId(FacilityType::CropProduction) || MonitoringCityForDistrict(site.district)!=city) continue;
+            const int cost=abs(site.x-door[0])+abs(site.y-door[1])+growers[f]*8+(site.district==d?0:120);
+            fields.emplace_back(cost,f);
+        }
+        std::sort(fields.begin(),fields.end());
+        for(const auto& field:fields) {
+            const auto end=GetWorkSite(field.second).access;
+            auto route=VillagePath(door,end);
+            if(route.size()<2) continue;
+            ResidentNpc npc{};
+            npc.village=city; npc.home=home; npc.field=field.second; npc.role=i%3;
+            const auto start=route[route.size()*(1+people[d]%4)/6];
+            npc.worldX=npc.goalX=float(start[0]); npc.worldY=npc.goalY=float(start[1]);
+            npc.rethinkAt=float(i%8);
+            m_Residents.push_back(npc);
+            ++people[d]; ++growers[field.second];
+            // Patrol a straight stretch on an actual walking route, away from the doorstep.
+            patrolOnRoute(d,route,2);
+            break;
+        }
+    }
+    // Where a commute turns too often, use a separate connected district road.
+    for(int d=0;d<29;++d) {
+        if(patrols[d]>=2) continue;
+        const int city=MonitoringCityForDistrict(d);
+        int cx,cy; WorldContent::DistrictCenter(city,d-m_Cities[city].firstDistrict,cx,cy,m_Layout);
+        for(int r=0;r<=2*m_Cities[city].radius && patrols[d]<2;++r) {
+            for(int y=-r;y<=r && patrols[d]<2;++y) for(int x=-r;x<=r && patrols[d]<2;++x) {
+                if((std::max)(abs(x),abs(y))!=r) continue;
+                WalkTile a={{cx+x,cy+y}};
+                if(abs(a[0])>=kExtent-3 || abs(a[1])>=kExtent-3 || !m_RoadClasses[(a[1]+kExtent)*kSide+a[0]+kExtent]) continue;
+                for(const auto step:{WalkTile{{1,0}},WalkTile{{0,1}}}) {
+                    WalkTile b={{a[0]+step[0]*3,a[1]+step[1]*3}};
+                    bool clear=true;
+                    for(int t=0;t<=30 && clear;++t) clear=CanWalk(a[0]+t*.1f*step[0],a[1]+t*.1f*step[1]);
+                    if(clear) addPatrol(d,a,b);
+                }
+            }
+        }
+    }
 }
 
 void PrototypeWorld::InitializeVillageWalk()

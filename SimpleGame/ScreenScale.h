@@ -32,9 +32,6 @@ inline GroundItemArt GroundItem(int art) {
     default:               return {0,0};
     }
 }
-static constexpr float kBossScreenHeight=ProjectedHeight(2.2f);
-// The height determines the visible size while the sprite keeps its source aspect.
-static constexpr float kHumanSpriteWidth=kPlayerScreenHeight*1.5f;
 static constexpr float kStreetPropDisplayScale=1.f;
 static constexpr float kBuildingHeightPixelsPerMeter=kVerticalPixelsPerMetre;
 static constexpr float kBackgroundBuildingHeightScale=1.f;

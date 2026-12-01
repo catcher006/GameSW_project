@@ -435,7 +435,7 @@ struct WorldTerrainTests {
         assert(world.m_PlayerX==world.m_StartX && world.m_PlayerY==world.m_StartY);
         assert(world.m_StartX==world.m_Cities[world.m_StartCity].x);
         assert(world.m_StartY==world.m_Cities[world.m_StartCity].y);
-        assert(!world.IsBossInRange(3.2f));
+        assert(world.m_SceneGraph.FindActor(world.m_EquipmentCacheActor)->GetType()==ActorType::EquipmentCache);
         const auto home=std::find_if(world.m_Facilities.begin(),world.m_Facilities.end(),
             [&](const PrototypeWorld::Facility& s) {
                 return s.district==world.m_Cities[world.m_StartCity].firstDistrict &&
