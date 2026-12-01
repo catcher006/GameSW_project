@@ -522,7 +522,9 @@ void main()
             vec4 next=texture(u_PlayerAssets,vec3(v_Uv,float(u_PlayerNextFrame)));
             float a=mix(current.a,next.a,u_PlayerFrameBlend);
             vec3 premultiplied=mix(current.rgb*current.a,next.rgb*next.a,u_PlayerFrameBlend);
-            FragColor=vec4(a>0.0001?premultiplied/a:vec3(0.0),a)*v_Color;
+            vec3 fabric=a>0.0001?premultiplied/a:vec3(0.0);
+            vec3 fill=mix(fabric,sqrt(max(fabric,vec3(0.0))),.32);
+            FragColor=vec4(fill*max(v_Color.rgb,vec3(.45)),a*v_Color.a);
         } else
             FragColor=(v_TextureLayer>=512?texture(u_AddressAssets,vec3(v_Uv,float(v_TextureLayer-512))):v_TextureLayer>=u_SpriteLayerOffset?texture(u_SpriteAssets,vec3(v_Uv,float(v_TextureLayer-u_SpriteLayerOffset))):texture(u_PhotoAssets,vec3(v_Uv,float(v_TextureLayer))))*v_Color;
         if(v_TerrainMask!=0) {

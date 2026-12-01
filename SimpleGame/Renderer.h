@@ -33,6 +33,9 @@ public:
 
 	bool IsInitialized() const;
 	void Resize(int width,int height);
+    void SetViewZoom(float zoom) { if(zoom>0.f) m_ViewZoom=zoom; }
+    float ViewWidth() const { return m_WindowSizeX/m_ViewZoom; }
+    float ViewHeight() const { return m_WindowSizeY/m_ViewZoom; }
 	void BeginFrame(float elapsedSeconds);
     void SetWorldLayout(WorldContent::LayoutVersion version);
 	void EndFrame();
@@ -77,6 +80,8 @@ public:
     void DrawTerrainQuad(const float* points, const float* uv, int layer,
         int edgeMask, float seed, float tint);
     // The visible alpha bounds, rather than the PNG canvas, touch groundY.
+    void DrawGroundItem(int item,float x,float groundY);
+    void DrawItemIcon(int item,float x,float y,float size);
     void DrawSprite(int layer, int quadrant, float centerX, float groundY,
         float width, float height, float tint = 1.f, float alpha = 1.f,
         bool mirror = false, bool groundReflection = false);
@@ -85,7 +90,12 @@ public:
     bool HasPlayerAnimation() const { return m_PlayerAnimationReady; }
     void SetPlayerAnimation(int state,int direction,int frame);
     void SetPlayerAnimation(int state,int direction,float phase,float entryBlend=1.f);
-    void DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres=0);
+    void DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres=0,
+        float red=.97f,float green=.985f,float blue=1.f);
+    void BeginActorDepth(float ground,float elevation,float displayHeight=0.f);
+    void EndActorDepth();
+    void ClearActorSightlines() { m_ActorSightlines.clear(); }
+    void AddActorSightline(CameraProjection::Point relativeToPlayer) { m_ActorSightlines.push_back(relativeToPlayer); }
     void DrawPlayerShadow(float cx,float ground,float height,bool castSunShadow=true);
     bool HasFutureProps() const {return m_FuturePropsReady;}
     void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
@@ -105,7 +115,7 @@ public:
 
 private:
     friend struct RendererAssetTests;
-    static const int kPhotoLayerCount=52, kSpriteCellCount=28, kSpriteLayerOffset=128;
+    static const int kPhotoLayerCount=53, kSpriteCellCount=28, kSpriteLayerOffset=128;
     static const int kReflectionLayerOffset=12288;
     static const int kPlayerCellSize=192, kPlayerFramesPerDirection=17;
     static const int kPlayerLayerCount=3*8*kPlayerFramesPerDirection;
@@ -182,6 +192,7 @@ private:
     std::array<float,36> m_BuildingTextureMeans={};
     bool m_BuildingGroundReady=false;
     std::vector<float> m_LivingOpacity;
+    std::vector<CameraProjection::Point> m_ActorSightlines,m_BuildingSightlines;
     std::vector<std::array<float,8>> m_DoorMotion;
     LivingModelStats m_LivingStats;
 
@@ -203,7 +214,8 @@ private:
 	float m_ObjectPivotY = 0.f;
 	float m_ObjectScale = 1.f;
 	bool m_Initialized = false;
-	unsigned int m_WindowSizeX = 0;
+	float m_ViewZoom=1.f;
+    unsigned int m_WindowSizeX = 0;
 	unsigned int m_WindowSizeY = 0;
 	GLuint m_InstanceVbo = 0;
 	GLuint m_UnitTriangleVbo = 0;
@@ -222,6 +234,7 @@ private:
     int m_PlayerFrame=0;
     int m_PlayerNextFrame=1;
     float m_PlayerBlend=0.f;
+    float m_StandingSpriteHeight=.84f;
     float m_PlayerU0=.1f,m_PlayerU1=.9f,m_PlayerV0=.1f,m_PlayerV1=.94f;
     std::vector<unsigned char> m_PlayerMasks[kPlayerLayerCount];
     std::vector<unsigned char> m_AddressBase;

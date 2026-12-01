@@ -14,6 +14,7 @@
 #include <cassert>
 #include "../SimpleGame/Renderer.h"
 #include "../SimpleGame/PrototypeWorld.h"
+#include "../SimpleGame/BuildingInterior.h"
 #include "../SimpleGame/BuildingModel.h"
 #include "../SimpleGame/ScreenScale.h"
 #include "../SimpleGame/PlayerAnimation.h"
@@ -667,6 +668,12 @@ struct RendererAssetTests {
         assert(full!=cutaway && renderer.ModelStats().hiddenParts>0 && renderer.ModelStats().hiddenParts<renderer.ModelStats().parts);
         const auto fade=house("../Release/living-modular-selective-fade.bmp",{2,2,1.55f},{});
         assert(fade!=full && renderer.ModelStats().fadedParts>0 && renderer.ModelStats().fadedParts<renderer.ModelStats().parts);
+        // With the player far away, an NPC at the same point must reveal exactly
+        // the same pieces, including openings that should stay opaque.
+        renderer.AddActorSightline({2.f-away.x,2.f-away.y,1.55f-away.z});
+        const auto npcFade=house("../Release/living-npc-selective-fade.bmp",away,{});
+        renderer.ClearActorSightlines();
+        assert(npcFade==fade);
         if(sample) {std::cout<<"PASS: sample model GPU triangles, role/floor cutaway and selective coverage\n";return;}
         Visibility roofOnly;roofOnly.hideRoof=true;
         renderer.BeginFrame(1);renderer.DrawRect(0,0,1280,720,.13f,.16f,.18f);
@@ -688,14 +695,20 @@ struct RendererAssetTests {
         // A tall and short building touch at their reservation edges. Shared
         // mesh depth must produce identical pixels in either submission order.
         const Point roots[2]={{0,6,0},{0,-11,0}};
-        auto pair=[&](bool reverse,Point player,bool actor,int forcedActorOrder=0) {
+        auto pair=[&](bool reverse,Point player,bool actor,int forcedActorOrder=0,bool machine=false) {
             renderer.BeginFrame(1);renderer.DrawRect(0,0,1280,720,.13f,.16f,.18f);
             renderer.SetWorldLight(DayLighting::At(14.f));
             const auto frame=CameraProjection::Fixed35();const float zoom=.27f;
             auto drawActor=[&]() {
                 renderer.SetObjectScale(0,0,zoom);
-                renderer.DrawPlayerSprite(CameraProjection::Dot(player,frame.right)*WorldContent::kPixelsPerMetre,
-                    CameraProjection::Dot(player,frame.up)*WorldContent::kPixelsPerMetre-420,WorldContent::kPlayerScreenHeight);
+                const float x=CameraProjection::Dot(player,frame.right)*WorldContent::kPixelsPerMetre;
+                const float foot=CameraProjection::Dot(player,frame.up)*WorldContent::kPixelsPerMetre-420;
+                if(machine) {
+                    renderer.BeginActorDepth(foot,0.f);
+                    renderer.DrawRect(x,foot+WorldContent::kNpcScreenHeight*.4f,WorldContent::kNpcScreenHeight*.6f,
+                        WorldContent::kNpcScreenHeight*.8f,.46f,.51f,.48f);
+                    renderer.EndActorDepth();
+                } else renderer.DrawPlayerSprite(x,foot,WorldContent::kPlayerScreenHeight);
                 renderer.ResetObjectScale();
             };
             bool actorDrawn=false;
@@ -720,7 +733,10 @@ struct RendererAssetTests {
             const auto pixels=pair(false,positions[side],true);
             const auto first=pair(false,positions[side],true,1),last=pair(false,positions[side],true,2);
             assert(first==last && pixels==first);
-            assert(pixels!=pair(false,positions[side],false));
+            const auto empty=pair(false,positions[side],false);
+            assert(pixels!=empty);
+            const auto machine=pair(false,positions[side],true,1,true);
+            assert(machine!=empty && machine==pair(false,positions[side],true,2,true));
             const std::string path="../Release/living-neighbors-player-"+std::to_string(side)+".bmp";
             assert(SaveFrameBitmap(path.c_str(),pixels));
         }
@@ -1029,43 +1045,63 @@ struct RendererAssetTests {
         camera.pixelsPerMetre=WorldContent::kPixelsPerMetre;
         const auto foot=camera.Project({0,0,0});
         const auto head=camera.Project({0,0,WorldContent::kPlayerHeightMetres});
-        assert(std::abs(head.y-foot.y-WorldContent::kPlayerScreenHeight)<.0001f);
+        assert(std::abs(head.y-foot.y-WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres))<.0001f);
         assert(std::abs(PlayerMotion::WalkSpeed*WorldContent::kTileMetres-1.4f)<.0001f);
         assert(std::abs(PlayerMotion::RunSpeed*WorldContent::kTileMetres-5.f)<.0001f);
-        auto frame=[&](bool actor) {
+        auto frame=[&](bool actor,int item=-1) {
             renderer.BeginFrame(0);
             renderer.ResetWorldLight();
             renderer.DrawRect(0,0,1280,720,.65f,.65f,.65f,1);
             if(actor) renderer.DrawPlayerSprite(0,0,WorldContent::kPlayerScreenHeight);
+            if(item>=0) renderer.DrawGroundItem(item,0,0);
             renderer.EndFrame();glFinish();
             return ReadFramePixels();
         };
         renderer.SetPlayerAnimation(0,0,0);
-        const auto blank=frame(false),body=frame(true);
-        int bottom=720,top=-1,left=1280,right=-1;
-        const int extent=int(std::ceil(WorldContent::kPlayerScreenHeight));
-        for(int y=360-extent;y<360+extent+6;++y)
-            for(int x=640-extent;x<640+extent;++x) {
-            const size_t index=(size_t(y)*1280+x)*3;
-            int difference=0;
-            for(int c=0;c<3;++c) difference+=std::abs(int(blank[index+c])-int(body[index+c]));
-            if(difference<45) continue;
-            bottom=(std::min)(bottom,y);top=(std::max)(top,y);
-            left=(std::min)(left,x);right=(std::max)(right,x);
+        for(int level : {0,WorldContent::kStreetZoomLevel,WorldContent::kClosestZoomLevel}) {
+            const float zoom=WorldContent::SceneZoom(1280,720,level);
+            renderer.SetViewZoom(zoom);
+            const auto blank=frame(false),body=frame(true);
+            const float expected=WorldContent::kPlayerScreenHeight*zoom;
+            auto bounds=[&](const std::vector<unsigned char>& pixels) {
+                int bottom=720,top=-1,left=1280,right=-1;
+                const int extent=int(std::ceil(expected));
+                for(int y=360-extent;y<360+extent+6;++y)
+                    for(int x=640-extent;x<640+extent;++x) {
+                    const size_t index=(size_t(y)*1280+x)*3;
+                    int difference=0;
+                    for(int c=0;c<3;++c) difference+=std::abs(int(blank[index+c])-int(pixels[index+c]));
+                    if(difference<45) continue;
+                    bottom=(std::min)(bottom,y);top=(std::max)(top,y);
+                    left=(std::min)(left,x);right=(std::max)(right,x);
+                }
+                return std::array<int,4>{{left,bottom,right,top}};
+            };
+            if(level==WorldContent::kClosestZoomLevel) {
+                const auto water=bounds(frame(false,ItemArt::Water)),crate=bounds(frame(false,ItemArt::Crate));
+                const int bottleHeight=water[3]-water[1]+1,crateWidth=crate[2]-crate[0]+1;
+                std::cout<<"Ground item raster: bottle "<<bottleHeight<<" px tall, crate "<<crateWidth<<" px wide\n";
+                assert(std::abs(bottleHeight-WorldContent::ProjectedHeight(.27f)*zoom)<=2);
+                assert(std::abs(crateWidth-WorldContent::kPixelsPerMetre*.8f*zoom)<=2);
+                assert(std::abs(water[1]-360)<=2 && std::abs(crate[1]-360)<=2);
+            }
+            const auto actor=bounds(body);
+            const int left=actor[0],bottom=actor[1],right=actor[2],top=actor[3];
+            const int rasterHeight=top-bottom+1;
+            std::cout<<"Player raster bounds ["<<left<<","<<bottom<<"]–["<<right<<","<<top
+                <<"], target "<<expected<<" px"<<std::endl;
+            if(level==WorldContent::kStreetZoomLevel) assert(SaveFrameBitmap("../Release/hero-player-raster.bmp",body));
+            // Animation sheets share a ground root and motion envelope. The standing
+            // reference should occupy the projected adult height within raster precision.
+            assert(rasterHeight>=int(std::floor(expected))-1 &&
+                rasterHeight<=int(std::ceil(expected))+2);
+            assert(right-left+1>2 && right-left+1<expected);
+            assert(std::abs(bottom-360)<=2);
+            assert(glGetError()==GL_NO_ERROR);
+            std::cout<<"PASS: street-view actor billboard targets "<<expected
+                <<" px, raster silhouette "<<rasterHeight<<" px, ground contact and metric movement\n";
         }
-        const int rasterHeight=top-bottom+1;
-        std::cout<<"Player raster bounds ["<<left<<","<<bottom<<"]–["<<right<<","<<top
-            <<"], target "<<WorldContent::kPlayerScreenHeight<<" px"<<std::endl;
-        assert(SaveFrameBitmap("../Release/hero-player-raster.bmp",body));
-        // Animation sheets share a ground root and motion envelope. An idle
-        // stance can occupy less height than that shared physical envelope.
-        assert(rasterHeight>=int(WorldContent::kPlayerScreenHeight*.88f) &&
-            rasterHeight<=int(std::ceil(WorldContent::kPlayerScreenHeight))+2);
-        assert(right-left+1>2 && right-left+1<WorldContent::kPlayerScreenHeight);
-        assert(std::abs(bottom-360)<=2);
-        assert(glGetError()==GL_NO_ERROR);
-        std::cout<<"PASS: 1.80 m player projects to "<<WorldContent::kPlayerScreenHeight
-            <<" px, raster silhouette "<<rasterHeight<<" px, ground contact and metric movement\n";
+        renderer.SetViewZoom(1.f);
     }
     static void CheckSurfaces(Renderer& renderer) {
         // Read only the two layers this test inspects, rather than a 200 MB+
@@ -1270,8 +1306,11 @@ struct RendererAssetTests {
     }
 };
 struct WorldExplorationTests {
-    static void CheckInteriorFrame(PrototypeWorld& world,Renderer& renderer,const char* capturePrefix) {
+    static void CheckInteriorFrame(PrototypeWorld& world,Renderer& renderer,const char* capturePrefix,int level) {
         using namespace ModularBuildings;
+        const float zoom=WorldContent::SceneZoom(captureWidth,captureHeight,level);
+        renderer.SetViewZoom(zoom);
+        world.Resize(int(std::lround(renderer.ViewWidth())),int(std::lround(renderer.ViewHeight())));
         auto draw=[&]() {
             world.Render(2.f);
             glFinish();
@@ -1279,7 +1318,10 @@ struct WorldExplorationTests {
             return ReadFramePixels();
         };
         auto check=[&](int x,int y,int facingX,int facingY,int model,int index,bool facility) {
-            const auto door=MainEntry(model).position;
+            const auto& entry=MainEntry(model);
+            assert(WorldContent::ProjectedHeight(entry.height)>WorldContent::kPlayerScreenHeight);
+            assert(entry.width>2*BuildingInterior::Detail::PlayerRadius);
+            const auto door=entry.position;
             const auto outside=Rotate({door.x,door.y-1.f,0.f},facingX,facingY);
             world.m_PlayerX=world.m_CameraX=x+WorldContent::MetresToTiles(outside.x);
             world.m_PlayerY=world.m_CameraY=y+WorldContent::MetresToTiles(outside.y);
@@ -1597,7 +1639,12 @@ struct WorldExplorationTests {
             heroFocus?playerY:(selected->y+playerY)*.5f,playerX,playerY);
         capture(heroFocus?"../Release/hero-focus-frontage.bmp":"../Release/metric-scale-neighborhood.bmp");
         if(heroFocus) {
-            assert(WorldContent::kPlayerScreenHeight>=48.f && WorldContent::kPlayerScreenHeight<=128.f);
+            assert(WorldContent::kPlayerScreenHeight==WorldContent::ProjectedHeight(1.8f));
+            assert(WorldContent::kNpcScreenHeight==WorldContent::kPlayerScreenHeight);
+            const auto bottle=WorldContent::GroundItem(ItemArt::Water);
+            assert(std::abs(bottle.cellSize*202/229-WorldContent::ProjectedHeight(.27f))<.001f);
+            assert(WorldContent::GroundItem(ItemArt::Chip).cellSize<bottle.cellSize);
+            assert(WorldContent::GroundItem(ItemArt::Crate).cellSize<WorldContent::kPlayerScreenHeight);
             float footX,footY;world.WorldToScreen(playerX,playerY,&footX,&footY);
             assert(std::abs(footX)<.01f && std::abs(footY)<100.f);
             const float originX=world.m_CameraX,originY=world.m_CameraY;
@@ -3370,7 +3417,8 @@ int main(int argc, char** argv) {
         std::cerr<<"Photo assets failed to load"<<std::endl;
         return 5;
     }
-    if(argc>=2 && std::strcmp(argv[1],"world-interior")==0) {
+    const bool closeDoorway=argc>=2 && std::strcmp(argv[1],"world-interior-close")==0;
+    if(closeDoorway || (argc>=2 && std::strcmp(argv[1],"world-interior")==0)) {
         assert(argc<=4);
         if(argc==4) {
             ModularBuildings::Model candidate;std::string error;
@@ -3382,7 +3430,16 @@ int main(int argc, char** argv) {
             *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
         }
         PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
-        WorldExplorationTests::CheckInteriorFrame(world,renderer,argc>=3?argv[2]:nullptr);
+        WorldExplorationTests::CheckInteriorFrame(world,renderer,argc>=3?argv[2]:nullptr,
+            closeDoorway?WorldContent::kClosestZoomLevel:WorldContent::kStreetZoomLevel);
+        return 0;
+    }
+    if(argc>=3 && std::strcmp(argv[1],"street-view")==0) {
+        const unsigned seed=argc>3?unsigned(std::stoul(argv[3])):20260915u;
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,seed);
+        world.Render(1.f);glFinish();
+        assert(glGetError()==GL_NO_ERROR);
+        assert(SaveFrameBitmap(argv[2],ReadFramePixels()));
         return 0;
     }
     if(lightingMaps) {

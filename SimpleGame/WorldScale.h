@@ -4,8 +4,8 @@ namespace WorldContent {
 // Simulation tiles describe four-metre cells. Imported meshes and dimensions use metres.
 static constexpr float kTileMetres=4.f;
 static constexpr float kPlayerHeightMetres=1.8f;
-static constexpr float kPlayerDisplayHeightPixels=108.f;
-static constexpr float kGameplayZoom=kPlayerDisplayHeightPixels/(kPlayerHeightMetres*9.2676477f);
+// Base projection for the complete scene, before the camera zoom.
+static constexpr float kGameplayZoom=1.15f;
 static constexpr float kPixelsPerMetre=11.3137085f*kGameplayZoom;
 static constexpr float kGroundAxisPixelsPerMetre=8.f*kGameplayZoom;
 static constexpr float kGroundDepthPixelsPerMetre=4.5886115f*kGameplayZoom;

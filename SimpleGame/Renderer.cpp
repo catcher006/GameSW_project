@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "Renderer.h"
+#include "ItemArt.h"
 #include "ScreenScale.h"
 #include "PlayerAnimation.h"
 #include "AssetCache.h"
@@ -390,6 +391,7 @@ bool Renderer::LoadPhotoAssets()
         {36,L"nature-trees-future-ruin.png",true},
         {50,L"terrain-built-photoreal-v4.png",false},
         {51,L"terrain-natural-photoreal-v4.png",false},
+        {ItemArt::Layer,ItemArt::Filename,false},
     };
     wchar_t modulePath[MAX_PATH]={};
     GetModuleFileNameW(nullptr,modulePath,MAX_PATH);
@@ -737,8 +739,8 @@ void Renderer::DeleteGraphicsResources()
 
 void Renderer::SetObjectScale(float pivotX, float pivotY, float scale)
 {
-    m_ObjectPivotX=pivotX*2.f/float(m_WindowSizeX);
-    m_ObjectPivotY=pivotY*2.f/float(m_WindowSizeY);
+    m_ObjectPivotX=pivotX*2.f/ViewWidth();
+    m_ObjectPivotY=pivotY*2.f/ViewHeight();
     m_ObjectScale=scale;
 }
 
@@ -762,7 +764,22 @@ void Renderer::Resize(int width,int height)
 }
 void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY) {
     FlushBatch();
-    if(!m_WorldBackground) {m_WorldBackground.reset(new Background::BackgroundRenderer());m_WorldBackground->Initialize(m_WindowSizeX,m_WindowSizeY);}
+    if(!m_WorldBackground) {
+        Background::RendererConfig config;
+        if(GetFileAttributesW(L"Shaders/Background.vs")==INVALID_FILE_ATTRIBUTES) {
+            wchar_t module[MAX_PATH]={};
+            GetModuleFileNameW(nullptr,module,MAX_PATH);
+            const std::wstring path(module);
+            config.assetRoot=path.substr(0,path.find_last_of(L"\\\\/"));
+            const std::wstring shaderDir=config.assetRoot+L"/Shaders";
+            // Windows file streams open narrow paths in the active ANSI code page.
+            char narrow[MAX_PATH]={};
+            if(WideCharToMultiByte(CP_ACP,0,shaderDir.c_str(),-1,narrow,MAX_PATH,nullptr,nullptr))
+                config.shaderDirectory=narrow;
+        }
+        m_WorldBackground.reset(new Background::BackgroundRenderer());
+        m_WorldBackground->Initialize(m_WindowSizeX,m_WindowSizeY,config);
+    }
     m_WorldBackground->SetMesh(std::move(mesh));
     UpdateLandLightBounds(originX,originY);
 }
@@ -804,7 +821,9 @@ void Renderer::DrawWorldBackground(const Background::RenderMesh* changedMesh,con
     options.resolveDepth=false;
     options.groundLighting=surfaceReflections;
     if(m_BackgroundGpuQueries) glQueryCounter(m_BackgroundGpuQueries[0],GL_TIMESTAMP);
-    m_WorldBackground->RenderToTexture(camera,DayLighting::At(hour),options);
+    auto viewCamera=camera;
+    viewCamera.zoom*=m_ViewZoom;
+    m_WorldBackground->RenderToTexture(viewCamera,DayLighting::At(hour),options);
     if(m_BackgroundGpuQueries) glQueryCounter(m_BackgroundGpuQueries[1],GL_TIMESTAMP);
     // This renderer owns the complete frame. Only the draw state used by its
     // following 2D batch needs restoration, while the standalone module Render
@@ -816,7 +835,7 @@ void Renderer::DrawWorldBackground(const Background::RenderMesh* changedMesh,con
     glEnable(GL_BLEND);
     m_GroundReflectionReady=surfaceReflections && m_WorldBackground->ReflectionTexture()!=0;
     m_BuildingGroundReady=m_WorldBackground->ColorTexture()!=0;
-    const float w=float(m_WindowSizeX)*.5f,h=float(m_WindowSizeY)*.5f;
+    const float w=ViewWidth()*.5f,h=ViewHeight()*.5f;
     const float points[]={-w,-h,w,-h,w,h,-w,h},uv[]={0,0,1,0,1,1,0,1};
     DrawTexturedQuad(points,uv,4096);
 }
@@ -1259,7 +1278,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         }
     }
 
-    const float width=float(m_WindowSizeX),height=float(m_WindowSizeY);
+    const float width=ViewWidth(),height=ViewHeight();
     const float px=m_ObjectPivotX*width*.5f,py=m_ObjectPivotY*height*.5f;
     const float originX=px+(sx-px)*m_ObjectScale,originY=py+(sy-py)*m_ObjectScale;
     const float pixelsPerMetre=WorldContent::kPixelsPerMetre*m_ObjectScale;
@@ -1295,14 +1314,19 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     PrepareLivingModel(id,*model);
     const auto& gpu=m_LivingGpu[id];
     const auto eye=LivingBuildings::InverseRotate(frame.eye,facingX,facingY);
-    player=LivingBuildings::InverseRotate(player,facingX,facingY);
-    const bool mayCoverPlayer=LivingBuildings::Occludes(drawBounds,player,eye) ||
-        LivingBuildings::Occludes(drawBounds,{player.x,player.y,player.z-.65f},eye);
+    m_BuildingSightlines.clear();
+    auto addSightline=[&](CameraProjection::Point p) {
+        p=LivingBuildings::InverseRotate(p,facingX,facingY);
+        if(LivingBuildings::Occludes(drawBounds,p,eye) ||
+           LivingBuildings::Occludes(drawBounds,{p.x,p.y,p.z-.65f},eye)) m_BuildingSightlines.push_back(p);
+    };
+    addSightline(player);
+    for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
     const bool hasVisibilityFilter=gpu.hasInteriorOnly || visibility.activeFloor>=0 || visibility.hideRoof || visibility.hiddenRoles!=0;
     bool usePartOpacity=false;
     m_LivingStats.parts+=unsigned(model->parts.size());
     if(useDoorMotion) m_DoorMotion.resize(model->parts.size());
-    if(mayCoverPlayer || hasVisibilityFilter || useDoorMotion) {
+    if(!m_BuildingSightlines.empty() || hasVisibilityFilter || useDoorMotion) {
         m_LivingOpacity.clear();
         m_LivingOpacity.reserve(model->parts.size());
         for(size_t i=0;i<model->parts.size();++i) {
@@ -1322,7 +1346,11 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
                     motion.offset.z,0.f,0.f,0.f}};
                 posed=DoorPosedBounds(part.bounds,motion);
             }
-            const float alpha=LivingBuildings::PartOpacity(part,visibility,player,eye,moves?&posed:nullptr);
+            float alpha=LivingBuildings::PartVisible(part,visibility)?1.f:0.f;
+            for(const auto& actor:m_BuildingSightlines) {
+                if(alpha<1.f) break;
+                alpha=LivingBuildings::PartOpacity(part,visibility,actor,eye,moves?&posed:nullptr);
+            }
             m_LivingOpacity.push_back(alpha);
             if(alpha==0.f) ++m_LivingStats.hiddenParts;
             else if(alpha<1.f) ++m_LivingStats.fadedParts;
@@ -1498,7 +1526,7 @@ void Renderer::FlushBatch()
     glUniform1f(m_SceneUniforms.worldSunStrength,m_WorldSunStrength);
     glUniform3f(m_SceneUniforms.waterAmbient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
     glUniform3f(m_SceneUniforms.waterSunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
-    glUniform2f(m_SceneUniforms.viewport,float(m_WindowSizeX),float(m_WindowSizeY));
+    glUniform2f(m_SceneUniforms.viewport,ViewWidth(),ViewHeight());
     glUniform1f(m_SceneUniforms.surfaceTime,m_CurrentFrameSeconds);
     glActiveTexture(GL_TEXTURE8);
     glBindTexture(GL_TEXTURE_2D,m_LandCoverTexture);
@@ -1604,8 +1632,8 @@ void Renderer::DrawPolygon(const float* points, int pointCount, float r, float g
 {
 	if (!m_Initialized || !points || pointCount < 3) return;
 
-	const float scaleX = 2.f / m_WindowSizeX;
-	const float scaleY = 2.f / m_WindowSizeY;
+	const float scaleX = 2.f / ViewWidth();
+	const float scaleY = 2.f / ViewHeight();
 
 	for (int index = 1; index < pointCount - 1; ++index)
 	{
@@ -1620,7 +1648,7 @@ void Renderer::DrawPolygon(const float* points, int pointCount, float r, float g
 void Renderer::DrawRoadPaintQuad(const float* points,float r,float g,float b,float a)
 {
     if(!m_Initialized || !points) return;
-    const float scaleX=2.f/m_WindowSizeX,scaleY=2.f/m_WindowSizeY;
+    const float scaleX=2.f/ViewWidth(),scaleY=2.f/ViewHeight();
     for(int index=1;index<3;++index)
         SubmitTriangle(points[0]*scaleX,points[1]*scaleY,
             points[index*2]*scaleX,points[index*2+1]*scaleY,
@@ -1667,7 +1695,7 @@ void Renderer::DrawLandCoverQuad(const float* points)
 void Renderer::DrawWaterQuad(const float* points,WaterBody body)
 {
     if(!m_Initialized || !m_PhotoAssetsReady || !points) return;
-    const float scaleX=2.f/m_WindowSizeX,scaleY=2.f/m_WindowSizeY;
+    const float scaleX=2.f/ViewWidth(),scaleY=2.f/ViewHeight();
     for(int index=1;index<3;++index)
         SubmitTriangle(points[0]*scaleX,points[1]*scaleY,
             points[index*2]*scaleX,points[index*2+1]*scaleY,
@@ -1688,7 +1716,7 @@ void Renderer::DrawTexturedQuad(const float* points,const float* uv,int layer,
         (layer!=kCoastalGroundLayer && layer!=kLandCoverLayer && layer!=4096 && (layer<8192 || layer>=8204) && (layer<3072 || layer>=3072+kPlayerLayerCount) && layer>=kSpriteLayerOffset+kSpriteCellCount && (layer<512 || layer>=768) &&
             (layer<1024 || layer>=1024+kPlayerLayerCount) &&
             (layer<kReflectionLayerOffset || layer>=kReflectionLayerOffset+kSpriteLayerOffset+kSpriteCellCount))) return;
-    const float scaleX=2.f/m_WindowSizeX,scaleY=2.f/m_WindowSizeY;
+    const float scaleX=2.f/ViewWidth(),scaleY=2.f/ViewHeight();
     for(int index=1;index<3;++index)
         SubmitTriangle(points[0]*scaleX,points[1]*scaleY,
             points[index*2]*scaleX,points[index*2+1]*scaleY,
@@ -1702,7 +1730,7 @@ void Renderer::DrawTerrainQuad(const float* points,const float* uv,int layer,
 {
     if(!m_Initialized || !m_PhotoAssetsReady || !points || !uv ||
        layer<0 || (layer>1 && layer!=17 && layer!=50 && layer!=51) || edgeMask<0 || edgeMask>15) return;
-    const float scaleX=2.f/m_WindowSizeX,scaleY=2.f/m_WindowSizeY;
+    const float scaleX=2.f/ViewWidth(),scaleY=2.f/ViewHeight();
     const float encodedLayer=float(layer)+(float(edgeMask)+
         (std::max)(0.f,(std::min)(0.99f,seed)))/32.f;
     for(int index=1;index<3;++index)
@@ -1711,6 +1739,22 @@ void Renderer::DrawTerrainQuad(const float* points,const float* uv,int layer,
             points[(index+1)*2]*scaleX,points[(index+1)*2+1]*scaleY,
             tint,tint,tint,1.f,uv[0],uv[1],uv[index*2],uv[index*2+1],
             uv[(index+1)*2],uv[(index+1)*2+1],encodedLayer);
+}
+
+void Renderer::DrawGroundItem(int item,float x,float groundY)
+{
+    const auto art=WorldContent::GroundItem(item);
+    if(art.cellSize>0.f) DrawItemIcon(item,x,groundY-art.bottomMargin*art.cellSize,art.cellSize);
+}
+
+void Renderer::DrawItemIcon(int item,float x,float y,float size)
+{
+    if(!m_PhotoAssetsReady || item<0 || item>=ItemArt::Count) return;
+    const float left=float(item%ItemArt::Columns)/ItemArt::Columns,top=float(item/ItemArt::Columns)/ItemArt::Rows;
+    const float right=left+1.f/ItemArt::Columns,bottom=top+1.f/ItemArt::Rows;
+    const float corners[]={x-size*.5f,y,x+size*.5f,y,x+size*.5f,y+size,x-size*.5f,y+size};
+    const float uv[]={left+.001f,bottom-.001f,right-.001f,bottom-.001f,right-.001f,top+.001f,left+.001f,top+.001f};
+    DrawTexturedQuad(corners,uv,ItemArt::Layer,.97f,.985f,1.f,1.f);
 }
 
 void Renderer::DrawSprite(int layer,int quadrant,float centerX,float groundY,
@@ -1849,8 +1893,8 @@ void Renderer::DrawCircle(float x, float y, float radius, int segments, float r,
 	if (!m_Initialized || segments < 3) return;
 
 	const std::vector<float>& points = GetOrLoadCircleMesh(segments);
-	const float scaleX = 2.f / m_WindowSizeX;
-	const float scaleY = 2.f / m_WindowSizeY;
+	const float scaleX = 2.f / ViewWidth();
+	const float scaleY = 2.f / ViewHeight();
 
 	for (int index = 1; index < segments - 1; ++index)
 	{
@@ -1960,8 +2004,9 @@ bool Renderer::SpriteCoversPlayer(int layer,int q,float cx,float ground,float w,
     if(!b.valid || !ab.valid || mask.empty() || actor.empty()) return false;
     float ratio=(b.u1-b.u0)/(b.v1-b.v0);
     if(w>h*ratio) w=h*ratio;else h=w/ratio;
-    float aw=WorldContent::kHumanSpriteWidth,ah=WorldContent::kPlayerScreenHeight,ar=(ab.u1-ab.u0)/(ab.v1-ab.v0);
-    if(m_PlayerAnimationReady) ah*=(m_PlayerV1-m_PlayerV0)/(.94f-m_PlayerV0);
+    float ah=WorldContent::kPlayerScreenHeight;
+    float aw=ah*1.5f,ar=(ab.u1-ab.u0)/(ab.v1-ab.v0);
+    if(m_PlayerAnimationReady) ah*=(m_PlayerV1-m_PlayerV0)/m_StandingSpriteHeight;
     if(aw>ah*ar) aw=ah*ar;else ah=aw/ar;
     if(m_PlayerAnimationReady) py-=ah*.06f/(m_PlayerV1-m_PlayerV0);
     for(int y=0;y<13;++y) for(int x=0;x<9;++x) {
@@ -2161,6 +2206,14 @@ bool Renderer::LoadPlayerAnimation()
     if(!ok) {std::cerr<<"Player animation assets missing or invalid\n";return false;}
     m_PlayerU0=float((std::max)(0,left-2))/side;m_PlayerU1=float((std::min)(side,right+3))/side;
     m_PlayerV0=float((std::max)(0,top-2))/side;m_PlayerV1=1.f;
+    // Frame zero is the standing pose. Other poses share its scale and foot root.
+    int crown=0;
+    for(int y=0;y<side;++y) {
+        bool opaque=false;
+        for(int x=0;x<side && !opaque;++x) opaque=frames[(y*side+x)*4+3]>=128;
+        if(opaque) {crown=y;break;}
+    }
+    m_StandingSpriteHeight=.94f-float(crown)/side;
     for(int frame=0;frame<kPlayerLayerCount;++frame) {
         auto& mask=m_PlayerMasks[frame];mask.resize(4096);
         for(int y=0;y<64;++y) for(int x=0;x<64;++x) {
@@ -2217,46 +2270,56 @@ void Renderer::DrawPlayerShadow(float cx,float ground,float height,bool castSunS
         cx+halfContactWidth,ground+halfContactDepth,cx-halfContactWidth,ground+halfContactDepth};
     DrawTexturedQuad(contact,uvContact,16,.025f,.03f,.035f,.85f);
     if(!castSunShadow || !m_WorldShadows || m_WorldSun.z<=.03f || m_WorldSunStrength<=.01f) return;
-    const float casterHeight=height/WorldContent::kVerticalPixelsPerMetre;
+    const float casterHeight=WorldContent::kPlayerHeightMetres;
     const float reach=(std::min)(casterHeight*4.f,casterHeight/m_WorldSun.z);
     const float dx=-(m_WorldSun.x-m_WorldSun.y)*reach*WorldContent::kGroundAxisPixelsPerMetre;
     const float dy=-(m_WorldSun.x+m_WorldSun.y)*reach*WorldContent::kGroundDepthPixelsPerMetre;
     const float length=std::sqrt(dx*dx+dy*dy);
     if(length<.1f) return;
-    const float halfWidth=height*(m_PlayerU1-m_PlayerU0)/(.94f-m_PlayerV0)*.5f;
+    const float halfWidth=height*(m_PlayerU1-m_PlayerU0)/m_StandingSpriteHeight*.5f;
+    const float shadowSpan=(.94f-m_PlayerV0)/m_StandingSpriteHeight;
     const float acrossX=-dy/length*halfWidth,acrossY=dx/length*halfWidth;
     const float p[]={cx-acrossX,ground-acrossY,cx+acrossX,ground+acrossY,
-        cx+dx+acrossX,ground+dy+acrossY,cx+dx-acrossX,ground+dy-acrossY};
+        cx+dx*shadowSpan+acrossX,ground+dy*shadowSpan+acrossY,cx+dx*shadowSpan-acrossX,ground+dy*shadowSpan-acrossY};
     // Project the current animation alpha onto the ground, rooted at the common feet UV.
     const float uv[]={m_PlayerU0,.94f,m_PlayerU1,.94f,m_PlayerU1,m_PlayerV0,m_PlayerU0,m_PlayerV0};
     DrawTexturedQuad(p,uv,3072+m_PlayerFrame,.025f,.03f,.035f,.58f*m_WorldSunStrength);
 }
 
-void Renderer::DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres)
+void Renderer::BeginActorDepth(float ground,float groundHeightMetres,float displayHeight)
 {
-    if(!m_PlayerAnimationReady || m_PlayerFrame<0 || m_PlayerFrame>=kPlayerLayerCount) return;
-    // Only the animated player participates in living-mesh depth. Other legacy
-    // sprites retain their painter pipeline. Flush to isolate these uniforms.
     FlushBatch();glUseProgram(m_SolidShader);
     const auto frame=CameraProjection::Fixed35();
     const float rootDepth=-frame.eye.y/frame.up.y*ground/WorldContent::kPixelsPerMetre-
         groundHeightMetres/frame.eye.z;
-    const float py=m_ObjectPivotY*float(m_WindowSizeY)*.5f;
+    const float py=m_ObjectPivotY*ViewHeight()*.5f;
     const float scaledFoot=py+(ground-py)*m_ObjectScale;
     glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),1);
+    const float depthScale=displayHeight>0.f?WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres)/displayHeight:1.f;
     glUniform3f(glGetUniformLocation(m_SolidShader,"u_ActorProjection"),rootDepth,
-        scaledFoot*2.f/float(m_WindowSizeY),
-        frame.eye.z*float(m_WindowSizeY)*.5f/(frame.up.z*WorldContent::kPixelsPerMetre*m_ObjectScale));
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
+        scaledFoot*2.f/ViewHeight(),
+        depthScale*frame.eye.z*ViewHeight()*.5f/(frame.up.z*WorldContent::kPixelsPerMetre*m_ObjectScale));
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
+}
+
+void Renderer::EndActorDepth()
+{
+    FlushBatch();glDisable(GL_DEPTH_TEST);
+    glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),0);
+}
+
+void Renderer::DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres,float red,float green,float blue)
+{
+    if(!m_PlayerAnimationReady || m_PlayerFrame<0 || m_PlayerFrame>=kPlayerLayerCount) return;
+    BeginActorDepth(ground,groundHeightMetres,height);
     const float cropHeight=m_PlayerV1-m_PlayerV0;
-    const float sourceHeight=.94f-m_PlayerV0;
+    const float sourceHeight=m_StandingSpriteHeight;
     const float canvasHeight=height*cropHeight/sourceHeight;
     const float width=height*(m_PlayerU1-m_PlayerU0)/sourceHeight;
     // A common root is preserved for every frame; airborne feet never reset the crop.
     ground-=height*(m_PlayerV1-.94f)/sourceHeight;
     float p[]={cx-width*.5f,ground,cx+width*.5f,ground,cx+width*.5f,ground+canvasHeight,cx-width*.5f,ground+canvasHeight};
     float uv[]={m_PlayerU0,m_PlayerV1,m_PlayerU1,m_PlayerV1,m_PlayerU1,m_PlayerV0,m_PlayerU0,m_PlayerV0};
-    DrawTexturedQuad(p,uv,1024+m_PlayerFrame,.97f,.985f,1.f,1.f);
-    FlushBatch();glDisable(GL_DEPTH_TEST);
-    glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),0);
+    DrawTexturedQuad(p,uv,1024+m_PlayerFrame,red,green,blue,1.f);
+    EndActorDepth();
 }

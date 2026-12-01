@@ -22,6 +22,8 @@
 #include "PrototypeWorld.h"
 #include "MonitoringLaunch.h"
 #include "GameLayout.h"
+#include "ScreenScale.h"
+#include "ItemArt.h"
 #include "Renderer.h"
 #include "Win32EventProfile.h"
 
@@ -47,6 +49,7 @@ namespace
 	WNDPROC g_OriginalDialogueWindowProc = nullptr;
 	std::wstring g_VisibleDialogue;
 	int g_WindowWidth=1280,g_WindowHeight=720;
+    int g_ViewWidth=1280,g_ViewHeight=720,g_ZoomLevel=WorldContent::kStreetZoomLevel;
 	float g_UiScale=1.f;
 }
 
@@ -86,8 +89,14 @@ void ResizeGame(int width,int height)
 {
     if(width<=0 || height<=0) return;
     g_WindowWidth=width;g_WindowHeight=height;
-    if(g_Renderer) g_Renderer->Resize(width,height);
-    if(g_World) g_World->Resize(width,height);
+    const float zoom=WorldContent::SceneZoom(width,height,g_ZoomLevel);
+    g_ViewWidth=(std::max)(1,int(std::lround(width/zoom)));
+    g_ViewHeight=(std::max)(1,int(std::lround(height/zoom)));
+    if(g_Renderer) {
+        g_Renderer->Resize(width,height);
+        g_Renderer->SetViewZoom(zoom);
+    }
+    if(g_World) g_World->Resize(g_ViewWidth,g_ViewHeight);
     LayoutHudWindows();
 }
 
@@ -324,13 +333,23 @@ void UpdateDialogueWindow()
 	InvalidateRect(g_DialogueWindow, nullptr, FALSE);
 }
 
+void ChangeViewZoom(int direction)
+{
+    const int level=(std::max)(0,(std::min)(WorldContent::kClosestZoomLevel,g_ZoomLevel+direction));
+    if(level==g_ZoomLevel) return;
+    g_ZoomLevel=level;
+    ResizeGame(g_WindowWidth,g_WindowHeight);
+}
+
 void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
 	if (action != GLFW_PRESS) return;
+    if(key==GLFW_KEY_EQUAL || key==GLFW_KEY_KP_ADD) {ChangeViewZoom(1);return;}
+    if(key==GLFW_KEY_MINUS || key==GLFW_KEY_KP_SUBTRACT) {ChangeViewZoom(-1);return;}
 	if (key == GLFW_KEY_N)
 	{
 		delete g_World;
-		g_World = new PrototypeWorld(g_Renderer, g_WindowWidth, g_WindowHeight);
+		g_World = new PrototypeWorld(g_Renderer, g_ViewWidth, g_ViewHeight);
 		g_World->EnableBackgroundPrefetch();
 		g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
 		g_EquipmentText.clear();
@@ -371,7 +390,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
         }
         if(key==GLFW_KEY_F5) g_World->SaveGame(path);
         else {
-            auto restored=PrototypeWorld::LoadGame(path,g_Renderer,g_WindowWidth,g_WindowHeight);
+            auto restored=PrototypeWorld::LoadGame(path,g_Renderer,g_ViewWidth,g_ViewHeight);
             if(!restored) g_World->ReportLoadFailure();
             else {
                 delete g_World;
@@ -579,6 +598,9 @@ int main(int argc, char** argv)
 	glfwGetFramebufferSize(window, &width, &height);
 	ResizeGame(width, height);
 	glfwSetKeyCallback(window, KeyInput);
+    glfwSetScrollCallback(window,[](GLFWwindow*,double,double delta) {
+        if(delta!=0.) ChangeViewZoom(delta>0.?1:-1);
+    });
 	UpdateDialogueWindow();
 	UpdateHudWindows();
 	// Prepare the first playable scene while the window is still hidden.
