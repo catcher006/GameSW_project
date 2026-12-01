@@ -42,7 +42,7 @@ public:
 	std::array<float,4> GetFrameProfilePositions() const { return {{m_PlayerX,m_PlayerY,m_CameraX,m_CameraY}}; }
 	void SetMoveKey(int direction, bool pressed);
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
-	void Interact();
+	void Interact(bool conversationOnly=false);
 	std::wstring GetInteractionPrompt() const;
 	void HelpResident();
 	void ShareKnowledge();
@@ -338,6 +338,7 @@ private:
     bool FacilityBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
 	float Noise(int x, int y, int salt) const;
 	bool IsChunkActive(int tileX, int tileY) const;
+	bool CanTalkToResident(const ResidentNpc& npc,float distance) const;
 	int FindNearbyResident() const;
 	int FindNearbyItem() const;
 	bool IsNearWeaponShop() const;
@@ -402,7 +403,7 @@ private:
 	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player = false);
 	void DrawLevelObject(int kind, int index, float elapsedSeconds);
 	void DrawHud(float elapsedSeconds);
-	void PrintGeneratedNpcDialogue();
+	void PrintGeneratedNpcDialogue(int npc);
 	void SetDialogue(const std::string& utf8Text);
 
 	uint32_t m_WorldSeed = 0;

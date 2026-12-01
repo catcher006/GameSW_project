@@ -842,11 +842,11 @@ void PrototypeWorld::Update(float deltaTime)
 	}
 }
 
-void PrototypeWorld::Interact()
+void PrototypeWorld::Interact(bool conversationOnly)
 {
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
-    if(door && !door->leaves.empty()) {
+    if(!conversationOnly && door && !door->leaves.empty()) {
         const unsigned key=DoorKey(target.facility,target.index);
         const bool opening=!IsInteriorDoorOpen(target.facility,target.index);
         const float progress=DoorProgress(target.facility,target.index);
@@ -858,10 +858,6 @@ void PrototypeWorld::Interact()
         DismissDialogue();
         return;
     }
-    if(m_Interior.model>=0) {
-        SetDialogue("[실내 탐색] 출입문 가까이에서 E로 문을 열거나 닫을 수 있습니다.");
-        return;
-    }
     const int npc=FindNearbyResident();
     if(npc<0) {
         SetDialogue("[행동] 문이나 대화할 주민에게 가까이 가세요.");
@@ -869,7 +865,7 @@ void PrototypeWorld::Interact()
     }
     m_InteractionPulse=2.5f;
     m_Residents[npc].relationship=(std::min)(100,m_Residents[npc].relationship+2);
-    PrintGeneratedNpcDialogue();
+    PrintGeneratedNpcDialogue(npc);
 }
 
 void PrototypeWorld::HelpResident()
@@ -1299,28 +1295,48 @@ bool PrototypeWorld::IsChunkActive(int tileX, int tileY) const
 		m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 }
 
+bool PrototypeWorld::CanTalkToResident(const ResidentNpc& npc,float distance) const
+{
+    const bool inside=m_Interior.model>=0;
+    if(inside!=(npc.interior.model>=0) || npc.floor!=m_PlayerFloor) return false;
+    if(inside && (npc.interior.index!=m_Interior.index || npc.interior.facility!=m_Interior.facility)) return false;
+
+    const auto* layout=inside?BuildingInterior::Get(m_Interior.model):nullptr;
+    if(inside && !layout) return false;
+    const float doorProgress=inside?DoorProgress(m_Interior.facility,m_Interior.index):0.f;
+    const int steps=(std::max)(1,int(std::ceil(WorldContent::TilesToMetres(distance)/.10f)));
+    for(int i=0;i<=steps;++i) {
+        const float t=float(i)/steps;
+        const float x=m_PlayerX+(npc.worldX-m_PlayerX)*t, y=m_PlayerY+(npc.worldY-m_PlayerY)*t;
+        if(inside) {
+            const float z=m_PlayerElevation+(npc.elevation-m_PlayerElevation)*t;
+            if(layout->BlocksConversation(InteriorLocalPosition(m_Interior,x,y,z),doorProgress)) return false;
+        } else {
+            const int tileX=int(std::floor(x+.5f)),tileY=int(std::floor(y+.5f));
+            if(std::abs(tileX)>kWorldExtent || std::abs(tileY)>kWorldExtent) return false;
+            const int cell=(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent;
+            if((m_BuildingFootprints[cell] && BuildingBlocksPoint(x,y,.05f,-1)) ||
+               (m_FacilityFootprints[cell] && FacilityBlocksPoint(x,y,.05f,-1))) return false;
+        }
+    }
+    return true;
+}
+
 int PrototypeWorld::FindNearbyResident() const
 {
-	if(m_Interior.model>=0) return -1;
-	int nearestIndex = -1;
-	float nearestDistance = 2.6f;
-
-	for (int index = 0; index < static_cast<int>(m_Residents.size()); ++index)
-	{
-		const Actor* actor = m_SceneGraph.FindActor(m_ResidentActors[index]);
-
-		if (actor == nullptr || !actor->IsActive() || m_Residents[index].interior.model>=0) continue;
-		const float deltaX = actor->GetWorldX() - m_PlayerX;
-		const float deltaY = actor->GetWorldY() - m_PlayerY;
-		const float distance = sqrtf(deltaX * deltaX + deltaY * deltaY);
-
-		if (distance < nearestDistance)
-		{
-			nearestDistance = distance;
-			nearestIndex = index;
-		}
-	}
-	return nearestIndex;
+    int nearest=-1;
+    float nearestDistance=2.6f;
+    for(size_t i=0;i<m_Residents.size();++i) {
+        const auto& npc=m_Residents[i];
+        const auto* actor=m_SceneGraph.FindActor(m_ResidentActors[i]);
+        if(!actor || !actor->IsActive()) continue;
+        const float distance=hypotf(npc.worldX-m_PlayerX,npc.worldY-m_PlayerY);
+        if(distance<nearestDistance && CanTalkToResident(npc,distance)) {
+            nearestDistance=distance;
+            nearest=int(i);
+        }
+    }
+    return nearest;
 }
 
 float PrototypeWorld::PerspectiveScale(float worldX, float worldY) const
@@ -2032,8 +2048,11 @@ std::wstring PrototypeWorld::GetInteractionPrompt() const
     if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"공동 급수 · Q 조사";
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
-    if(!door || door->leaves.empty()) return L"";
-    return IsInteriorDoorOpen(target.facility,target.index)?L"E 문 닫기":L"E 문 열기";
+    const bool nearbyResident=FindNearbyResident()>=0;
+    if(!door || door->leaves.empty()) return nearbyResident?L"E 주민과 대화":L"";
+    std::wstring prompt=IsInteriorDoorOpen(target.facility,target.index)?L"E 문 닫기":L"E 문 열기";
+    if(nearbyResident) prompt+=L" · Shift+E 주민과 대화";
+    return prompt;
 }
 
 bool PrototypeWorld::CanWalk(float x,float y,const InteriorTarget* doorway) const

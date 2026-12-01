@@ -1696,10 +1696,8 @@ void PrototypeWorld::ShowLocation()
     SetDialogue(m_LocationText);
 }
 
-void PrototypeWorld::PrintGeneratedNpcDialogue()
+void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 {
-	const int npc=FindNearbyResident();
-	if(npc<0) return;
 	const ResidentNpc& person=m_Residents[npc];
 	static const char* roles[]={"보급 담당","취사 담당","기술 연구자"};
 	const char* bond=person.relationship>=50?"신뢰":(person.relationship>=18?"친밀":(person.relationship>=-12?"중립":(person.relationship>=-45?"경계":"적대")));

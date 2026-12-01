@@ -380,7 +380,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 	if (key == GLFW_KEY_H) g_World->ShowLocation();
 	if (key == GLFW_KEY_M) g_World->ReceiveMorse();
 
-	if (key == GLFW_KEY_E) g_World->Interact();
+	if (key == GLFW_KEY_E) g_World->Interact((mods & GLFW_MOD_SHIFT)!=0);
 	if (key == GLFW_KEY_I) g_World->ShowVillage();
 	if (key == GLFW_KEY_Y) g_World->HelpResident();
 	if (key == GLFW_KEY_P) g_World->PioneerKnowledge();

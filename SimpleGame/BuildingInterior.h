@@ -94,6 +94,19 @@ struct Layout {
         return true;
     }
 
+    bool BlocksConversation(Point feet,float doorProgress) const {
+        const int x=Column(feet.x), y=Row(feet.y);
+        if(x<0 || x>=m_Width || y<0 || y>=m_Depth) return true;
+        const size_t cell=Index(x,y);
+        const float voiceHeight=feet.z+1.5f;
+        for(size_t i=m_ObstacleOffsets[cell];i<m_ObstacleOffsets[cell+1];++i) {
+            const auto& obstacle=m_Obstacles[i];
+            if(obstacle.low<=voiceHeight && voiceHeight<=obstacle.high) return true;
+        }
+        feet.z=voiceHeight;
+        return BuildingDoors::Intersects(m_Model,feet,doorProgress,.05f,.05f);
+    }
+
     bool CanWalk(float localX, float localY) const {
         float height;
         return TryMove(localX, localY, entry.z, height, 0.f);

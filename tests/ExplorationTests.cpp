@@ -163,6 +163,41 @@ struct WorldExplorationTests
         assert(std::abs(DoorLocalPosition(world,entrance).y-insideY)<.07f);
 
         if(!entrance.facility) {
+            // This rotated residence has a recessed exterior corner beside the entry.
+            // Both actors are indoors on the ground floor; the sight line crosses its wall.
+            auto& speaker=world.m_Residents.front();
+            const auto savedSpeaker=speaker;
+            const auto savedPlayer=DoorLocalPosition(world,entrance);
+            auto placeSpeaker=[&](float x,float y) {
+                auto point=DoorWorldPosition(entrance,x,y);
+                speaker.worldX=point[0]; speaker.worldY=point[1];
+                world.m_SceneGraph.FindActor(world.m_ResidentActors.front())->SetPosition(point[0],point[1]);
+                world.m_SceneGraph.Cull(world.m_PlayerX,world.m_PlayerY,16,1);
+            };
+            speaker.interior=entrance;
+            speaker.floor=world.m_PlayerFloor;
+            speaker.elevation=world.m_PlayerElevation;
+            placeSpeaker(savedPlayer.x+.4f,savedPlayer.y);
+            const int beforeTalk=world.m_NpcConversationCount;
+            world.Interact();
+            assert(world.m_NpcConversationCount==beforeTalk+1 && !speaker.knownNews.empty());
+            ++speaker.floor;
+            world.Interact();
+            assert(world.m_NpcConversationCount==beforeTalk+1);
+            --speaker.floor;
+            ++speaker.interior.index;
+            assert(world.FindNearbyResident()<0);
+            speaker.interior=entrance;
+            const auto nearWall=DoorWorldPosition(entrance,3.f,-4.f);
+            world.m_PlayerX=nearWall[0]; world.m_PlayerY=nearWall[1];
+            placeSpeaker(5.f,-2.5f);
+            world.Interact(true);
+            assert(world.m_NpcConversationCount==beforeTalk+1 && world.FindNearbyResident()<0);
+            const auto original=DoorWorldPosition(entrance,savedPlayer.x,savedPlayer.y);
+            world.m_PlayerX=original[0]; world.m_PlayerY=original[1];
+            speaker=savedSpeaker;
+            world.m_SceneGraph.FindActor(world.m_ResidentActors.front())->SetPosition(speaker.worldX,speaker.worldY);
+            world.m_SceneGraph.Cull(world.m_PlayerX,world.m_PlayerY,16,1);
             constexpr float stairX=.60f, upperLandingY=3.65f;
             MoveLocal(world,entrance,-1,0,door.x-stairX);
             assert(std::abs(DoorLocalPosition(world,entrance).x-stairX)<.07f);
