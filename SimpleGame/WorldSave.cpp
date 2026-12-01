@@ -164,7 +164,7 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         const auto data=payload.str();
         const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        file<<"REASCEND-19 "<<Checksum(data)<<'\n'<<data;
+        file<<"REASCEND-20 "<<Checksum(data)<<'\n'<<data;
         file.close();
         ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
         if(!ok) DeleteFileW(temporary.c_str());
@@ -181,14 +181,15 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     std::string version;
     uint32_t hash=0,seed=0;
     if(!(file>>version>>hash) || version.compare(0,9,"REASCEND-")!=0 ||
-       (version!="REASCEND-19" && version!="REASCEND-18" && version!="REASCEND-17" && version!="REASCEND-16" && version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
+       (version!="REASCEND-20" && version!="REASCEND-19" && version!="REASCEND-18" && version!="REASCEND-17" && version!="REASCEND-16" && version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
     const int format=std::stoi(version.substr(9));
     std::string data((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
     if(Checksum(data)!=hash) return {};
     std::istringstream input(data);
     if(!(input>>seed)) return {};
     int layout=0;
-    const int latestLayout=format>=19?int(WorldContent::LayoutVersion::StreetFronts):(std::min)(4,format-11);
+    const int latestLayout=format>=20?int(WorldContent::LayoutVersion::NeighborhoodBlocks):
+        format==19?int(WorldContent::LayoutVersion::StreetFronts):(std::min)(4,format-11);
     if(format>=12 && (!(input>>layout) || layout<0 || layout>latestLayout)) return {};
     bool expanded=format>=17;
     if(format>=18 && !(input>>expanded)) return {};

@@ -108,6 +108,23 @@ struct WorldExplorationTests
                 if(load==0) assert(previous->SaveGame(path));
             }
         }
+        // Format 19 uses the same payload fields, but its site indices refer
+        // to the street-front layout that preceded the shorter blocks.
+        int previousX,previousY;
+        {
+            PrototypeWorld previous(nullptr,1280,720,seed,WorldContent::LayoutVersion::StreetFronts);
+            auto& parcel=previous.m_Buildings.back();
+            previousX=parcel.x;previousY=parcel.y;parcel.inspected=true;
+            assert(previous.SaveGame(path));
+            std::fstream header(path,std::ios::binary|std::ios::in|std::ios::out);
+            header.write("REASCEND-19",11);
+            assert(header.good());
+        }
+        auto streetSave=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(streetSave && streetSave->m_Layout==WorldContent::LayoutVersion::StreetFronts);
+        const auto& last=streetSave->m_Buildings.back();
+        assert(last.x==previousX && last.y==previousY && last.inspected);
+        streetSave.reset();
         PrototypeWorld current(nullptr,1280,720,seed);
         assert(current.CompactLayout() && current.m_Buildings.size()<legacyCount);
         const auto market=std::find_if(current.m_Facilities.begin(),current.m_Facilities.end(),
@@ -1437,6 +1454,61 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: supplies, workshop study, crop crates, resident order, two save/load cycles and damaged save rejection\n";
     }
+    static void CheckStreetView(unsigned seed)
+    {
+        auto medianWallGap=[](const PrototypeWorld& world) {
+            struct Lot {float x,y,halfX,halfY;};
+            std::vector<Lot> lots;
+            for(const auto& b:world.m_Buildings) {
+                const auto size=WorldContent::OrdinaryBuildingDimensions(b.appearance,b.architectureSeed);
+                const auto half=WorldContent::BuildingFootprintHalfExtents(size,b.facingX,b.facingY);
+                lots.push_back({WorldContent::TilesToMetres(float(b.x)),WorldContent::TilesToMetres(float(b.y)),half.x,half.y});
+            }
+            std::vector<float> gaps;
+            for(const auto& lot:lots) {
+                float nearest=(std::numeric_limits<float>::max)();
+                for(const auto& other:lots) {
+                    if(&other==&lot) continue;
+                    const float dx=(std::max)(0.f,std::abs(lot.x-other.x)-lot.halfX-other.halfX);
+                    const float dy=(std::max)(0.f,std::abs(lot.y-other.y)-lot.halfY-other.halfY);
+                    nearest=(std::min)(nearest,dx*dx+dy*dy);
+                }
+                gaps.push_back(std::sqrt(nearest));
+            }
+            assert(!gaps.empty());
+            auto middle=gaps.begin()+gaps.size()/2;
+            std::nth_element(gaps.begin(),middle,gaps.end());
+            return *middle;
+        };
+        float previousGap;
+        {
+            PrototypeWorld previous(nullptr,1280,720,seed,WorldContent::LayoutVersion::StreetFronts);
+            previousGap=medianWallGap(previous);
+        }
+        const float zoom=WorldContent::SceneZoom(1280,720,WorldContent::kStreetZoomLevel);
+        PrototypeWorld w(nullptr,int(std::lround(1280/zoom)),int(std::lround(720/zoom)),seed);
+        int sites=0,doors=0;
+        auto count=[&](float x,float y,int model,int fx,int fy) {
+            assert(fx+fy<0);
+            float sx,sy;w.WorldToScreen(x,y,&sx,&sy);
+            if(std::abs(sx)*zoom<640 && std::abs(sy)*zoom<360) ++sites;
+            const auto p=ModularBuildings::Rotate(ModularBuildings::MainEntry(model).position,fx,fy);
+            w.WorldToScreen(x+WorldContent::MetresToTiles(p.x),y+WorldContent::MetresToTiles(p.y),&sx,&sy);
+            if(std::abs(sx)*zoom<640 && std::abs(sy)*zoom<360) ++doors;
+        };
+        for(const auto& b:w.m_Buildings) count(float(b.x),float(b.y),ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.facingX,b.facingY);
+        for(const auto& f:w.m_Facilities) count(float(f.x),float(f.y),ModularBuildings::ForFacility(f.type),0,-1);
+        int residents=0;
+        for(const auto& npc:w.m_Residents) {
+            float sx,sy;w.ActorWorldToScreen(npc.worldX,npc.worldY,&sx,&sy,false);
+            if(npc.interior.model<0 && std::abs(sx)*zoom<385 && std::abs(sy)*zoom<300) ++residents;
+        }
+        const float newGap=medianWallGap(w);
+        std::cout<<"Street view seed "<<seed<<": "<<sites<<" centers, "<<doors<<" doors, "<<residents
+            <<" outdoor residents in view; median nearest ordinary building gap "<<previousGap<<" -> "<<newGap<<" m"<<std::endl;
+        assert(sites>=2 && doors>=2 && residents>=1 && newGap<previousGap);
+    }
+
     static void CheckItemControls()
     {
         PrototypeWorld w(nullptr,1280,720,20260915u);
@@ -1888,6 +1960,11 @@ int main(int argc,char** argv) {
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
     if((argc==2 || argc==3) && std::strcmp(argv[1],"--resident-day")==0) {
         WorldExplorationTests::CheckAutonomousLife(argc==3?std::stoi(argv[2]):600);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"--street-view")==0) {
+        if(argc==2) WorldExplorationTests::CheckStreetView(20260915u);
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckStreetView(std::stoul(argv[i]));
         return 0;
     }
     if(argc==2 && std::strcmp(argv[1],"--item-controls")==0) {

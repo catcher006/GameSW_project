@@ -247,6 +247,7 @@ void PrototypeWorld::InitializeExploration()
             reserveAxis(arterialAxes[to].x,x.second),
             reserveAxis(arterialAxes[to].y,y.second)};
     }
+    const bool neighborhoodBlocks=m_Layout>=WorldContent::LayoutVersion::NeighborhoodBlocks;
     auto makeLines=[&](int center,int halfSize,int city,int axis) {
         const auto& mainAxes=axis==0?arterialAxes[city].x:arterialAxes[city].y;
         std::vector<int> lines=mainAxes;
@@ -254,8 +255,9 @@ void PrototypeWorld::InitializeExploration()
             int position=center;
             for(int block=0;;++block) {
                 const unsigned variation=WorldHash(m_WorldSeed^unsigned(city*7919+axis*1009+block*173+direction*31));
-                // Individual blocks span 68–148 metres between street axes.
-                position+=direction*(17+int(variation%21));
+                // Shorter local blocks give interior lots more usable street frontage.
+                const int blockTiles=neighborhoodBlocks?16+int(variation%15):17+int(variation%21);
+                position+=direction*blockTiles;
                 if(std::abs(position-center)>=halfSize-3) break;
                 // Separate local streets from fixed arterials so their
                 // carriageways and sidewalks have an actual block between them.
@@ -957,7 +959,8 @@ void PrototypeWorld::InitializeExploration()
                 const float density=zone==1?.43f:zone==2?.65f:.50f;
                 const float fringe=WorldContent::WithinCoast(float(x),float(y),36.f,m_Layout)?
                     (36.f-WorldContent::CoastClearance(float(x),float(y),m_Layout))*.006f:0.f;
-                if(prominence<density+radialDistance*.08f+fringe) continue;
+                const float infill=neighborhoodBlocks && zone!=2?.18f:0.f;
+                if(prominence<density-infill+radialDistance*.08f+fringe) continue;
                 if(!streetFronts) {
                     bool landmark=true;
                     for(int oy=-1;oy<=1 && landmark;++oy)
@@ -1004,7 +1007,7 @@ void PrototypeWorld::InitializeExploration()
     auto& reserved=occupied;
     // Give repeated ordinary premises a local catchment. Fixed facilities and
     // premises in another district never displace a district's own services.
-    const int spacing=streetFronts?10:24;
+    const int spacing=neighborhoodBlocks?6:(streetFronts?10:24);
     const int bucketsPerSide=(kSide+spacing-1)/spacing;
     std::vector<std::vector<int>> nearbyParcels(bucketsPerSide*bucketsPerSide);
     for(const BuildingParcel& parcel:candidates)
