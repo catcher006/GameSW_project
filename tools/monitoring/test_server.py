@@ -187,10 +187,17 @@ class ReceiverTests(unittest.TestCase):
             self.skipTest('run tests/run-exploration-tests.cmd first')
         data = validate(json.loads(exported.read_text(encoding='utf-8')))
         self.assertEqual(len(data['cities']), 10)
-        self.assertEqual(data['counts']['monsters'], 2)  # Guardian and supply guard are alive in this snapshot.
+        self.assertEqual(data['counts']['monsters'], 87)
+        self.assertEqual(len(data['enemies']), 87)
+        self.assertEqual({e['role'] for e in data['enemies']}, {'시설 경비', '순찰 경비'})
+        self.assertTrue({e['id'] for e in data['enemies']}.isdisjoint(n['id'] for n in data['npcs']))
+        for district in data['districts']:
+            self.assertEqual(sum(e['districtId'] == district['id'] for e in data['enemies']), district['monsterCount'])
         self.assertTrue(any('"news"\nline\\path' in news for npc in data['npcs'] for news in npc['knownNews']))
         self.assertTrue(any(event['type'] == 'knowledge_shared' for event in data['events']))
-        self.assertEqual(len(data['districts']), 29)
+        self.assertEqual(sorted(d['monsterCount'] for d in data['districts']), [3] * 29)
+        for city in data['cities']:
+            self.assertEqual(city['monsterCount'], sum(d['monsterCount'] for d in data['districts'] if d['cityId'] == city['id']))
         self.assertEqual(sum(d['npcCount'] for d in data['districts']), len(data['npcs']))
         self.assertEqual(sum(d['monsterCount'] for d in data['districts']), data['counts']['monsters'])
         self.assertIn(data['player']['districtId'], {d['id'] for d in data['districts']})

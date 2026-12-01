@@ -53,7 +53,10 @@ def validate(data):
             catalog[type_id] = entry
         if any(len({entry[key] for entry in entries}) != len(entries) for key in ('name', 'modelSlug')):
             raise ValueError('buildingCatalog: names and model slugs must be unique')
-    for key in ('cities', 'npcs', 'events'):
+    groups = ['cities', 'npcs', 'events']
+    if 'enemies' in data:
+        groups.append('enemies')
+    for key in groups:
         items = data.get(key)
         if not isinstance(items, list) or len(items) > 10000:
             raise ValueError(f'{key}: array required (max 10000)')
@@ -93,7 +96,7 @@ def validate(data):
             raise ValueError('player: unknown cityId')
         if district_id is not None and (district_id not in district_cities or district_cities[district_id] != city_id):
             raise ValueError('player: invalid districtId or cityId')
-    for item in data['npcs'] + data['events']:
+    for item in data['npcs'] + data['events'] + data.get('enemies', []):
         if item.get('cityId') not in city_ids:
             raise ValueError('unknown cityId')
         district_id = item.get('districtId')
@@ -110,6 +113,15 @@ def validate(data):
         raise ValueError('counts: nonnegative integer npcs and monsters required')
     if counts['npcs'] != len(data['npcs']):
         raise ValueError('counts.npcs must match npcs array')
+    if 'enemies' in data:
+        if counts['monsters'] != len(data['enemies']):
+            raise ValueError('counts.monsters must match enemies array')
+        for enemy in data['enemies']:
+            point = enemy.get('position')
+            if (enemy.get('districtId') not in district_cities or not isinstance(point, dict)
+                    or any(type(point.get(axis)) not in (int, float) or not math.isfinite(point[axis]) for axis in ('x', 'y'))
+                    or any(not isinstance(enemy.get(key), str) for key in ('role', 'state'))):
+                raise ValueError('enemies: district, finite position, role and state required')
     features = data.get('features', [])
     if not isinstance(features, list) or len(features) > 50000:
         raise ValueError('features: array required (max 50000)')
