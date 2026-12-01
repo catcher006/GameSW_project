@@ -190,6 +190,7 @@
     <ClInclude Include="SceneGraph.h" />
     <ClInclude Include="PlayerAnimation.h" />
     <ClInclude Include="PrototypeWorld.h" />
+    <ClInclude Include="ItemArt.h" />
     <ClInclude Include="Renderer.h" />
     <ClInclude Include="LivingBuildingModel.h" />
     <ClInclude Include="BuildingInterior.h" />
@@ -235,6 +236,7 @@
     <RuntimeAsset Include="Assets\terrain-wilderness-photoreal-v3.png" />
     <RuntimeAsset Include="Assets\street-props-future-ruin.png" />
     <RuntimeAsset Include="Assets\characters-future-ruin.png" />
+    <RuntimeAsset Include="Assets\survival-items.png" />
     <RuntimeAsset Include="Assets\world-items-cutout-future-ruin.png" />
     <RuntimeAsset Include="Assets\address-sign-street-v2.png" />
     <RuntimeAsset Include="Assets\bridge-pier-future-ruin.png" />
