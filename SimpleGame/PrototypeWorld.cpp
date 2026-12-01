@@ -877,7 +877,7 @@ void PrototypeWorld::Update(float deltaTime)
     m_SceneGraph.Update(deltaTime);
 	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 	m_InteractionPulse = fmaxf(0.f, m_InteractionPulse - deltaTime);
-	m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
+	if(!m_BagOpen) m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
 	m_LocationTimer -= deltaTime;
 	if(m_LocationTimer <= 0.f) {
         RefreshLocation();m_LocationTimer=.3f;
@@ -1087,6 +1087,28 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 	static const std::wstring empty;
 	return m_DialogueRemaining > 0.f ? m_DialogueText : empty;
 }
+void PrototypeWorld::QuickCollect()
+{
+    if(NearWaterPoint()) {
+        m_WaterInspected=true;
+        Pickup();
+        return;
+    }
+    if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_HasGun) || FindNearbyItem()>=0)) {
+        Pickup();
+        return;
+    }
+    const int site=CurrentWorkSite();
+    if(site<0) {SetDialogue("물품이나 시설 입구에 가까이 가세요. B 배낭");return;}
+    if(m_Interior.model>=0 && !m_Interior.facility && HomeResident(site)>=0) {GatherResource();return;}
+    if(!GetWorkSite(site).inspected) InspectFacility();
+    if(site<int(m_Facilities.size()) && HasDrill() && !m_Facilities[site].bedrockMined &&
+       m_Facilities[site].type==WorldContent::TypeId(WorldContent::FacilityType::MineralExtractionSorting)) {
+        DrillBedrock();return;
+    }
+    GatherResource();
+}
+
 void PrototypeWorld::Pickup()
 {
     if(NearWaterPoint()) {

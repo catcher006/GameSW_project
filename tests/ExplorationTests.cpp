@@ -1437,7 +1437,52 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: supplies, workshop study, crop crates, resident order, two save/load cycles and damaged save rejection\n";
     }
-
+    static void CheckItemControls()
+    {
+        PrototypeWorld w(nullptr,1280,720,20260915u);
+        w.m_PlayerX=float(w.m_WaterPoint[0]);w.m_PlayerY=float(w.m_WaterPoint[1]);
+        w.m_Thirst=50.f;
+        const int servings=w.m_WaterServings;
+        w.QuickCollect();
+        assert(w.m_WaterInspected && w.m_Thirst==82.f && w.m_WaterServings==servings-1);
+        auto cropSite=std::find_if(w.m_Facilities.begin(),w.m_Facilities.end(),[](const auto& site) {
+            return site.type==TypeId(FacilityType::CropProduction);
+        });
+        assert(cropSite!=w.m_Facilities.end());
+        StandAtFacility(w,int(cropSite-w.m_Facilities.begin()));
+        w.m_WorldSeconds+=2;
+        w.QuickCollect();
+        assert(cropSite->inspected && w.m_Resources[ItemArt::Crop]==2);
+        const int taken=cropSite->stock.resourceTaken;
+        w.QuickCollect();
+        assert(cropSite->stock.resourceTaken==taken);
+        w.m_Satiety=40;
+        w.ShowResources();
+        assert(w.BagOpen() && w.BagItems()[0].item==ItemArt::Crop);
+        w.UseBagSlot(0);
+        assert(w.m_Resources[ItemArt::Crop]==1 && w.m_Satiety>40 && w.FeedbackItem()==ItemArt::Crop);
+        w.m_Resources.fill(0);
+        w.m_Resources[ItemArt::Herb]=1;
+        w.m_Health=100;w.ShowResources();w.UseBagSlot(0);
+        assert(w.m_Resources[ItemArt::Herb]==1);
+        w.m_Health=60;w.ShowResources();w.UseBagSlot(0);
+        assert(w.m_Resources[ItemArt::Herb]==0 && w.m_Health==70);
+        StandAtFacility(w,w.m_LocalWorkshop);
+        for(int i: {ItemArt::Wood,ItemArt::Stone,ItemArt::Scrap,ItemArt::Crop,ItemArt::Ore,ItemArt::Fish})
+            w.m_Resources[i]=1;
+        w.ShowResources();w.NextDialoguePage();
+        assert(w.BagPage()==1 && w.BagItems()[5].item==ItemArt::Fish);
+        w.UseBagSlot(1);
+        assert(w.m_Resources[ItemArt::Fish]==0);
+        w.ShowResources();
+        w.UseBagSlot(3);
+        assert(w.m_Resources[ItemArt::Ore]==0 && w.m_PlayerLockers[w.CurrentWorkSite()][ItemArt::Ore]==1);
+        assert(w.m_Resources[ItemArt::Crop]==1);
+        w.UseBagSlot(3);
+        assert(w.m_Resources[ItemArt::Ore]==1 && w.m_PlayerLockers[w.CurrentWorkSite()][ItemArt::Ore]==0);
+        w.DismissDialogue();assert(!w.BagOpen());
+        std::cout<<"PASS: one-key collecting and drinking, harvest cooldown, bag selection, eating, healing, pages, personal storage\n";
+    }
 
     static void Run()
     {
@@ -1845,7 +1890,9 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckAutonomousLife(argc==3?std::stoi(argv[2]):600);
         return 0;
     }
-
+    if(argc==2 && std::strcmp(argv[1],"--item-controls")==0) {
+        WorldExplorationTests::CheckItemControls();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--ordinary-workshop")==0) {
         WorldExplorationTests::CheckOrdinaryWorkshop();
         return 0;

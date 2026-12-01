@@ -1816,6 +1816,10 @@ void PrototypeWorld::ShowJournal()
 
 void PrototypeWorld::NextDialoguePage()
 {
+    if(m_BagOpen) {
+        m_BagPage=(m_BagPage+1)%(std::max)(1,(int(m_BagItems.size())+3)/4);
+        ShowResources();return;
+    }
 	if(m_InspectionPanel) return;
 	if(m_DialoguePages.empty() || m_DialogueRemaining<=0.f) return;
 	m_DialoguePage=(m_DialoguePage+1)%m_DialoguePages.size();
@@ -2071,22 +2075,93 @@ int PrototypeWorld::InteractionDistrict() const
 
 void PrototypeWorld::ShowResources()
 {
-    const int district=InteractionDistrict();
-    const auto locker=m_PlayerLockers.find(CurrentWorkSite());
-    const std::string storeName="이 주소의 내 보관함";
-    std::string text="[자원 배낭] "+std::to_string(ResourceLoad())+"/120\n소지 / "+storeName+"\n";
-    for(int item=0;item<WorldContent::kResourceTypeCount;++item)
-        text+=std::string(kResourceNames[item])+" "+std::to_string(m_Resources[item])+" / "+(locker!=m_PlayerLockers.end()?std::to_string(locker->second[item]):"0")+"\n";
-    text+=m_HasGatheringTool?"기본 채굴 도구 보유\n":"기본 채굴 도구 없음 · 목재 6 + 석재 6\n";
-    if(HasDrill()) text+="휴대용 전동 착암기 보유\n";
-    text+="Shift+F 내 작물 먹기 · 공방 Q 조사·K 도면 학습 · L 상자 제작 · O 주민 전수 · G 채집 · V 개인 보관\n";
-    text+="G 채집 · V 보관/회수 · T 도구 제작\n제작·정비공방 또는 물류창고에서 V. 배낭이 비면 회수합니다.";
-    SetDialogue(text);
+    const int site=CurrentWorkSite();
+    const auto locker=m_PlayerLockers.find(site);
+    m_BagSite=site;
+    m_BagItems.clear();
+    m_DialoguePages.clear();
+    for(int i=0;i<WorldContent::kResourceTypeCount;++i) {
+        const int stored=locker==m_PlayerLockers.end()?0:locker->second[i];
+        if(!m_Resources[i] && !stored) continue;
+        const wchar_t* action=L"공방·창고에 보관";
+        if(!m_Resources[i]) action=L"보관함에서 꺼내기";
+        else switch(i) {
+        case ItemArt::Crop: case ItemArt::Fish: action=L"먹기";break;
+        case ItemArt::Herb: case ItemArt::MedicalSupplies: action=L"치료";break;
+        case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
+        case ItemArt::Wood: action=L"공방에서 상자 제작";break;
+        case ItemArt::Stone: action=L"공방에서 채굴 도구 제작";break;
+        case ItemArt::Scrap: case ItemArt::MachinePart: action=L"주민에게 건네기";break;
+        }
+        m_BagItems.push_back({i,m_Resources[i],stored,action});
+    }
+    if(m_HasKnife) m_BagItems.push_back({ItemArt::Knife,1,0,L"근접 공격"});
+    if(m_HasGun) {
+        m_BagItems.push_back({ItemArt::Pistol,m_Ammo,0,L"사격"});
+        m_BagItems.push_back({ItemArt::Ammo,m_AmmoReserve,0,L"장전"});
+    }
+    if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,L"현장 채집"});
+    if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,L"암반 채굴"});
+    const int pages=(std::max)(1,(int(m_BagItems.size())+3)/4);
+    m_BagPage=(std::min)(m_BagOpen?m_BagPage:0,pages-1);
+    ++m_BagRevision;
+    m_BagOpen=true;m_InspectionPanel=false;m_FeedbackItem=-1;
+    m_DialogueRemaining=1.f;
+    m_DialogueText=L"배낭  "+std::to_wstring(ResourceLoad())+L"/120     "+std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
+}
+
+void PrototypeWorld::UseBagSlot(int slot)
+{
+    if(!m_BagOpen || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
+    if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
+    const auto entry=m_BagItems[m_BagPage*4+slot];
+    const int i=entry.item;
+    if(i<WorldContent::kResourceTypeCount && !entry.count) {
+        auto locker=m_PlayerLockers.find(CurrentWorkSite());
+        if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
+        const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
+        if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
+        m_Resources[i]+=amount;locker->second[i]-=amount;ShowResources();return;
+    }
+    if(i<WorldContent::kResourceTypeCount && !m_Resources[i]) {ShowResources();return;}
+    switch(i) {
+    case ItemArt::Crop: case ItemArt::Fish: EatCrop(i);return;
+    case ItemArt::Herb: case ItemArt::MedicalSupplies:
+        if(m_Health>=100.f) {SetDialogue("체력이 충분합니다.");return;}
+        --m_Resources[i];m_Health=fminf(100.f,m_Health+(i==ItemArt::Herb?10.f:25.f));
+        SetDialogue("[치료] "+std::string(kResourceNames[i])+" 1개를 사용했습니다.");m_FeedbackItem=i;return;
+    case ItemArt::RawWater:
+        if(InteractionSiteType()!=TypeId(FacilityType::IntegratedWaterFacility)) {SetDialogue("원수는 수자원시설에서 정수해 마십니다.");return;}
+        ServiceWaterPump();return;
+    case ItemArt::Wood: CraftCropCrate();return;
+    case ItemArt::Stone: CraftGatheringTool();return;
+    case ItemArt::Scrap: case ItemArt::MachinePart: {
+        const int who=FindNearbyResident();
+        if(who<0) {SetDialogue("부품을 받을 주민에게 가까이 가세요.");return;}
+        auto& npc=m_Residents[who];--m_Resources[i];++npc.belongings[i];
+        npc.relationship=(std::min)(100,npc.relationship+2);
+        RecordMonitorEvent(npc.village,"supplies","주민에게 부품을 직접 건넸습니다.");
+        SetDialogue(std::string(kResourceNames[i])+" 1개를 건넸습니다.");m_FeedbackItem=i;return;
+    }
+    case ItemArt::Knife: MeleeAttack();return;
+    case ItemArt::Pistol: RangedAttack();return;
+    case ItemArt::Ammo: Reload();return;
+    case ItemArt::Pick: GatherResource();return;
+    case ItemArt::Drill: DrillBedrock();return;
+    default: {
+        const int site=CurrentWorkSite();
+        if(site<0 || (GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
+            GetWorkSite(site).type!=TypeId(FacilityType::FabricationRepairWorkshop) && WorkshopCityAt(site)<0)) {
+            SetDialogue("공방이나 물류창고에 가면 이 물품을 개인 보관함에 넣을 수 있습니다.");return;
+        }
+        m_PlayerLockers[site][i]+=m_Resources[i];m_Resources[i]=0;ShowResources();return;
+    }
+    }
 }
 void PrototypeWorld::StoreResources()
 {
     const int type=InteractionSiteType();
-    if(type!=TypeId(FacilityType::FabricationRepairWorkshop) && type!=TypeId(FacilityType::CommonStorage)) {
+    if(type!=TypeId(FacilityType::FabricationRepairWorkshop) && type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(CurrentWorkSite())<0) {
         SetDialogue("[보관] 제작·정비공방 또는 물류창고 입구에서 V를 누르세요."); return;
     }
     auto& store=m_PlayerLockers[CurrentWorkSite()];

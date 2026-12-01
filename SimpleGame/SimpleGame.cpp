@@ -37,7 +37,7 @@ namespace
 	HWND g_LogoWindow = nullptr;
 	WNDPROC g_OriginalLogoWindowProc = nullptr;
 	Gdiplus::Bitmap* g_LogoBitmap = nullptr;
-	std::unique_ptr<Gdiplus::Bitmap> g_ScaledLogoBitmap;
+	std::unique_ptr<Gdiplus::Bitmap> g_ScaledLogoBitmap, g_ItemAtlas;
 	ULONG_PTR g_LogoGdiplusToken = 0;
 	HICON g_LogoIconBig = nullptr;
 	HICON g_LogoIconSmall = nullptr;
@@ -164,6 +164,10 @@ void InitializeGameLogo(HWND gameWindow)
         }
         delete image;
     }
+    for(const auto& root:roots) {
+        auto atlas=std::make_unique<Gdiplus::Bitmap>((root+ItemArt::Filename).c_str());
+        if(atlas->GetLastStatus()==Gdiplus::Ok) {g_ItemAtlas=std::move(atlas);break;}
+    }
     if(!g_LogoBitmap) {std::cerr<<"Game logo asset missing\n";return;}
     g_LogoWindow=CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",
         WS_CHILD|WS_VISIBLE,542,12,196,196,gameWindow,nullptr,
@@ -216,10 +220,82 @@ void DrawInspectionPanel(HDC dc)
     }
 }
 
+void DrawItemImage(HDC dc,int item,int x,int y,int size)
+{
+    if(!g_ItemAtlas || item<0 || item>=ItemArt::Count) return;
+    POINT ends[]={{x,y},{x+size,y+size}};
+    LPtoDP(dc,ends,2);
+    const int saved=SaveDC(dc);
+    SetMapMode(dc,MM_TEXT);
+    {
+        Gdiplus::Graphics graphics(dc);
+        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        const float w=float(g_ItemAtlas->GetWidth())/ItemArt::Columns,h=float(g_ItemAtlas->GetHeight())/ItemArt::Rows;
+        const Gdiplus::RectF dest(float(ends[0].x),float(ends[0].y),float(ends[1].x-ends[0].x),float(ends[1].y-ends[0].y));
+        graphics.DrawImage(g_ItemAtlas.get(),dest,(item%ItemArt::Columns)*w+1,(item/ItemArt::Columns)*h+1,w-2,h-2,Gdiplus::UnitPixel);
+    }
+    RestoreDC(dc,saved);
+}
+
+RECT BagCell(int slot,int width) {
+    const int x=12+slot%2*((width-24)/2),y=35+slot/2*55;
+    return {x,y,x+(width-24)/2-4,y+52};
+}
+
+void DrawBagPanel(HDC dc,int width)
+{
+    RECT title={14,6,width-12,32};
+    SelectObject(dc,g_DetailFont);
+    DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_NOPREFIX);
+    RECT hint={width/3,6,width-212,32};
+    DrawTextW(dc,L"물품 클릭 또는 1–4 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    RECT next={width-200,6,width-100,32},close={width-96,6,width-12,32};
+    DrawTextW(dc,L"다음 Space",-1,&next,DT_CENTER|DT_SINGLELINE);
+    DrawTextW(dc,L"닫기 B",-1,&close,DT_CENTER|DT_SINGLELINE);
+    const auto& items=g_World->BagItems();
+    if(items.empty()) {
+        RECT empty={18,55,width-16,100};
+        DrawTextW(dc,L"배낭이 비었습니다. 채집할 곳이나 보급품 곁에서 F를 누르세요.",-1,&empty,DT_WORDBREAK);
+    }
+    for(int slot=0;slot<4;++slot) {
+        const int index=g_World->BagPage()*4+slot;
+        if(index>=int(items.size())) break;
+        const auto& entry=items[index];
+        RECT cell=BagCell(slot,width);
+        HBRUSH brush=CreateSolidBrush(RGB(32,43,48));FillRect(dc,&cell,brush);DeleteObject(brush);
+        DrawItemImage(dc,entry.item,cell.left+4,cell.top+3,46);
+        cell.left+=57;cell.top+=4;
+        std::wstring name=std::to_wstring(slot+1)+L"   "+ItemArt::Name(entry.item);
+        name+=(entry.item==ItemArt::Pistol?L" · 장탄 ":L" ×")+std::to_wstring(entry.count);
+        if(entry.stored) name+=L" · 보관 "+std::to_wstring(entry.stored);
+        SelectObject(dc,g_DetailFont);SetTextColor(dc,RGB(232,233,222));
+        DrawTextW(dc,name.c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        cell.top+=23;SelectObject(dc,g_LabelFont);SetTextColor(dc,RGB(174,202,195));
+        DrawTextW(dc,entry.action.c_str(),-1,&cell,DT_SINGLELINE|DT_NOPREFIX);
+    }
+}
+
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if(message==WM_ERASEBKGND) return 1;
-	if(message==WM_NCHITTEST) return HTTRANSPARENT;
+    const bool bag=(window==g_DialogueWindow && g_World && g_World->BagOpen());
+    if(message==WM_NCHITTEST) return bag?HTCLIENT:HTTRANSPARENT;
+    if(bag && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if(bag && message==WM_LBUTTONUP) {
+        RECT area;GetClientRect(window,&area);
+        POINT point={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
+        const int width=int(std::lround(area.right/g_UiScale));
+        if(point.y>=4 && point.y<32 && point.x>=width-200) {
+            if(point.x>=width-96) g_World->DismissDialogue();
+            else g_World->NextDialoguePage();
+            return 0;
+        }
+        for(int slot=0;slot<4;++slot) {
+            RECT cell=BagCell(slot,int(std::lround(area.right/g_UiScale)));
+            if(PtInRect(&cell,point)) {g_World->UseBagSlot(slot);break;}
+        }
+        return 0;
+    }
 	if(message==WM_PAINT)
 	{
 		PAINTSTRUCT paint;
@@ -269,6 +345,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			RECT content={14,38,area.right-14,area.bottom-10}; SetTextColor(dc,RGB(209,218,215));
 			DrawTextW(dc,g_EquipmentText.c_str(),-1,&content,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
 		}
+		else if(bag) DrawBagPanel(dc,logicalWidth);
 		else if(g_InspectionVisible)
 		{
 			DrawInspectionPanel(dc);
@@ -278,6 +355,10 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			RECT accent={0,12,3,area.bottom-12};
 			HBRUSH brush=CreateSolidBrush(RGB(192,157,91)); FillRect(dc,&accent,brush); DeleteObject(brush);
 			InflateRect(&area,-16,-10);
+            if(g_World && g_World->FeedbackItem()>=0) {
+                DrawItemImage(dc,g_World->FeedbackItem(),area.left,area.top,52);
+                area.left+=62;
+            }
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
 		}
 		SelectObject(dc,oldFont);
@@ -321,7 +402,10 @@ void UpdateDialogueWindow()
 		return;
 	}
     const bool inspection=g_World->IsInspectionPanel();
-    if(dialogue==g_VisibleDialogue && inspection==g_InspectionVisible) return;
+    static unsigned drawnBagRevision=0;
+    const unsigned revision=g_World->BagOpen()?g_World->BagRevision():0;
+    if(dialogue==g_VisibleDialogue && inspection==g_InspectionVisible && revision==drawnBagRevision) return;
+    drawnBagRevision=revision;
 	const bool wasVisible=!g_VisibleDialogue.empty();
 	g_VisibleDialogue=dialogue;
 	if(inspection!=g_InspectionVisible) {
@@ -365,7 +449,14 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
         if(mods & GLFW_MOD_SHIFT) g_World->DrillBedrock();
         else g_World->GatherResource();
     }
-	if (key == GLFW_KEY_B) g_World->ShowResources();
+	if (key == GLFW_KEY_B) {
+        if(g_World->BagOpen()) g_World->DismissDialogue();
+        else g_World->ShowResources();
+        return;
+    }
+    if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
+        g_World->UseBagSlot(key-GLFW_KEY_1);return;
+    }
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
 	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
@@ -422,7 +513,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 
 	if (key == GLFW_KEY_R) g_World->BroadcastSignal();
 
-	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->Pickup(); }
+	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->QuickCollect(); }
 
 	if (key == GLFW_KEY_Z) g_World->MeleeAttack();
 
@@ -896,6 +987,7 @@ int main(int argc, char** argv)
 	if(g_LabelFont) DeleteObject(g_LabelFont);
 	if(g_LogoIconBig) DestroyIcon(g_LogoIconBig);
 	if(g_LogoIconSmall) DestroyIcon(g_LogoIconSmall);
+	g_ItemAtlas.reset();
 	g_ScaledLogoBitmap.reset();
 	delete g_LogoBitmap;
 	if(g_LogoGdiplusToken) Gdiplus::GdiplusShutdown(g_LogoGdiplusToken);

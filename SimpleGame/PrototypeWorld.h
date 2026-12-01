@@ -81,6 +81,14 @@ public:
 	void DismissDialogue();
 	std::array<int,6> GetHudValues() const;
 	std::wstring GetEquipmentText() const;
+    void QuickCollect();
+    struct BagEntry { int item,count,stored; std::wstring action; };
+    bool BagOpen() const { return m_BagOpen; }
+    const std::vector<BagEntry>& BagItems() const { return m_BagItems; }
+    int BagPage() const { return m_BagPage; }
+    void UseBagSlot(int slot);
+    unsigned BagRevision() const { return m_BagRevision; }
+    int FeedbackItem() const { return m_FeedbackItem; }
 	void Pickup();
 	void MeleeAttack();
 	void RangedAttack();
@@ -540,6 +548,7 @@ private:
     bool m_BagOpen=false;
     int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
     unsigned m_BagRevision=0;
+    std::vector<BagEntry> m_BagItems;
 	std::vector<ResidentNpc> m_Residents;
 	std::array<LootItem, 8> m_Loot =
 	{{
