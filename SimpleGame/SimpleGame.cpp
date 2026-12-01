@@ -367,7 +367,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
         if(length && length<32768) {
             path=std::wstring(directory)+L"\\Reascend";
             CreateDirectoryW(path.c_str(),nullptr);
-            path+=L"\\world.save";
+            path+=L"\\personal-world.save";
         }
         if(key==GLFW_KEY_F5) g_World->SaveGame(path);
         else {

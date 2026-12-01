@@ -102,6 +102,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
     std::ostringstream payload;
     payload<<std::setprecision(std::numeric_limits<float>::max_digits10)<<m_WorldSeed<<' ';
     ProgressArchive archive(payload);
+    int layout=static_cast<int>(m_Layout);
+    archive(layout);
     bool ok=false;
     if(!path.empty() && ArchiveProgress(archive)) {
         int pumpState=static_cast<int>(m_PumpState);
@@ -110,10 +112,38 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         archive(guard,m_GuardTimer,m_GuardOffset);
         archive(m_GuardTarget);
         for(auto& npc:m_Residents) archive(npc.machineRecovery);
+        archive(m_HeardWorkshopDriveReport);
+        for(auto& npc:m_Residents) archive(npc.carriedCrops);
+        int stage=static_cast<int>(m_WorkshopStage);
+        archive(stage);
+        for(auto& site:m_Facilities)
+            if(site.type==TypeId(WorldContent::FacilityType::MineralExtractionSorting)) archive(site.bedrockMined);
+        int count=0;
+        for(const auto& parcel:m_Buildings) if(parcel.inspected || parcel.crateCount) ++count;
+        archive(count);
+        for(int i=0;i<int(m_Buildings.size());++i) {
+            auto& parcel=m_Buildings[i];
+            if(parcel.inspected || parcel.crateCount) archive(i,parcel.x,parcel.y,parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt,parcel.inspected,parcel.crateCount,parcel.storedCrops);
+        }
+        for(int d=0;d<int(m_DistrictStores.size());++d)
+            if(d!=WorkshopDistrict()) for(auto& value:m_DistrictStores[d]) archive(value);
+        for(auto& village:m_Villages) archive(village.cropBox);
+        for(auto& npc:m_Residents) {
+            for(auto& item:npc.belongings) archive(item);
+            archive(npc.meals,npc.personalCrates,npc.pantry,npc.nextMeal);
+        }
+        archive(m_Satiety,m_Fatigue,m_Sleeping);
+        size_t lockers=m_PlayerLockers.size();
+        archive(lockers);
+        for(auto& entry:m_PlayerLockers) {
+            int id=entry.first;
+            archive(id);
+            for(auto& item:entry.second) archive(item);
+        }
         const auto data=payload.str();
         const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
         std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        file<<"REASCEND-5 "<<Checksum(data)<<'\n'<<data;
+        file<<"REASCEND-15 "<<Checksum(data)<<'\n'<<data;
         file.close();
         ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
         if(!ok) DeleteFileW(temporary.c_str());
@@ -129,26 +159,30 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     file.seekg(0);
     std::string version;
     uint32_t hash=0,seed=0;
-    if(!(file>>version>>hash) || (version!="REASCEND-1" && version!="REASCEND-2" && version!="REASCEND-3" && version!="REASCEND-4" && version!="REASCEND-5") || file.get()!='\n') return {};
+    if(!(file>>version>>hash) || version.compare(0,9,"REASCEND-")!=0 ||
+       (version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
+    const int format=std::stoi(version.substr(9));
     std::string data((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
     if(Checksum(data)!=hash) return {};
     std::istringstream input(data);
     if(!(input>>seed)) return {};
-    auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed);
+    int layout=0;
+    if(format>=12 && (!(input>>layout) || layout<0 || layout>format-11)) return {};
+    auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed,static_cast<WorldContent::LayoutVersion>(layout));
     ProgressArchive archive(input);
     if(!world->ArchiveProgress(archive)) return {};
-    if(version!="REASCEND-1") {
+    if(format>=2) {
         archive(world->m_WaterInspected,world->m_WaterServings);
         if(!archive.good() || world->m_WaterServings<0 || world->m_WaterServings>8) return {};
     }
-    if(version=="REASCEND-3" || version=="REASCEND-4" || version=="REASCEND-5") {
+    if(format>=3) {
         int state=0;
         archive(state,world->m_PumpReserve);
         if(!archive.good() || state<0 || state>static_cast<int>(PumpState::Operational) ||
            world->m_PumpReserve<0 || world->m_PumpReserve>8) return {};
         world->m_PumpState=static_cast<PumpState>(state);
     }
-    if(version=="REASCEND-4" || version=="REASCEND-5") {
+    if(format>=4) {
         int guard=0;
         archive(guard,world->m_GuardTimer,world->m_GuardOffset);
         if(!archive.good() || guard<0 || guard>static_cast<int>(GuardState::Recovering) ||
@@ -157,7 +191,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         world->m_GuardState=static_cast<GuardState>(guard);
         world->m_GuardTarget=guard==0?NoTarget:PlayerTarget;
     }
-    if(version=="REASCEND-5") {
+    if(format>=5) {
         archive(world->m_GuardTarget);
         if(!archive.good() || world->m_GuardTarget<NoTarget ||
            world->m_GuardTarget>=int(world->m_Residents.size()) ||
@@ -165,6 +199,96 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         for(auto& npc:world->m_Residents) {
             archive(npc.machineRecovery);
             if(!archive.good() || !(npc.machineRecovery>=0.f && npc.machineRecovery<=8.f)) return {};
+        }
+    }
+    if(format>=6) {
+        archive(world->m_HeardWorkshopDriveReport);
+        if(!archive.good()) return {};
+    } else if(world->m_PublicKnowledge==0) {
+        // Older worlds counted the researcher's starting expertise as a public discovery.
+        for(auto& npc:world->m_Residents)
+            if(npc.role==2 && npc.personalKnowledge==1) npc.personalKnowledge=0;
+    }
+    if(format>=7) {
+        for(auto& npc:world->m_Residents) {
+            archive(npc.carriedCrops);
+            if(!archive.good() || npc.carriedCrops<0 || npc.carriedCrops>(npc.role==0?world->ResourceFor(TypeId(WorldContent::FacilityType::CropProduction)).amount:(npc.role==1?1:0))) return {};
+        }
+    }
+    if(format>=8) {
+        int stage=0;
+        archive(stage);
+        if(!archive.good() || stage<0 || stage>static_cast<int>(WorkshopStage::DrillCollected)) return {};
+        world->m_WorkshopStage=static_cast<WorkshopStage>(stage);
+        for(auto& site:world->m_Facilities)
+            if(site.type==TypeId(WorldContent::FacilityType::MineralExtractionSorting)) archive(site.bedrockMined);
+        if(!archive.good()) return {};
+    }
+    if(format>=9) {
+        int count=0;
+        archive(count);
+        if(!archive.good() || count<0 || count>int(world->m_Buildings.size())) return {};
+        int last=-1;
+        for(int entry=0;entry<count;++entry) {
+            int i=-1,x=0,y=0;
+            archive(i,x,y);
+            if(!archive.good() || i<=last || i>=int(world->m_Buildings.size())) return {};
+            last=i;
+            auto& parcel=world->m_Buildings[i];
+            if(parcel.inspected || x!=parcel.x || y!=parcel.y) return {};
+            archive(parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt);
+            if(!archive.good() || parcel.stock.resourceTaken<0 || parcel.stock.resourceTaken>world->ResourceFor(parcel.appearance).stock ||
+               !(parcel.stock.resourceReadyAt>=0.f)) return {};
+            parcel.inspected=true;
+            if(format>=10) {
+                archive(parcel.inspected,parcel.crateCount,parcel.storedCrops);
+                if(!archive.good() || parcel.crateCount<0 || parcel.crateCount>INT_MAX/12 ||
+                   parcel.storedCrops<0 || parcel.storedCrops>parcel.crateCount*12 ||
+                   (parcel.crateCount && parcel.appearance!=TypeId(WorldContent::FacilityType::FabricationRepairWorkshop))) return {};
+            }
+        }
+        for(int d=0;d<int(world->m_DistrictStores.size());++d) {
+            if(d==world->WorkshopDistrict()) continue;
+            for(auto& value:world->m_DistrictStores[d]) {
+                archive(value);
+                if(!archive.good() || value<0) return {};
+            }
+        }
+    }
+    if(format>=10) {
+        for(auto& village:world->m_Villages) {
+            int index=-1;
+            archive(index);
+            if(!archive.good() || index< -1 || index>=int(world->m_Facilities.size()+world->m_Buildings.size())) return {};
+            if(index<0) continue;
+            const auto box=world->GetWorkSite(index);
+            if(!box.crateCount || world->MonitoringCityForDistrict(box.district)!=village.city) return {};
+            world->RegisterCropBox(index,true);
+        }
+    } else {
+        // Before explicit selection, the starter workshop had priority, followed by the lowest facility ID.
+        const int home=world->m_LocalWorkshop;
+        if(home>=0 && world->m_Facilities[home].crateCount) world->RegisterCropBox(home);
+        for(int i=0;i<int(world->m_Facilities.size());++i)
+            if(world->m_Facilities[i].crateCount) world->RegisterCropBox(i);
+    }
+    if(format>=11) {
+        for(auto& npc:world->m_Residents) {
+            for(auto& item:npc.belongings) { archive(item); if(item<0) return {}; }
+            archive(npc.meals,npc.personalCrates,npc.pantry,npc.nextMeal);
+            if(!archive.good() || npc.meals<0 || npc.personalCrates<0 || npc.personalCrates>INT_MAX/12 || npc.pantry<0 || npc.pantry>npc.personalCrates*12 || !(npc.nextMeal>=0.f)) return {};
+        }
+        archive(world->m_Satiety,world->m_Fatigue,world->m_Sleeping);
+        if(!archive.good() || !(world->m_Satiety>=0 && world->m_Satiety<=100 && world->m_Fatigue>=0 && world->m_Fatigue<=100) || (world->m_Sleeping && world->m_Interior.model<0)) return {};
+        size_t count=0;
+        archive(count);
+        const size_t sites=world->m_Facilities.size()+world->m_Buildings.size();
+        if(!archive.good() || count>sites) return {};
+        for(size_t i=0;i<count;++i) {
+            int id=-1;
+            archive(id);
+            if(id<0 || size_t(id)>=sites || world->m_PlayerLockers.count(id)) return {};
+            for(auto& item:world->m_PlayerLockers[id]) { archive(item); if(!archive.good() || item<0) return {}; }
         }
     }
     if(!(input>>std::ws).eof()) return {};
