@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "phase_one_textile_limit_per_district": 14,
   "purpose": "Runtime build input; design documentation is managed in Notion.",
   "notion_source": "https://app.notion.com/p/bf736f479835828ebcc6015442184753",
   "evidence": {
@@ -29,6 +30,7 @@
     {
       "id": 1,
       "name": "공동 주거동",
+      "last_layout": 1,
       "weight": 42,
       "city_mask": 1023,
       "min_start_distance": 0,
@@ -63,6 +65,7 @@
     {
       "id": 3,
       "name": "시장·교역장",
+      "last_layout": 2,
       "weight": 16,
       "city_mask": 1023,
       "min_start_distance": 0,
@@ -284,6 +287,7 @@
     {
       "id": 16,
       "name": "국가기록원",
+      "last_layout": 3,
       "weight": 4,
       "city_mask": 1023,
       "min_start_distance": 0,
@@ -522,6 +526,7 @@
     {
       "id": 30,
       "name": "생물소재·의약품공장",
+      "last_layout": 3,
       "weight": 14,
       "city_mask": 1023,
       "min_start_distance": 0,
@@ -675,6 +680,7 @@
     {
       "id": 39,
       "name": "공공방송·재난경보국",
+      "last_layout": 3,
       "weight": 4,
       "city_mask": 1023,
       "min_start_distance": 0,

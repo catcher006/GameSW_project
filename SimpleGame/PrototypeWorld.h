@@ -23,7 +23,8 @@ class PrototypeWorld
 public:
 	void Resize(int width,int height);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight);
-	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed);
+	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed,
+        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::Rebuild);
 	~PrototypeWorld();
 	uint32_t GetWorldSeed() const { return m_WorldSeed; }
     std::array<int,2> BackgroundPilotLocation() const { return {{m_BackgroundPilotX,m_BackgroundPilotY}}; }
@@ -132,6 +133,9 @@ private:
 
 	static const int kWorldExtent = WorldContent::kMapExtent;
 	static const int kWorldSide = kWorldExtent * 2 + 1;
+    bool CompactLayout() const { return m_Layout!=WorldContent::LayoutVersion::Original; }
+    int PlayableExtentX() const { return m_Layout>=WorldContent::LayoutVersion::Rebuild?WorldContent::kRebuildExtent:CompactLayout()?WorldContent::kPlayableExtentX:kWorldExtent; }
+    int PlayableExtentY() const { return m_Layout>=WorldContent::LayoutVersion::Rebuild?WorldContent::kRebuildExtent:CompactLayout()?WorldContent::kPlayableExtentY:kWorldExtent; }
 	enum class Terrain : unsigned char { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
 	struct City { int x, y, radius, firstDistrict, districtCount; };
     struct BuildingParcel {
@@ -212,6 +216,12 @@ private:
 		int crateCount=0, storedCrops=0;
         int resourceTaken = 0;
 		float resourceReadyAt = 0.f;
+        bool formerMarket=false;
+        const char* annexRecord=nullptr;
+        const char* ResearchMaterial() const {
+            if(annexRecord) return annexRecord;
+            return formerMarket?"옛 장터의 거래·검수 장부":WorldContent::kSites[type].material;
+        }
 		unsigned architectureSeed=0;
 	};
 	struct ResourceRule { int item, stock, amount; float renewal; bool tool; };
@@ -229,7 +239,7 @@ private:
 	unsigned m_MonitorEventId=0;
 	void RecordMonitorEvent(int city, const std::string& type, const std::string& message, int district=-1);
 	int MonitoringDistrictAt(float x, float y, int city=-1) const;
-	static int MonitoringDistrictAt(const std::array<City,10>& cities, float x, float y, int city=-1);
+	static int MonitoringDistrictAt(const std::array<City,10>& cities, WorldContent::LayoutVersion layout, float x, float y, int city=-1);
 	int MonitoringCityForDistrict(int district) const;
 	static int MonitoringCityForDistrict(const std::array<City,10>& cities, int district);
 	static std::string MonitoringCityName(int firstDistrict);
@@ -407,6 +417,7 @@ private:
 	void SetDialogue(const std::string& utf8Text);
 
 	uint32_t m_WorldSeed = 0;
+    WorldContent::LayoutVersion m_Layout;
 	int m_StartX = 0, m_StartY = 0;
 	Renderer* m_Renderer = nullptr;
 	SceneGraph m_SceneGraph;

@@ -3,10 +3,15 @@
 #include <cmath>
 // Four metres per tile. Administrative bounds enclose the developable land.
 namespace WorldContent {
+enum class LayoutVersion { Original=0, Compact=1, IndividualHomes=2, PhaseOneShops=3, Rebuild=4 };
 constexpr int kMapExtent=874;
-constexpr int kReferenceSmallCitySide=250;
+// The terrain cache includes a border for neighbourhood and rendering queries.
+// The playable rectangle encloses every administrative plot and its road edges.
+constexpr int kPlayableExtentX=847, kPlayableExtentY=867;
+constexpr int kRebuildExtent=625;
+constexpr int kReferenceSmallCitySide=172;
 constexpr float kGeographyScale=3.2f*(7.f/15.f);
-constexpr float kCoastWest=-817.f,kCoastSouth=798.f;
+constexpr float kCoastWest=-597.f,kCoastSouth=579.f;
 constexpr float kCoastNorthGate=-330.f*kGeographyScale,kCoastBayHalfWidth=180.f*kGeographyScale;
 constexpr float kRiverMinX=-900.f*kGeographyScale,kRiverMaxX=850.f*kGeographyScale;
 constexpr float kCoastalSetbackMin=10.f;
@@ -30,12 +35,14 @@ inline float RiverBankSlope(float x,float bankSide) {
 
 // Matches the continuous coastal contour in SolidRect.fs. Positive values
 // are dry land. The legacy tile terrain remains the source for crossings.
-inline float CoastClearance(float x,float y) {
+inline float CoastWest(LayoutVersion v) { return v>=LayoutVersion::Rebuild?kCoastWest:-817.f; }
+inline float CoastSouth(LayoutVersion v) { return v>=LayoutVersion::Rebuild?kCoastSouth:798.f; }
+inline float CoastClearance(float x,float y, LayoutVersion version=LayoutVersion::Rebuild) {
     const float westPhase=y*.014f/kGeographyScale+.6f,southPhase=x*.012f/kGeographyScale+.6f;
     const float westSlope=.182f/kGeographyScale*std::cos(westPhase);
     const float southSlope=.192f/kGeographyScale*std::cos(southPhase);
-    const float west=(kCoastWest+13.f*std::sin(westPhase)-x)/std::sqrt(1.f+westSlope*westSlope);
-    const float south=(y-kCoastSouth-16.f*std::sin(southPhase))/std::sqrt(1.f+southSlope*southSlope);
+    const float west=(CoastWest(version)+13.f*std::sin(westPhase)-x)/std::sqrt(1.f+westSlope*westSlope);
+    const float south=(y-CoastSouth(version)-16.f*std::sin(southPhase))/std::sqrt(1.f+southSlope*southSlope);
     auto softMinimum=[](float a,float b) {
         const float overlap=(std::max)(0.f,.85f-std::abs(a-b));
         return (std::min)(a,b)-overlap*overlap/(4.f*.85f);
@@ -44,12 +51,12 @@ inline float CoastClearance(float x,float y) {
         -softMinimum(south,std::abs(x)-kCoastBayHalfWidth));
 }
 
-inline bool WithinCoast(float x,float y,float distance) {
+inline bool WithinCoast(float x,float y,float distance, LayoutVersion version=LayoutVersion::Rebuild) {
     // Reject the interior before evaluating the sinuous shoreline.
     const float reach=(std::max)(0.f,distance)*1.03f+1.f;
-    if(!((x<kCoastWest+13.f+reach && y>kCoastNorthGate-reach) ||
-         (y>kCoastSouth-16.f-reach && std::abs(x)>kCoastBayHalfWidth-reach))) return false;
-    return CoastClearance(x,y)<=distance;
+    if(!((x<CoastWest(version)+13.f+reach && y>kCoastNorthGate-reach) ||
+         (y>CoastSouth(version)-16.f-reach && std::abs(x)>kCoastBayHalfWidth-reach))) return false;
+    return CoastClearance(x,y,version)<=distance;
 }
 
 inline float CoastalDevelopmentSetback(float x,float y) {
@@ -58,29 +65,44 @@ inline float CoastalDevelopmentSetback(float x,float y) {
         1.8f*std::sin(x*.077f-y*.043f+.6f);
 }
 
-inline bool WithinCoastalSetback(float x,float y,float extra=0.f) {
-    return WithinCoast(x,y,kCoastalSetbackMin+9.f+extra) &&
-        CoastClearance(x,y)<=CoastalDevelopmentSetback(x,y)+extra;
+inline bool WithinCoastalSetback(float x,float y,float extra=0.f, LayoutVersion version=LayoutVersion::Rebuild) {
+    return WithinCoast(x,y,kCoastalSetbackMin+9.f+extra,version) &&
+        CoastClearance(x,y,version)<=CoastalDevelopmentSetback(x,y)+extra;
 }
 struct CityLayout { int x,y,halfWidth,halfHeight,districts; };
-constexpr CityLayout kCityLayout[10]={
+constexpr CityLayout kLegacyCityLayout[10]={
     {0,0,499,312,5},
     {574,-612,250,250,4}, {0,-612,250,125,2}, {717,-12,125,250,2},
     {-574,-612,250,250,4}, {-717,-12,125,250,2}, {-717,588,125,250,2},
     {574,612,250,250,4}, {-200,612,125,250,2}, {125,612,125,250,2}
 };
+constexpr CityLayout kCityLayout[10]={
+    {0,0,344,215,5},
+    {427,-447,172,172,4},
+    {0,-447,172,86,2},
+    {533,-9,86,172,2},
+    {-427,-447,172,172,4},
+    {-533,-9,86,172,2},
+    {-533,429,86,172,2},
+    {427,447,172,172,4},
+    {-149,447,86,172,2},
+    {93,447,86,172,2}
+};
+inline const CityLayout& CityAt(int city, LayoutVersion version) {
+    return version>=LayoutVersion::Rebuild?kCityLayout[city]:kLegacyCityLayout[city];
+}
 // City IDs retain their administrative identity when their plots are rotated.
 inline int ProvinceForCity(int city) {
     return city>0 && city<10 ? (city-1)/3 : -1;
 }
-inline bool CityContains(int city,float x,float y) {
-    const auto& c=kCityLayout[city];
+inline bool CityContains(int city,float x,float y, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);
     return x>c.x-c.halfWidth+1 && x<c.x+c.halfWidth-1 &&
         y>c.y-c.halfHeight+1 && y<c.y+c.halfHeight-1;
 }
 
-inline float UrbanFootprintClearance(int city,float x,float y) {
-    const auto& c=kCityLayout[city];
+inline float UrbanFootprintClearance(int city,float x,float y, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);
     const float corner=float((std::min)(c.halfWidth,c.halfHeight))*.27f;
     const float dx=std::abs(x-c.x)-c.halfWidth+corner;
     const float dy=std::abs(y-c.y)-c.halfHeight+corner;
@@ -93,8 +115,8 @@ inline float UrbanFootprintClearance(int city,float x,float y) {
         1.9f*std::sin(x*.071f-y*.057f-phase);
     return edge-setback;
 }
-inline int DistrictLocalAt(int city,float x,float y) {
-    const auto& c=kCityLayout[city];
+inline int DistrictLocalAt(int city,float x,float y, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);
     if(city==0) {
         if(y<c.y-c.halfHeight+c.halfHeight*1.2f) {
             const int col=(std::max)(0,(std::min)(2,int((x-c.x+c.halfWidth)*3/(c.halfWidth*2))));
@@ -109,8 +131,8 @@ inline int DistrictLocalAt(int city,float x,float y) {
     }
     return (x<c.x?0:1)+(y<c.y?0:2);
 }
-inline void DistrictCenter(int city,int local,int& x,int& y) {
-    const auto& c=kCityLayout[city];x=c.x;y=c.y;
+inline void DistrictCenter(int city,int local,int& x,int& y, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);x=c.x;y=c.y;
     if(city==0) {
         if(local<3) {
             x+=local==0?0:local==1?-c.halfWidth*2/3:c.halfWidth*2/3;
@@ -126,12 +148,12 @@ inline void DistrictCenter(int city,int local,int& x,int& y) {
     } else {x+=(local%2==0?-1:1)*c.halfWidth/2;y+=(local<2?-1:1)*c.halfHeight/2;}
 }
 struct RegionBounds { float minX,minY,maxX,maxY; };
-inline RegionBounds CityBounds(int city) {
-    const auto& c=kCityLayout[city];
+inline RegionBounds CityBounds(int city, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);
     return {float(c.x-c.halfWidth),float(c.y-c.halfHeight),float(c.x+c.halfWidth),float(c.y+c.halfHeight)};
 }
-inline RegionBounds DistrictBounds(int city,int local) {
-    const auto& c=kCityLayout[city];auto b=CityBounds(city);
+inline RegionBounds DistrictBounds(int city,int local, LayoutVersion version=LayoutVersion::Rebuild) {
+    const auto& c=CityAt(city,version);auto b=CityBounds(city,version);
     if(city==0) {
         const float split=b.minY+c.halfHeight*1.2f;
         if(local<3) {

@@ -342,8 +342,9 @@ struct WorldTerrainTests {
     static void Run(uint32_t seed) {
         PrototypeWorld world(nullptr,1280,720,seed);
         using Terrain=PrototypeWorld::Terrain;
-        const float mapMetres=WorldContent::TilesToMetres(float(world.kWorldSide));
-        assert(mapMetres>=6990.f && mapMetres<=7010.f);
+        const float mapMetres=WorldContent::TilesToMetres(float(world.PlayableExtentX()*2+1));
+        assert(mapMetres==5004.f && WorldContent::TilesToMetres(float(world.PlayableExtentY()*2+1))==5004.f);
+        assert(!world.CanWalk(world.PlayableExtentX()+1.f,0.f) && !world.CanWalk(0.f,-world.PlayableExtentY()-1.f));
         assert(WorldContent::kPlayerHeightMetres==1.8f);
         for(float x:{-1500.f,-400.f,0.f,400.f,1500.f}) {
             const float slope=(WorldContent::RiverCenter(x+.25f)-WorldContent::RiverCenter(x-.25f))/.5f;
@@ -355,27 +356,20 @@ struct WorldTerrainTests {
         assert(world.m_Cities.size()==10);
         assert(world.m_Cities[0].districtCount==5);
         int districts=0;
-        constexpr int previousHalfSizes[10][2]={
-            {384,240},{192,192},{96,192},{96,192},{192,192},
-            {96,192},{96,192},{192,192},{192,96},{192,96}
-        };
         for(int city=0;city<10;++city) {
             const auto& c=world.m_Cities[city];
             const auto& fixed=WorldContent::kCityLayout[city];
             assert(c.x==fixed.x && c.y==fixed.y);
             const float areaRatio=float(fixed.halfWidth*fixed.halfHeight*4)/float(WorldContent::kReferenceSmallCitySide*WorldContent::kReferenceSmallCitySide);
-            const int shortSide=(std::min)(fixed.halfWidth,fixed.halfHeight);
-            const int longSide=(std::max)(fixed.halfWidth,fixed.halfHeight);
-            const int previousShort=(std::min)(previousHalfSizes[city][0],previousHalfSizes[city][1]);
-            const int previousLong=(std::max)(previousHalfSizes[city][0],previousHalfSizes[city][1]);
-            assert(std::abs(float(shortSide)-previousShort*1.3f)<=.5f);
-            assert(std::abs(float(longSide)-previousLong*1.3f)<=.5f);
+            const auto& legacy=WorldContent::kLegacyCityLayout[city];
+            assert(std::abs(fixed.halfWidth-legacy.halfWidth*.69f)<=.51f);
+            assert(std::abs(fixed.halfHeight-legacy.halfHeight*.69f)<=.51f);
             // Region bounds round to whole four-metre cells.
             assert(std::abs(areaRatio-(city==0?10.f:c.districtCount==4?4.f:2.f))<.05f);
             districts+=c.districtCount;
             assert(c.firstDistrict>=0 && c.firstDistrict+c.districtCount<=29);
-            assert(std::abs(c.x)+fixed.halfWidth<world.kWorldExtent);
-            assert(std::abs(c.y)+fixed.halfHeight<world.kWorldExtent);
+            assert(std::abs(c.x)+fixed.halfWidth<world.PlayableExtentX());
+            assert(std::abs(c.y)+fixed.halfHeight<world.PlayableExtentY());
             assert(world.GetTerrain(c.x,c.y)==Terrain::Road || world.GetTerrain(c.x,c.y)==Terrain::Bridge);
             for(int local=0;local<c.districtCount;++local) {
                 const auto b=WorldContent::DistrictBounds(city,local);
@@ -395,18 +389,19 @@ struct WorldTerrainTests {
             assert(std::abs(first.x-second.x)>=first.halfWidth+second.halfWidth ||
                    std::abs(first.y-second.y)>=first.halfHeight+second.halfHeight);
         }
-        int urban=0;
-        for(int y=-world.kWorldExtent;y<=world.kWorldExtent;++y)
-            for(int x=-world.kWorldExtent;x<=world.kWorldExtent;++x)
+        int urban=0,urbanGround=0;
+        const int playableCells=(world.PlayableExtentX()*2+1)*(world.PlayableExtentY()*2+1);
+        for(int y=-world.PlayableExtentY();y<=world.PlayableExtentY();++y)
+            for(int x=-world.PlayableExtentX();x<=world.PlayableExtentX();++x) {
                 if(world.MonitoringDistrictAt(float(x),float(y))>=0) ++urban;
-        const float urbanCoverage=float(urban)/float(world.kWorldSide*world.kWorldSide);
-        assert(urbanCoverage>.65f && urbanCoverage<.72f);
+                const auto tile=world.GetTerrain(x,y);
+                if(tile==Terrain::Road || tile==Terrain::Bridge || tile==Terrain::Ruin || tile==Terrain::Rubble) ++urbanGround;
+            }
+        const float urbanCoverage=float(urban)/float(playableCells);
+        assert(urbanCoverage>.62f && urbanCoverage<.65f);
         std::cout<<"Urban coverage "<<urbanCoverage*100.f<<"%\n";
-        int urbanGround=0;
-        for(auto tile:world.m_Terrain)
-            if(tile==Terrain::Road || tile==Terrain::Bridge || tile==Terrain::Ruin || tile==Terrain::Rubble) ++urbanGround;
         assert(urbanGround>urban/2);
-        assert(float(urbanGround)/float(world.kWorldSide*world.kWorldSide)<.80f);
+        assert(float(urbanGround)/float(playableCells)<.80f);
         float minimumCityGap=1e20f,maximumCityGap=0.f;
         for(const auto& link:WorldContent::kCityLinks) {
             const auto& a=WorldContent::kCityLayout[link[0]];
@@ -572,11 +567,27 @@ struct WorldTerrainTests {
             }
         }
         for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
-            if(!allTypes.count(type))std::cerr<<"Missing building type "<<type<<" for seed "<<seed<<'\n';
+            assert((allTypes.count(type)!=0)==WorldContent::SiteAvailable(type,world.m_Layout));
             const int cap=WorldContent::kSiteBalance[type].maxWorld;
             if(cap>0) assert(siteCounts[type]<=cap);
         }
-        assert(allTypes.size()==40);
+        assert(allTypes.size()==35);
+        std::array<int,29> textileCounts{},marketRecords{},cropFields{};
+        for(const auto& f:world.m_Facilities) {
+            if(f.type==TypeId(FacilityType::TextileWorkshop)) ++textileCounts.at(f.district);
+            if(f.type==TypeId(FacilityType::CropProduction)) ++cropFields.at(f.district);
+            if(f.formerMarket) {
+                assert(f.type==TypeId(FacilityType::DailySupplyShop));
+                ++marketRecords.at(f.district);
+            }
+        }
+        for(const auto& b:world.m_Buildings)
+            if(b.appearance==TypeId(FacilityType::TextileWorkshop)) ++textileCounts.at(b.district);
+        for(size_t d=0;d<textileCounts.size();++d) {
+            assert(textileCounts[d]>0 && textileCounts[d]<=WorldContent::kPhaseOneTextileLimitPerDistrict);
+            assert(marketRecords[d]==1);
+            assert(cropFields[d]>0);
+        }
         assert(std::count(world.m_RailTiles.begin(),world.m_RailTiles.end(),1)>100);
         int water=0,bridges=0;
         for(int y=-extent+3;y<extent-3;y+=7)

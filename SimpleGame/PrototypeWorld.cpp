@@ -57,21 +57,20 @@ std::string MonitorQuote(const std::string& text) {
 std::string InteriorId(uint32_t seed,const char* kind,int x,int y) {
     return "interior-"+std::to_string(seed)+"-"+kind+"-"+std::to_string(x)+"-"+std::to_string(y);
 }
-const std::string& MonitoringBuildingCatalog() {
-    static const std::string catalog=[] {
-        std::ostringstream out;
-        out << '[';
-        for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
-            if(type) out << ',';
-            const int model=ModularBuildings::ForFacility(type);
-            out << "{\"typeId\":" << type << ",\"name\":" << MonitorQuote(WorldContent::kSites[type].name)
-                << ",\"category\":" << MonitorQuote(WorldContent::FacilityCategoryAt(type))
-                << ",\"modelSlug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug) << '}';
-        }
-        out << ']';
-        return out.str();
-    }();
-    return catalog;
+std::string MonitoringBuildingCatalog(WorldContent::LayoutVersion layout) {
+    std::ostringstream out;
+    out << '[';
+    const char* separator="";
+    for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
+        if(!WorldContent::SiteAvailable(type,layout)) continue;
+        const int model=ModularBuildings::ForFacility(type);
+        out << separator << "{\"typeId\":" << type << ",\"name\":" << MonitorQuote(WorldContent::kSites[type].name)
+            << ",\"category\":" << MonitorQuote(WorldContent::FacilityCategoryAt(type))
+            << ",\"modelSlug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug) << '}';
+        separator=",";
+    }
+    out << ']';
+    return out.str();
 }
 
 }
@@ -89,6 +88,7 @@ void PrototypeWorld::RecordMonitorEvent(int city,const std::string& type,const s
 }
 
 struct PrototypeWorld::MonitoringMap {
+    std::string catalog;
     std::vector<Terrain> terrain;
     std::vector<unsigned char> roads;
     std::once_flag metadataReady;
@@ -105,6 +105,8 @@ struct PrototypeWorld::MonitoringSnapshot {
     std::vector<Facility> m_Facilities;
     std::vector<BuildingParcel> m_Buildings;
     uint32_t m_WorldSeed;
+    WorldContent::LayoutVersion m_Layout;
+    int extentX,extentY;
     float m_WorldSeconds, m_PlayerX, m_PlayerY;
     int m_StartX, m_StartY, m_StartCity;
     bool m_BossDefeated;
@@ -121,6 +123,7 @@ struct PrototypeWorld::MonitoringSnapshot {
 PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() const {
     if(!m_MonitorMap) {
         auto map=std::make_shared<MonitoringMap>();
+        map->catalog=MonitoringBuildingCatalog(m_Layout);
         map->terrain=m_Terrain;
         map->roads=m_RoadClasses;
         m_MonitorMap=std::move(map);
@@ -128,7 +131,8 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
     const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
-        m_WorldSeed,m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,
+        m_WorldSeed,m_Layout,PlayableExtentX(),PlayableExtentY(),
+        m_WorldSeconds,m_PlayerX,m_PlayerY,m_StartX,m_StartY,m_StartCity,m_BossDefeated,
         MonitoringDistrictAt(float(m_GuardHome[0]),float(m_GuardHome[1]),m_StartCity),m_Interior,
         m_PlayerFloor,m_PlayerElevation,timestamp};
 }
@@ -145,7 +149,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         << ",\"referencePlayerHeightMeters\":" << WorldContent::kPlayerHeightMetres
         << ",\"worldSeed\":" << m_WorldSeed << ",\"worldSeconds\":" << m_WorldSeconds
         << ",\"counts\":{\"npcs\":" << m_Residents.size() << ",\"monsters\":" << ((m_BossDefeated?0:1)+int(machineDistrict>=0)) << "},\"player\":{\"position\":{\"x\":" << m_PlayerX << ",\"y\":" << m_PlayerY << "},\"districtId\":";
-    const int playerDistrict=MonitoringDistrictAt(m_Cities,m_PlayerX,m_PlayerY);
+    const int playerDistrict=MonitoringDistrictAt(m_Cities,m_Layout,m_PlayerX,m_PlayerY);
     const int playerCity=MonitoringCityForDistrict(m_Cities,playerDistrict);
     out << (playerDistrict<0?"null":MonitorQuote("district-"+std::to_string(playerDistrict))) << ",\"cityId\":"
         << (playerCity<0?"null":MonitorQuote("city-"+std::to_string(playerCity))) << ",\"interiorId\":"
@@ -158,7 +162,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         const auto& v=m_Villages[i]; int count=0,trust=0;
         for(const auto& n:m_Residents) if(n.village==int(i)) {++count;trust+=n.relationship;}
         const float average=count?float(trust)/count:0.f;
-        const auto cityBounds=WorldContent::CityBounds(int(i));
+        const auto cityBounds=WorldContent::CityBounds(int(i),m_Layout);
         out << "{\"id\":" << MonitorQuote("city-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(MonitoringCityName(m_Cities[i].firstDistrict))
             << ",\"mood\":" << MonitorQuote(average>=18?"우호":average< -12?"경계":"중립")
             << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
@@ -173,22 +177,22 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
     }
     out << "],\"districts\":[";
     bool firstDistrict=true;
-    const int bossDistrict=MonitoringDistrictAt(m_Cities,float(m_StartX+16),float(m_StartY),m_StartCity);
+    const int bossDistrict=MonitoringDistrictAt(m_Cities,m_Layout,float(m_StartX+16),float(m_StartY),m_StartCity);
     static const char* stages[]={"\"폐허\"","\"안정화\"","\"복구\"","\"고도화\""};
     for(size_t city=0;city<m_Cities.size();++city) {
         const auto& c=m_Cities[city];
         for(int d=c.firstDistrict;d<c.firstDistrict+c.districtCount;++d) {
             if(!firstDistrict) out << ',';firstDistrict=false;
             int people=0,trust=0,hostile=0,buildings=0,facilities=0;int stageCounts[4]={};
-            for(const auto& n:m_Residents) if(n.village==int(city) && MonitoringDistrictAt(m_Cities,n.worldX,n.worldY,n.village)==d) {
+            for(const auto& n:m_Residents) if(n.village==int(city) && MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village)==d) {
                 ++people;trust+=n.relationship;if(n.relationship< -45) ++hostile;
             }
             for(const auto& b:m_Buildings) if(b.district==d) {++buildings;++stageCounts[int(b.developmentStage)];}
             for(const auto& f:m_Facilities) if(f.district==d) {++facilities;++stageCounts[int(f.developmentStage)];}
             int dominant=0;for(int j=1;j<4;++j) if(stageCounts[j]>stageCounts[dominant]) dominant=j;
             const float average=people?float(trust)/people:0.f;
-            int districtX,districtY;WorldContent::DistrictCenter(int(city),d-c.firstDistrict,districtX,districtY);
-            const auto districtBounds=WorldContent::DistrictBounds(int(city),d-c.firstDistrict);
+            int districtX,districtY;WorldContent::DistrictCenter(int(city),d-c.firstDistrict,districtX,districtY,m_Layout);
+            const auto districtBounds=WorldContent::DistrictBounds(int(city),d-c.firstDistrict,m_Layout);
             out << "{\"id\":" << MonitorQuote("district-"+std::to_string(d)) << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(city))
                 << ",\"name\":" << MonitorQuote(DistrictName(d)) << ",\"npcCount\":" << people
                 << ",\"position\":{\"x\":" << districtX << ",\"y\":" << districtY << '}'
@@ -206,7 +210,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         if(i) out << ','; const auto& n=m_Residents[i];
         out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(names[i%12])
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
-            << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
+            << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
             << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
             << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
             << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
@@ -222,7 +226,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(e.district))
             << ",\"time\":" << e.time << ",\"type\":" << MonitorQuote(e.type) << ",\"message\":" << MonitorQuote(e.message) << '}';
     }
-    out << "],\"developerMode\":true,\"buildingCatalog\":" << MonitoringBuildingCatalog() << ",\"features\":[";
+    out << "],\"developerMode\":true,\"buildingCatalog\":" << map->catalog << ",\"features\":[";
     for(size_t i=0;i<map->featureMetadata.size();++i) {
         if(i) out << ',';
         out << map->featureMetadata[i];
@@ -307,7 +311,7 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
             const int model=ModularBuildings::ForFacility(f.type);
             const auto access=WorldContent::FacilityAccessOffset(f.type);
             features.push_back(prefix("facility-"+std::to_string(i),f.district,f.x,f.y,"facility",FacilityName(f,m_WorldSeed),info.name,WorldContent::FacilityCategoryAt(f.type),FacilityAddress(f,map->roads))
-                +",\"typeId\":"+std::to_string(f.type)+",\"researchMaterial\":"+MonitorQuote(info.material)
+                +",\"typeId\":"+std::to_string(f.type)+",\"researchMaterial\":"+MonitorQuote(f.ResearchMaterial())
                 +",\"physicalSizeMeters\":{\"width\":"+std::to_string(dimensions.lengthMeters)
                 +",\"depth\":"+std::to_string(dimensions.widthMeters)+",\"height\":"+std::to_string(dimensions.heightMeters)+"}"
                 +",\"resourceType\":"+std::to_string(rule.ruinResource)+",\"resourceStock\":"+std::to_string(rule.ruinStock)
@@ -334,7 +338,7 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
         }
     }
     {
-        const int step=4,side=(kWorldSide+step-1)/step;
+        const int step=4,columns=(extentX*2+step)/step,rows=(extentY*2+step)/step;
         const char* symbols="rbuqcwfam"; // Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain
         auto tileAt=[this](int x,int y) {
             if(x<=-kWorldExtent+2 || x>=kWorldExtent-2 || y<=-kWorldExtent+2 || y>=kWorldExtent-2)
@@ -342,16 +346,16 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
             return map->terrain[(y+kWorldExtent)*kWorldSide+x+kWorldExtent];
         };
         std::ostringstream terrain;
-        terrain << "{\"minX\":" << -kWorldExtent << ",\"minY\":" << -kWorldExtent << ",\"maxX\":" << kWorldExtent
-            << ",\"maxY\":" << kWorldExtent << ",\"step\":" << step << ",\"rows\":[";
-        for(int row=0;row<side;++row) {
+        terrain << "{\"minX\":" << -extentX << ",\"minY\":" << -extentY << ",\"maxX\":" << extentX
+            << ",\"maxY\":" << extentY << ",\"step\":" << step << ",\"rows\":[";
+        for(int row=0;row<rows;++row) {
             if(row) terrain << ',';std::string cells;
-            for(int col=0;col<side;++col) {
-                Terrain tile=tileAt(col*step-kWorldExtent,row*step-kWorldExtent);
+            for(int col=0;col<columns;++col) {
+                Terrain tile=tileAt(col*step-extentX,row*step-extentY);
                 // Preserve narrow roads and bridges in the overview instead of skipping them.
                 for(int dy=0;dy<step;++dy) for(int dx=0;dx<step;++dx) {
-                    const int x=col*step+dx-kWorldExtent,y=row*step+dy-kWorldExtent;
-                    if(x>kWorldExtent||y>kWorldExtent) continue;
+                    const int x=col*step+dx-extentX,y=row*step+dy-extentY;
+                    if(x>extentX||y>extentY) continue;
                     const Terrain t=tileAt(x,y);
                     if(t==Terrain::Bridge) tile=t;
                     else if(t==Terrain::Road && tile!=Terrain::Bridge) tile=t;
@@ -568,8 +572,8 @@ namespace
 PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight)
     : PrototypeWorld(renderer,windowWidth,windowHeight,NewWorldSeed()) {}
 
-PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed)
-	: m_WorldSeed(seed), m_Renderer(renderer), m_WindowWidth(windowWidth), m_WindowHeight(windowHeight)
+PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed, WorldContent::LayoutVersion layout)
+	: m_WorldSeed(seed), m_Layout(layout), m_Renderer(renderer), m_WindowWidth(windowWidth), m_WindowHeight(windowHeight)
 {
 	InitializeExploration();
     InitializeBackgroundPilot();
@@ -1423,6 +1427,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     const float entryDistance=m_PlayerMotion==PlayerMotion::Run?.18f:.12f;
     const float entryBlend=(std::min)(1.f,m_PlayerEntryDistance/entryDistance);
     m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
+    m_Renderer->SetWorldLayout(m_Layout);
     m_Renderer->BeginFrame(elapsedSeconds);
     m_Renderer->SetWorldLight(DayLighting::At(DayLighting::Wrap(14.f+m_WorldSeconds*.02f)));
     const auto setupDone=profile?Clock::now():started;
@@ -1513,7 +1518,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             const auto ground=GetTerrain(ax,ay);
             sameGround+=openLot?IsOpenLotGround(ax,ay,ground):ground==terrain;
         }
-        const bool coastal=photo && WorldContent::WithinCoast(x,y,26.f);
+        const bool coastal=photo && WorldContent::WithinCoast(x,y,26.f,m_Layout);
         const float riverClearance=RiverBankClearance(x,y);
         const bool riverWalk=photo && riverClearance>2.55f && riverClearance<4.f &&
             MonitoringDistrictAt(x,y)>=0;
@@ -1525,7 +1530,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             threshold=.915f-.017f*sameGround-.045f*exposed+(coastal?.045f:0.f);
         } else if(rock) threshold=.60f;
         if(prominence<=threshold || riverWalk ||
-           (photo && (WorldContent::WithinCoast(x,y,field?5.5f:1.4f) || riverClearance<.9f))) {
+           (photo && (WorldContent::WithinCoast(x,y,field?5.5f:1.4f,m_Layout) || riverClearance<.9f))) {
             if(cached) *cached=TerrainDecorationState::Absent;
             continue;
         }
@@ -1755,7 +1760,7 @@ void PrototypeWorld::ReserveRiverRoadEnds()
             bool reserved=false;
             for(int dx=0;dx<breadth;++dx) {
                 if(!IsRiverWater(float(x+dx),float(y)) &&
-                    !WorldContent::WithinCoast(float(x+dx),float(y),5.f)) continue;
+                    !WorldContent::WithinCoast(float(x+dx),float(y),5.f,m_Layout)) continue;
                 reserved=true;
                 break;
             }
@@ -1802,18 +1807,18 @@ PrototypeWorld::Terrain PrototypeWorld::GetBaseTerrain(int x, int y) const
     const float riverWidth=RiverHalfWidthAt(x);
     if(x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX && riverDistance<riverWidth)
         return Terrain::Water;
-    if(WorldContent::WithinCoast(float(x),float(y),0.f)) return Terrain::Water;
+    if(WorldContent::WithinCoast(float(x),float(y),0.f,m_Layout)) return Terrain::Water;
     // Riparian ground remains unbuilt even where it cuts through a city.
     if(x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX && riverDistance<riverWidth+3.5f)
         return Terrain::Field;
     // Keep beach ground clear of dense vegetation, with the city set farther back.
-    if(WorldContent::WithinCoast(float(x),float(y),6.f)) return Terrain::Field;
-    if(!WorldContent::WithinCoastalSetback(float(x),float(y)))
+    if(WorldContent::WithinCoast(float(x),float(y),6.f,m_Layout)) return Terrain::Field;
+    if(!WorldContent::WithinCoastalSetback(float(x),float(y),0.f,m_Layout))
     {
         for(int cityIndex=0;cityIndex<int(m_Cities.size());++cityIndex)
         {
-            if(!WorldContent::CityContains(cityIndex,float(x),float(y)) ||
-               WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y))<0.f) continue;
+            if(!WorldContent::CityContains(cityIndex,float(x),float(y),m_Layout) ||
+               WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y),m_Layout)<0.f) continue;
             const City& city=m_Cities[cityIndex];
             const int dx=x-city.x,dy=y-city.y;
             const float radial=hypotf(float(dx),float(dy))/float(city.radius);
@@ -2057,8 +2062,10 @@ std::wstring PrototypeWorld::GetInteractionPrompt() const
 
 bool PrototypeWorld::CanWalk(float x,float y,const InteriorTarget* doorway) const
 {
+    if(CompactLayout() && (std::abs(x)>PlayableExtentX()+.5f ||
+                           std::abs(y)>PlayableExtentY()+.5f)) return false;
     // Sea edges are rendered continuously between legacy terrain cells.
-    if(WorldContent::WithinCoast(x,y,0.f)) return false;
+    if(WorldContent::WithinCoast(x,y,0.f,m_Layout)) return false;
     const float radius=WorldContent::MetresToTiles(.3f);
     for(int ix=int(floorf(x-radius+0.5f));ix<=int(floorf(x+radius+0.5f));++ix)
         for(int iy=int(floorf(y-radius+0.5f));iy<=int(floorf(y+radius+0.5f));++iy)
@@ -2192,11 +2199,11 @@ void PrototypeWorld::InitializeBlockGround() {
         if(m_BlockGround[cell] || (ground!=Terrain::Ruin && ground!=Terrain::Rubble)) return;
         const int district=MonitoringDistrictAt(float(x),float(y));
         const bool outskirts=district>=0 &&
-            WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))<12.f;
+            WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y),m_Layout)<12.f;
         const float clearing=sinf(x*.093f+y*.064f+clearingPhase)+
             .62f*sinf(x*.155f-y*.086f-clearingPhase);
         // Keep the paved urban edge close to actual buildings and entrances.
-        const bool coastal=WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin);
+        const bool coastal=WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin,m_Layout);
         const bool riverside=RiverBankClearance(float(x),float(y))<kRiverYardMargin;
         if((outskirts || coastal || riverside || clearing>.24f) && !servesFrontage(x,y,clearing<.46f?2:1)) return;
         m_BlockGround[cell]=1;
@@ -2235,10 +2242,10 @@ void PrototypeWorld::InitializeBlockAlleys() {
         eligible[cell]=WalkableLot;
         if(m_BuildingAccess[cell] || m_FacilityAccess[cell]) eligible[cell]|=ReadyPath;
         else if(IsOpenLotGround(x,y,terrain) &&
-            !WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin) &&
+            !WorldContent::WithinCoastalSetback(float(x),float(y),kCoastalYardMargin,m_Layout) &&
             RiverBankClearance(float(x),float(y))>=kRiverYardMargin) {
             const int district=MonitoringDistrictAt(float(x),float(y));
-            if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))>=4.f)
+            if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y),m_Layout)>=4.f)
                 eligible[cell]|=OpenGround;
         }
     }
@@ -2829,8 +2836,8 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
         const float minY=m_CameraY+(lo-delta)*.5f,maxY=m_CameraY+(hi+delta)*.5f;
         constexpr float shoreMargin=4.f;
         const auto viewMeetsCoast=[&](float margin){
-            return (minX<WorldContent::kCoastWest+13.f+margin && maxY>WorldContent::kCoastNorthGate-margin) ||
-                (maxY>WorldContent::kCoastSouth-16.f-margin &&
+            return (minX<WorldContent::CoastWest(m_Layout)+13.f+margin && maxY>WorldContent::kCoastNorthGate-margin) ||
+                (maxY>WorldContent::CoastSouth(m_Layout)-16.f-margin &&
                  (minX< -WorldContent::kCoastBayHalfWidth+margin || maxX>WorldContent::kCoastBayHalfWidth-margin));
         };
         const float corners[]={-halfWidth,-halfHeight,halfWidth,-halfHeight,
@@ -3394,7 +3401,7 @@ void PrototypeWorld::DrawTerrainDecoration(float worldX,float worldY,float sx,fl
         }
         else if(terrain==Terrain::Mountain)
         {
-            const bool coastal=WorldContent::WithinCoast(worldX,worldY,26.f);
+            const bool coastal=WorldContent::WithinCoast(worldX,worldY,26.f,m_Layout);
             const float scale=size>.84f && !coastal?.82f+size*.36f:.32f+size*.51f;
             prop(23,0,79.f*scale,58.f*scale,.36f);
         }
@@ -3691,7 +3698,7 @@ bool PrototypeWorld::StreetPropAt(int x,int y,
         (choice<.69f?2:3);
     if(spec.futureKind==2) {
         const int district=MonitoringDistrictAt(float(x),float(y));
-        if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y))>=12.f)
+        if(district>=0 && WorldContent::UrbanFootprintClearance(MonitoringCityForDistrict(district),float(x),float(y),m_Layout)>=12.f)
             spec.futureKind=avenue && choice<.65f?1:3;
     }
     const float lengths[]={.12f,.1f,.5f,.22f},breadths[]={.12f,.1f,.23f,.2f};

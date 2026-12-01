@@ -78,16 +78,16 @@ int PrototypeWorld::MonitoringCityForDistrict(const std::array<City,10>& cities,
 }
 
 int PrototypeWorld::MonitoringDistrictAt(float x,float y,int city) const {
-    return MonitoringDistrictAt(m_Cities,x,y,city);
+    return MonitoringDistrictAt(m_Cities,m_Layout,x,y,city);
 }
 
-int PrototypeWorld::MonitoringDistrictAt(const std::array<City,10>& cities,float x,float y,int city) {
+int PrototypeWorld::MonitoringDistrictAt(const std::array<City,10>& cities,WorldContent::LayoutVersion m_Layout,float x,float y,int city) {
     if(city<0) {
         for(int i=0;i<int(cities.size());++i)
-            if(WorldContent::CityContains(i,x,y)) {city=i;break;}
+            if(WorldContent::CityContains(i,x,y,m_Layout)) {city=i;break;}
     }
     if(city<0 || city>=int(cities.size())) return -1;
-    return cities[city].firstDistrict+WorldContent::DistrictLocalAt(city,x,y);
+    return cities[city].firstDistrict+WorldContent::DistrictLocalAt(city,x,y,m_Layout);
 }
 
 std::string PrototypeWorld::FacilityAddress(const Facility& site) const
@@ -148,6 +148,7 @@ std::string PrototypeWorld::FacilityName(const Facility& site,uint32_t seed)
     if(site.type>=TypeId(FacilityType::CityAdministrationHall) && site.type<=TypeId(FacilityType::PeacetimeGarrison))
         return std::string(*place.city?place.city:place.province)+" "+typeName;
     std::string result=std::string(place.stem)+" "+brands[variant%12]+" "+typeName;
+    if(site.formerMarket) result+=" (옛 장터)";
     if(site.type==TypeId(FacilityType::DetachedResidence) || site.type==TypeId(FacilityType::SharedResidence))
         result+=" "+std::to_string(site.number/2)+"동";
     return result;
@@ -187,7 +188,7 @@ void PrototypeWorld::InitializeExploration()
     // Regional placement changes independently of physical road and asset sizes.
     for(int city=0;city<10;++city)
     {
-        const auto& layout=WorldContent::kCityLayout[city];
+        const auto& layout=WorldContent::CityAt(city,m_Layout);
         m_Cities[city]={layout.x,layout.y,(std::max)(layout.halfWidth,layout.halfHeight),kCityFirstDistrict[city],layout.districts};
     }
     m_StartCity=int(WorldHash(m_WorldSeed^0x5191u)%10);
@@ -202,11 +203,11 @@ void PrototypeWorld::InitializeExploration()
     std::array<StreetGrid,10> cityStreets;
     std::array<StreetGrid,10> arterialAxes;
     for(int city=0;city<10;++city) {
-        const auto& layout=WorldContent::kCityLayout[city];
+        const auto& layout=WorldContent::CityAt(city,m_Layout);
         arterialAxes[city].x.push_back(layout.x);
         arterialAxes[city].y.push_back(layout.y);
         for(int district=0;district<layout.districts;++district) {
-            int x,y;WorldContent::DistrictCenter(city,district,x,y);
+            int x,y;WorldContent::DistrictCenter(city,district,x,y,m_Layout);
             arterialAxes[city].x.push_back(x);
             arterialAxes[city].y.push_back(y);
         }
@@ -221,7 +222,7 @@ void PrototypeWorld::InitializeExploration()
     };
     for(int link=0;link<linkCount;++link) {
         const int from=WorldContent::kCityLinks[link][0],to=WorldContent::kCityLinks[link][1];
-        const auto a=WorldContent::CityBounds(from),b=WorldContent::CityBounds(to);
+        const auto a=WorldContent::CityBounds(from,m_Layout),b=WorldContent::CityBounds(to,m_Layout);
         const bool separateX=a.maxX<b.minX || b.maxX<a.minX;
         const bool separateY=a.maxY<b.minY || b.maxY<a.minY;
         const float inset=separateX && separateY?2.f:32.f;
@@ -265,7 +266,7 @@ void PrototypeWorld::InitializeExploration()
         return lines;
     };
     for(int city=0;city<10;++city) {
-        const auto& layout=WorldContent::kCityLayout[city];
+        const auto& layout=WorldContent::CityAt(city,m_Layout);
         cityStreets[city].x=makeLines(layout.x,layout.halfWidth,city,0);
         cityStreets[city].y=makeLines(layout.y,layout.halfHeight,city,1);
     }
@@ -280,8 +281,8 @@ void PrototypeWorld::InitializeExploration()
         for(int local=0;local<c.districtCount;++local)
         {
             const int district=c.firstDistrict+local;
-            int cx,cy;WorldContent::DistrictCenter(city,local,cx,cy);
-            const auto bounds=WorldContent::DistrictBounds(city,local);
+            int cx,cy;WorldContent::DistrictCenter(city,local,cx,cy,m_Layout);
+            const auto bounds=WorldContent::DistrictBounds(city,local,m_Layout);
             auto& d=centers[district];d.x=cx;d.y=cy;
             auto splitAxis=[](const std::vector<int>& lines,float low,float high,
                 std::vector<int>& streets,std::vector<int>& blocks) {
@@ -314,7 +315,7 @@ void PrototypeWorld::InitializeExploration()
     {
         if(std::abs(x)>=kExtent-width-1 || std::abs(y)>=kExtent-width-1) return false;
         // A crossing can span a river. The current regional links do not cross open sea.
-        if(WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(width+.5f))) return false;
+        if(WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(width+.5f),m_Layout)) return false;
         if(!crossing)
             for(int oy=-width;oy<=width;++oy) for(int ox=-width;ox<=width;++ox)
                 if(GetBaseTerrain(x+ox,y+oy)==Terrain::Water) return false;
@@ -411,18 +412,18 @@ void PrototypeWorld::InitializeExploration()
             const float footprint=1.42f*(width+.5f);
             // Leave room for a planted verge. Narrow side streets recede first.
             const float coastVerge=width==1?4.f:1.5f;
-            return WorldContent::UrbanFootprintClearance(city,float(x),float(y))>=footprint &&
-                !WorldContent::WithinCoastalSetback(float(x),float(y),footprint+coastVerge);
+            return WorldContent::UrbanFootprintClearance(city,float(x),float(y),m_Layout)>=footprint &&
+                !WorldContent::WithinCoastalSetback(float(x),float(y),footprint+coastVerge,m_Layout);
         };
         auto districtAt=[&](int x,int y) {
-            return WorldContent::CityContains(city,float(x),float(y)) ?
-                c.firstDistrict+WorldContent::DistrictLocalAt(city,float(x),float(y)) : -1;
+            return WorldContent::CityContains(city,float(x),float(y),m_Layout) ?
+                c.firstDistrict+WorldContent::DistrictLocalAt(city,float(x),float(y),m_Layout) : -1;
         };
         for(int district=c.firstDistrict;district<c.firstDistrict+c.districtCount;++district)
         {
             const DistrictCenter& d=centers[district];
             route(c.x,c.y,d.x,d.y,5000+district,3,false);
-            const auto bounds=WorldContent::DistrictBounds(city,district-c.firstDistrict);
+            const auto bounds=WorldContent::DistrictBounds(city,district-c.firstDistrict,m_Layout);
             auto layStreet=[&](int line,int lo,int hi,int width,bool alongX) {
                 int first=lo;
                 for(int along=lo;along<=hi;++along) {
@@ -575,7 +576,7 @@ void PrototypeWorld::InitializeExploration()
             for(int x=-kExtent+4;x<kExtent-4;++x)
             {
                 const int cell=(y+kExtent)*kSide+x+kExtent;
-                if(m_Terrain[cell]!=Terrain::Water || WorldContent::WithinCoast(float(x),float(y),.75f)) continue;
+                if(m_Terrain[cell]!=Terrain::Water || WorldContent::WithinCoast(float(x),float(y),.75f,m_Layout)) continue;
                 const bool left=m_Terrain[cell-1]==Terrain::Bridge;
                 const bool right=m_Terrain[cell+1]==Terrain::Bridge;
                 const bool up=m_Terrain[cell-kSide]==Terrain::Bridge;
@@ -600,6 +601,9 @@ void PrototypeWorld::InitializeExploration()
     }
     // Reserve authored footprints after geography, roads and crossings exist.
     std::array<int,WorldContent::kSiteTypeCount> counts={};
+    const bool phaseOne=m_Layout>=WorldContent::LayoutVersion::PhaseOneShops;
+    const int textile=TypeId(FacilityType::TextileWorkshop),supply=TypeId(FacilityType::DailySupplyShop);
+    std::array<int,29> textileCount{},supplyCount{};
     std::vector<unsigned char> occupied(kSide*kSide,0);
     auto eligible=[&](int type,int x,int y,int city)
     {
@@ -613,7 +617,7 @@ void PrototypeWorld::InitializeExploration()
         switch(rule.affinity)
         {
         case WorldContent::CoastalSite:
-            return WorldContent::WithinCoast(float(x),float(y),75.f);
+            return WorldContent::WithinCoast(float(x),float(y),75.f,m_Layout);
         case WorldContent::RiverSite:
             return x>WorldContent::kRiverMinX && x<WorldContent::kRiverMaxX &&
                 fabsf(float(y)-RiverCenterAt(x))<RiverHalfWidthAt(x)+75.f;
@@ -634,8 +638,8 @@ void PrototypeWorld::InitializeExploration()
         const auto box=WorldContent::FacilityReservation(type);
         const int radius=(std::max)((std::max)(-box.x0,box.x1),(std::max)(-box.y0,box.y1));
         if(std::abs(x)>=kExtent-radius-1 || std::abs(y)>=kExtent-radius-1 ||
-           WorldContent::UrbanFootprintClearance(city,float(x),float(y))<radius+.5f ||
-           WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(radius+.5f))) return false;
+           WorldContent::UrbanFootprintClearance(city,float(x),float(y),m_Layout)<radius+.5f ||
+           WorldContent::WithinCoastalSetback(float(x),float(y),1.42f*(radius+.5f),m_Layout)) return false;
         for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
         {
             const int cell=(y+dy+kExtent)*kSide+x+dx+kExtent;
@@ -650,8 +654,20 @@ void PrototypeWorld::InitializeExploration()
     auto place=[&](int type,int x,int y,int city,int number)
     {
         const int district=MonitoringDistrictAt(float(x),float(y),city);
+        if(phaseOne && type==textile && textileCount[district]>=WorldContent::kPhaseOneTextileLimitPerDistrict)
+            return false;
         m_Facilities.push_back({x,y,district,number,type});
         Facility& site=m_Facilities.back();
+        if(m_Layout>=WorldContent::LayoutVersion::Rebuild) {
+            if(type==TypeId(FacilityType::HealthCenter)) site.annexRecord="약품 보관실 · 의약품 제조 기록";
+            if(type==TypeId(FacilityType::EducationArchive)) site.annexRecord="기록실 · 보존 문서와 영어 학습서";
+            if(type==TypeId(FacilityType::TelecomExchangeControlStation)) site.annexRecord="송출실 · 재난 방송 기록과 모스 부호표";
+        }
+        if(type==textile) ++textileCount[district];
+        if(type==supply) {
+            site.formerMarket=phaseOne && supplyCount[district]==0;
+            ++supplyCount[district];
+        }
         site.architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u)^unsigned(type*83492791u));
         const unsigned signRoll=site.architectureSeed%100;
         site.signCondition=signRoll<WorldContent::kReadableSignPercent?SignCondition::Readable:
@@ -661,6 +677,7 @@ void PrototypeWorld::InitializeExploration()
         const auto box=WorldContent::FacilityReservation(type);
         for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
             occupied[(y+dy+kExtent)*kSide+x+dx+kExtent]=1;
+        return true;
     };
     auto findLot=[&](int type,int city,int cx,int cy,int limit,int step,bool honorAffinity,int district,int number)
     {
@@ -669,8 +686,7 @@ void PrototypeWorld::InitializeExploration()
             if((honorAffinity && !eligible(type,x,y,city)) ||
                (district>=0 && MonitoringDistrictAt(float(x),float(y),city)!=district) ||
                !fits(x,y,city,type)) return false;
-            place(type,x,y,city,number);
-            return true;
+            return place(type,x,y,city,number);
         };
         if(tryLot(cx,cy)) return true;
         for(int r=step;r<=limit;r+=step) {
@@ -699,7 +715,7 @@ void PrototypeWorld::InitializeExploration()
     };
     std::stable_sort(types.begin(),types.end(),[&](int a,int b){return area(a)>area(b);});
     for(int type:types) {
-        if(counts[type]) continue;
+        if(counts[type] || !WorldContent::SiteAvailable(type,m_Layout)) continue;
         const int offset=int(WorldHash(m_WorldSeed^unsigned(type*1009u))%m_Cities.size());
         for(bool honorAffinity:{true,false}) {
             for(int n=0;n<int(m_Cities.size()) && !counts[type];++n) {
@@ -724,6 +740,7 @@ void PrototypeWorld::InitializeExploration()
         const City& c=m_Cities[city];
         int hubX=c.x,hubY=c.y;
         for(int type:communityTypes) {
+            if(!WorldContent::SiteAvailable(type,m_Layout)) continue;
             const auto nearby=std::find_if(m_Facilities.begin(),m_Facilities.end(),[&](const Facility& site) {
                 return site.type==type && MonitoringCityForDistrict(site.district)==city &&
                     std::abs(site.x-hubX)<=32 && std::abs(site.y-hubY)<=32;
@@ -743,6 +760,12 @@ void PrototypeWorld::InitializeExploration()
         for(int local=0;local<c.districtCount;++local) {
             const int district=c.firstDistrict+local;
             const DistrictCenter& d=centers[district];
+            if(phaseOne) {
+                for(int type:{textile,supply}) {
+                    if((type==textile?textileCount[district]:supplyCount[district])==0)
+                        findLot(type,city,d.x,d.y,c.radius,1,false,district,1800+type*2);
+                }
+            }
             int slot=0;
             for(int y:d.blocksY) for(int x:d.blocksX) {
                 ++slot;
@@ -762,11 +785,27 @@ void PrototypeWorld::InitializeExploration()
                 for(int type:types) {
                     roll-=weights[type];
                     if(roll>=0) continue;
+                    // Retired types leave a vacant lot instead of increasing other building quotas.
+                    if(!WorldContent::SiteAvailable(type,m_Layout)) break;
                     const auto box=WorldContent::FacilityReservation(type);
                     place(type,x-(box.x0+box.x1)/2,y-(box.y0+box.y1)/2,city,2000+slot*2+(y>=d.y?1:0));
                     break;
                 }
             }
+        }
+    }
+
+    // Small districts can run out of random field lots. Their residents still need
+    // a renewable crop source within their own daily walking area.
+    if(m_Layout>=WorldContent::LayoutVersion::Rebuild) {
+        const int crop=TypeId(FacilityType::CropProduction);
+        for(int district=0;district<int(centers.size());++district) {
+            const bool hasField=std::any_of(m_Facilities.begin(),m_Facilities.end(),[&](const auto& site) {
+                return site.type==crop && site.district==district;
+            });
+            if(hasField) continue;
+            const int city=MonitoringCityForDistrict(district);
+            findLot(crop,city,centers[district].x,centers[district].y,m_Cities[city].radius,1,false,district,1850);
         }
     }
 
@@ -826,7 +865,7 @@ void PrototypeWorld::InitializeExploration()
                     const int gx=doorX+nx-radius,gy=doorY+ny-radius;
                     if(std::abs(gx)>=kExtent-3 || std::abs(gy)>=kExtent-3) continue;
                     const int global=(gy+kExtent)*kSide+gx+kExtent;
-                    if(blocked[global] || WorldContent::WithinCoastalSetback(float(gx),float(gy),.75f) ||
+                    if(blocked[global] || WorldContent::WithinCoastalSetback(float(gx),float(gy),.75f,m_Layout) ||
                        (!allowWater && m_Terrain[global]==Terrain::Mountain) ||
                        (!allowWater && (m_Terrain[global]==Terrain::Water ||
                         IsRiverWater(float(gx)-0.50f,float(gy)-0.50f) ||
@@ -905,15 +944,15 @@ void PrototypeWorld::InitializeExploration()
             for(int x=city.x-city.radius;x<=city.x+city.radius;++x)
             {
                 if(std::abs(x)>=kExtent-5 || std::abs(y)>=kExtent-5 ||
-                   !WorldContent::CityContains(cityIndex,float(x),float(y)) || GetTerrain(x,y)!=Terrain::Ruin) continue;
-                if(WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y))<2.f ||
-                   WorldContent::WithinCoastalSetback(float(x),float(y),3.f)) continue;
+                   !WorldContent::CityContains(cityIndex,float(x),float(y),m_Layout) || GetTerrain(x,y)!=Terrain::Ruin) continue;
+                if(WorldContent::UrbanFootprintClearance(cityIndex,float(x),float(y),m_Layout)<2.f ||
+                   WorldContent::WithinCoastalSetback(float(x),float(y),3.f,m_Layout)) continue;
                 const float prominence=Noise(x,y,390);
                 const int zone=UrbanZoneAt(x,y,cityIndex);
                 const float radialDistance=float((x-city.x)*(x-city.x)+(y-city.y)*(y-city.y))/float(city.radius*city.radius);
                 const float density=zone==1?.43f:zone==2?.65f:.50f;
-                const float fringe=WorldContent::WithinCoast(float(x),float(y),36.f)?
-                    (36.f-WorldContent::CoastClearance(float(x),float(y)))*.006f:0.f;
+                const float fringe=WorldContent::WithinCoast(float(x),float(y),36.f,m_Layout)?
+                    (36.f-WorldContent::CoastClearance(float(x),float(y),m_Layout))*.006f:0.f;
                 if(prominence<density+radialDistance*.08f+fringe) continue;
                 bool landmark=true;
                 for(int oy=-1;oy<=1 && landmark;++oy)
@@ -923,7 +962,7 @@ void PrototypeWorld::InitializeExploration()
                         {landmark=false;break;}
                 if(!landmark) continue;
                 int facingX=0,facingY=0,distance=0;
-                const int localDistrict=WorldContent::DistrictLocalAt(cityIndex,float(x),float(y));
+                const int localDistrict=WorldContent::DistrictLocalAt(cityIndex,float(x),float(y),m_Layout);
                 // 0 residential, 1 commercial, 2 industrial, 3 riverfront.
                 const float choice=Noise(x,y,96);
                 FacilityType type;
@@ -938,6 +977,7 @@ void PrototypeWorld::InitializeExploration()
                 else type=choice<.50f?FacilityType::DetachedResidence:
                     choice<.76f?FacilityType::PublicWash:FacilityType::DailySupplyShop;
                 const int appearance=TypeId(type);
+                if(!WorldContent::SiteAvailable(appearance,m_Layout)) continue;
                 const unsigned architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u));
                 const auto frontage=WorldContent::OrdinaryFrontageRange(appearance,architectureSeed);
                 if(!FindBuildingFrontage(x,y,&facingX,&facingY,&distance,frontage.first,frontage.second))continue;
@@ -957,8 +997,27 @@ void PrototypeWorld::InitializeExploration()
             return a.y!=b.y?a.y<b.y:a.x<b.x;
         });
     auto& reserved=occupied;
+    // Give repeated ordinary premises a local catchment. Fixed facilities and
+    // premises in another district never displace a district's own services.
+    constexpr int spacing=24;
+    const int bucketsPerSide=(kSide+spacing-1)/spacing;
+    std::vector<std::vector<int>> nearbyParcels(bucketsPerSide*bucketsPerSide);
     for(const BuildingParcel& parcel:candidates)
     {
+        if(phaseOne && parcel.appearance==textile && textileCount[parcel.district]>=WorldContent::kPhaseOneTextileLimitPerDistrict) continue;
+        const int bx=(parcel.x+kExtent)/spacing,by=(parcel.y+kExtent)/spacing;
+        auto sameUseNearby=[&]() {
+            for(int y=(std::max)(0,by-1);y<=(std::min)(bucketsPerSide-1,by+1);++y)
+                for(int x=(std::max)(0,bx-1);x<=(std::min)(bucketsPerSide-1,bx+1);++x)
+                    for(int index:nearbyParcels[y*bucketsPerSide+x]) {
+                        const auto& previous=m_Buildings[index];
+                        const int dx=previous.x-parcel.x,dy=previous.y-parcel.y;
+                        if(previous.district==parcel.district && previous.appearance==parcel.appearance &&
+                           dx*dx+dy*dy<spacing*spacing) return true;
+                    }
+            return false;
+        };
+        if(CompactLayout() && sameUseNearby()) continue;
         bool clear=true;
         const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY);
         const int x0=int(std::floor(bounds.minimum.x/WorldContent::kTileMetres+.5f)),x1=int(std::ceil(bounds.maximum.x/WorldContent::kTileMetres-.5f));
@@ -966,8 +1025,8 @@ void PrototypeWorld::InitializeExploration()
         const int radius=(std::max)((std::max)(-x0,x1),(std::max)(-y0,y1));
         const int city=MonitoringCityForDistrict(parcel.district);
         if(std::abs(parcel.x)>=kExtent-radius-1 || std::abs(parcel.y)>=kExtent-radius-1 ||
-            WorldContent::UrbanFootprintClearance(city,float(parcel.x),float(parcel.y))<radius+.5f ||
-            WorldContent::WithinCoastalSetback(float(parcel.x),float(parcel.y),1.42f*(radius+.5f)))continue;
+            WorldContent::UrbanFootprintClearance(city,float(parcel.x),float(parcel.y),m_Layout)<radius+.5f ||
+            WorldContent::WithinCoastalSetback(float(parcel.x),float(parcel.y),1.42f*(radius+.5f),m_Layout))continue;
         for(int oy=y0;oy<=y1 && clear;++oy)
             for(int ox=x0;ox<=x1;++ox) {
                 const int cell=(parcel.y+oy+kExtent)*kSide+parcel.x+ox+kExtent;
@@ -982,7 +1041,9 @@ void PrototypeWorld::InitializeExploration()
         if(!clear) continue;
         const int center=(parcel.y+kExtent)*kSide+parcel.x+kExtent;
         m_BuildingCenters[center]=int(m_Buildings.size());
+        if(CompactLayout()) nearbyParcels[by*bucketsPerSide+bx].push_back(int(m_Buildings.size()));
         m_Buildings.push_back(parcel);
+        if(parcel.appearance==textile) ++textileCount[parcel.district];
         m_Buildings.back().number=10001+int(m_Buildings.size()-1)*2;
         for(int oy=y0;oy<=y1;++oy)
             for(int ox=x0;ox<=x1;++ox)
@@ -1038,7 +1099,7 @@ void PrototypeWorld::InitializeExploration()
                 if(ground!=Terrain::Road && roadNeighbors>0 &&
                     (ground==Terrain::Ruin || ground==Terrain::Rubble ||
                      ground==Terrain::Field) &&
-                    !WorldContent::WithinCoastalSetback(float(x),float(y),.75f) &&
+                    !WorldContent::WithinCoastalSetback(float(x),float(y),.75f,m_Layout) &&
                     !m_BuildingFootprints[cell] &&
                     !m_FacilityFootprints[cell] &&
                     !IsRiverWater(float(x),float(y)))

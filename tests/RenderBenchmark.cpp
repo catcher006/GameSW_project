@@ -1551,8 +1551,8 @@ struct WorldExplorationTests {
     }
     static void CheckMetricScale(PrototypeWorld& world,Renderer& renderer,bool heroFocus=false,
         const char* outputPrefix=nullptr) {
-        const float mapWidth=WorldContent::TilesToMetres(float(PrototypeWorld::kWorldSide));
-        assert(std::abs(mapWidth-7000.f)<=4.f);
+        const float mapWidth=WorldContent::TilesToMetres(float(world.PlayableExtentX()*2+1));
+        assert(mapWidth==5004.f);
         float x0,y0,x1,y1;
         world.WorldToScreen(world.m_CameraX,world.m_CameraY,&x0,&y0);
         world.WorldToScreen(world.m_CameraX+1.f,world.m_CameraY,&x1,&y1);
@@ -1717,7 +1717,8 @@ struct WorldExplorationTests {
         int distanceOrigin=-1;
         const std::string prefix=provinceMode?"../Release/province-world":"../Release/compact-world";
         std::ofstream metrics(prefix+"-verification.json",std::ios::binary);
-        metrics<<"{\"mapWidthMeters\":"<<WorldContent::TilesToMetres(float(side))
+        metrics<<"{\"mapWidthMeters\":"<<WorldContent::TilesToMetres(float(world.PlayableExtentX()*2+1))
+            <<",\"mapHeightMeters\":"<<WorldContent::TilesToMetres(float(world.PlayableExtentY()*2+1))
             <<",\"cityCount\":10,\"districtCount\":29,\"links\":[";
         int checkedLinks=0,boundaryCell=-1;
         float smallestGap=1e20f,largestGap=0.f;

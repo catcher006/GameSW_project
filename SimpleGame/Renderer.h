@@ -11,6 +11,7 @@
 #include "Dependencies\glew.h"
 #include "BackgroundRenderer.h"
 #include "WorldScale.h"
+#include "WorldLayout.h"
 #include "LivingBuildingModel.h"
 
 enum class WaterBody { River=2048, Coast=2049, World=2051 };
@@ -33,6 +34,7 @@ public:
 	bool IsInitialized() const;
 	void Resize(int width,int height);
 	void BeginFrame(float elapsedSeconds);
+    void SetWorldLayout(WorldContent::LayoutVersion version);
 	void EndFrame();
 	void SetSubmissionProfile(SubmissionProfile* profile) { m_SubmissionProfile = profile; }
 	void SetBackgroundGpuQueries(const GLuint* queries) { m_BackgroundGpuQueries = queries; }
@@ -210,6 +212,7 @@ private:
     GLuint m_LandCoverTexture = 0;
     int m_LandCoverX=0,m_LandCoverY=0,m_LandCoverSide=0;
     unsigned m_LandCoverSeed=0;
+    WorldContent::LayoutVersion m_WorldLayout=WorldContent::LayoutVersion::Rebuild;
     GLuint m_SpriteTextureArray = 0;
     GLuint m_AddressTextureArray = 0;
     GLuint m_PlayerTextureArray=0;

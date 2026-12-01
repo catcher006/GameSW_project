@@ -828,6 +828,15 @@ void Renderer::SetWorldLight(const DayLighting::State& state) {
     m_WaterSunColor=state.sunColor;
 }
 
+void Renderer::SetWorldLayout(WorldContent::LayoutVersion version)
+{
+    if(version==m_WorldLayout) return;
+    m_WorldLayout=version;
+    m_LandCoverSide=0;
+    glUseProgram(m_SolidShader);
+    glUniform2f(glGetUniformLocation(m_SolidShader,"u_Coast"),WorldContent::CoastWest(version),WorldContent::CoastSouth(version));
+}
+
 void Renderer::BeginFrame(float elapsedSeconds)
 {
 	if (m_SubmissionProfile) *m_SubmissionProfile = {};
