@@ -41,15 +41,17 @@ def validate(data):
     if game:
         categories = ('생활',)*14 + ('공공·안전',)*6 + ('산업',)*11 + ('연구',)*4 + ('기반·통신',)*5
         entries = data.get('buildingCatalog')
-        if not isinstance(entries, list) or len(entries) != len(categories):
-            raise ValueError('buildingCatalog: 40 types required')
-        for type_id, (entry, category) in enumerate(zip(entries, categories)):
+        if not isinstance(entries, list) or len(entries) not in (35, 38, 39, 40):
+            raise ValueError('buildingCatalog: current or legacy types required')
+        retired = {35: {1, 3, 16, 30, 39}, 38: {1, 3}, 39: {1}, 40: set()}[len(entries)]
+        type_ids = [i for i in range(40) if i not in retired]
+        for type_id, entry in zip(type_ids, entries):
             if (not isinstance(entry, dict) or type(entry.get('typeId')) is not int
-                    or entry['typeId'] != type_id or entry.get('category') != category
+                    or entry['typeId'] != type_id or entry.get('category') != categories[type_id]
                     or any(not isinstance(entry.get(k), str) or not entry[k] for k in ('name', 'modelSlug'))):
                 raise ValueError('buildingCatalog: ordered typeId, name, category and modelSlug required')
             catalog[type_id] = entry
-        if any(len({entry[key] for entry in entries}) != len(categories) for key in ('name', 'modelSlug')):
+        if any(len({entry[key] for entry in entries}) != len(entries) for key in ('name', 'modelSlug')):
             raise ValueError('buildingCatalog: names and model slugs must be unique')
     for key in ('cities', 'npcs', 'events'):
         items = data.get(key)
@@ -279,6 +281,9 @@ def handler_for(state):
                 self.reply(200, json.dumps({
                     'service': 'reascend-monitor',
                     'gameSnapshotVersion': GAME_SNAPSHOT_VERSION,
+                    'acceptsIndividualHomes': True,
+                    'acceptsPhaseOneShops': True,
+                    'acceptsRebuildMap': True,
                     'snapshotPath': str(state.snapshot.resolve()),
                 }).encode())
             elif self.path == '/api/snapshot':
@@ -329,6 +334,7 @@ def existing_monitor(port, snapshot):
             health = json.load(response)
         return (isinstance(health, dict) and health.get('service') == 'reascend-monitor'
                 and health.get('gameSnapshotVersion') == GAME_SNAPSHOT_VERSION
+                and health.get('acceptsRebuildMap') is True
                 and isinstance(health.get('snapshotPath'), str)
                 and Path(health['snapshotPath']).resolve() == snapshot.resolve())
     except (OSError, ValueError):

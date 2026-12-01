@@ -159,14 +159,14 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
         << ",\"elevationMeters\":" << m_PlayerElevation << "},\"cities\":[";
     for(size_t i=0;i<m_Villages.size();++i) {
         if(i) out << ',';
-        const auto& v=m_Villages[i]; int count=0,trust=0;
-        for(const auto& n:m_Residents) if(n.village==int(i)) {++count;trust+=n.relationship;}
+        const auto& v=m_Villages[i]; int count=0,trust=0,food=0,materials=0;
+        for(const auto& n:m_Residents) if(n.village==int(i)) {++count;trust+=n.relationship;food+=n.meals;materials+=n.belongings[0];}
         const float average=count?float(trust)/count:0.f;
         const auto cityBounds=WorldContent::CityBounds(int(i),m_Layout);
         out << "{\"id\":" << MonitorQuote("city-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(MonitoringCityName(m_Cities[i].firstDistrict))
             << ",\"mood\":" << MonitorQuote(average>=18?"우호":average< -12?"경계":"중립")
             << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
-            << ",\"averageRelationship\":" << average << ",\"food\":" << v.food << ",\"materials\":" << v.materials
+            << ",\"averageRelationship\":" << average << ",\"food\":" << food << ",\"materials\":" << materials
             << ",\"improvements\":" << v.improvements << ",\"npcCount\":" << count
             << ",\"monsterCount\":" << (int(i)==m_StartCity?int(!m_BossDefeated)+int(machineDistrict>=0):0)
             << ",\"position\":{\"x\":" << m_Cities[i].x << ",\"y\":" << m_Cities[i].y << "},\"radius\":" << m_Cities[i].radius
@@ -212,7 +212,8 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
             << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":hypotf(n.goalX-n.worldX,n.goalY-n.worldY)>.12f?"이동 중":"작업 대기")
-            << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
+            << ",\"personalMeals\":" << n.meals << ",\"personalCrops\":" << n.belongings[5]+n.pantry
+            << ",\"homeSite\":" << n.home << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
             << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
         if(n.relationship< -45) out << "\"player\"";
         out << "],\"knownNews\":[";

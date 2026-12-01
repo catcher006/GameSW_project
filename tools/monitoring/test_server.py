@@ -187,7 +187,7 @@ class ReceiverTests(unittest.TestCase):
             self.skipTest('run tests/run-exploration-tests.cmd first')
         data = validate(json.loads(exported.read_text(encoding='utf-8')))
         self.assertEqual(len(data['cities']), 10)
-        self.assertEqual(data['counts']['monsters'], 1)
+        self.assertEqual(data['counts']['monsters'], 2)  # Guardian and supply guard are alive in this snapshot.
         self.assertTrue(any('"news"\nline\\path' in news for npc in data['npcs'] for news in npc['knownNews']))
         self.assertTrue(any(event['type'] == 'knowledge_shared' for event in data['events']))
         self.assertEqual(len(data['districts']), 29)
@@ -202,7 +202,11 @@ class ReceiverTests(unittest.TestCase):
         row_count = (terrain['maxY'] - terrain['minY']) // terrain['step'] + 1
         self.assertEqual(len(terrain['rows']), row_count)
         self.assertTrue(all('bounds' in region for region in data['cities'] + data['districts']))
-        self.assertEqual({f['typeId'] for f in data['features']}, set(range(40)))
+        self.assertEqual({f['typeId'] for f in data['features']}, set(range(40)) - {1, 3, 16, 30, 39})
+        market_shops = [f for f in data['features'] if '옛 장터' in f['name']]
+        self.assertEqual(len(market_shops), 29)
+        self.assertEqual(len({f['districtId'] for f in market_shops}), 29)
+        self.assertTrue(all(f['typeId'] == 2 and '장부' in f['researchMaterial'] for f in market_shops))
         self.assertEqual({f['modularModel']['slug'] for f in data['features']},
                          {entry['modelSlug'] for entry in data['buildingCatalog']})
         self.assertTrue(any(f['kind'] == 'facility' and not f['discovered'] and f['name'] and f['type'] != '유형 미확인' for f in data['features']))
@@ -294,6 +298,8 @@ class ReceiverTests(unittest.TestCase):
             def do_GET(self):
                 if self.path == '/api/health':
                     self.reply(200, json.dumps({'service': 'reascend-monitor',
+                                                'gameSnapshotVersion': 2,
+                                                'acceptsIndividualHomes': True,
                                                 'snapshotPath': str(snapshot)}).encode())
                 else:
                     super().do_GET()

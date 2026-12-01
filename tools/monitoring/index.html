@@ -78,7 +78,7 @@ function render(){
   $('current').append(el('h2',`${names.get(current.cityId)||current.cityId} · ${current.name}`));
   const facts=el('div',undefined,'facts');for(const [label,v] of [['3D 건물',index.byDistrict.get(current.id)?.features.length||0],['현재 NPC',current.npcCount],['생존 몹',current.monsterCount],['발생 사건',s.events.filter(e=>e.districtId===current.id).length]]){const fact=el('div',label,'fact');fact.append(el('strong',value(v)));facts.append(fact)}$('current').append(facts);
   $('current').append(el('p',`적대 NPC ${value(current.hostileNpcCount)} · ${choice==='@current'?'현재 구 자동 추적 중':'다른 구 상세 열람 중'}`));
-  if(currentCity)$('current').append(el('p',`소속 도시 공동 자원: 식량 ${value(currentCity.food)} · 자재 ${value(currentCity.materials)} · 개선 ${value(currentCity.improvements)} · 도시 간 적대: ${currentCity.hostileTo===null?(currentCity.hostilityStatus||'미구현'):(currentCity.hostileTo||[]).map(id=>names.get(id)||id).join(', ')||'없음'}`));
+  if(currentCity)$('current').append(el('p',`도시 주민 개인 보유량 합계: 식사 ${value(currentCity.food)} · 자재 ${value(currentCity.materials)} · 개선 ${value(currentCity.improvements)} · 도시 간 적대: ${currentCity.hostileTo===null?(currentCity.hostilityStatus||'미구현'):(currentCity.hostileTo||[]).map(id=>names.get(id)||id).join(', ')||'없음'}`));
  }else{
   const outside=s.player&&s.player.districtId===null;
   $('current').append(el('h2',outside?'도시 외곽 · 소속 구 없음':'현재 구 정보 수신 대기'),el('p',outside?'도시 안으로 이동하면 현재 구를 자동으로 표시합니다. 아래에서 다른 구를 살펴볼 수 있습니다.':'현재 위치 정보가 포함된 새 게임 상태를 기다리고 있습니다.'));
