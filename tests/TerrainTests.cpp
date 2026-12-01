@@ -378,6 +378,10 @@ struct WorldTerrainTests {
             }
         }
         assert(districts==29);
+        for(const auto& resident:world.m_Residents) {
+            assert(resident.home>=0 && resident.field>=0);
+            assert(world.m_Facilities.at(resident.field).type==TypeId(FacilityType::CropProduction));
+        }
         CheckProvinceClusters(world);
         CheckCoastalDevelopment(world);
         CheckRiverBanks(world);
