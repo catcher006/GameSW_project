@@ -11,7 +11,7 @@ inline Layout ForWindow(int width,int height,bool inspection) {
     auto px=[&](float value){return (std::max)(1,int(std::lround(value*scale)));};
     const int margin=px(18),dialogueMargin=(std::min)(px(90),width/8);
     const int logo=px(196),panelHeight=px(inspection?176.f:152.f);
-    return {{margin,margin,px(224),px(164)},
+    return {{margin,margin,px(224),px(224)},
             {width-margin-px(334),margin,px(334),px(180)},
             {(width-logo)/2,px(12),logo,logo},
             {dialogueMargin,height-px(20)-panelHeight,(std::max)(1,width-2*dialogueMargin),panelHeight},scale};

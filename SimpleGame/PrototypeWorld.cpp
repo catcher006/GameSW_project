@@ -234,7 +234,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             const auto& f=m_Facilities[i];
             out << ",\"discovered\":" << (f.exteriorObserved||f.signRead||f.inspected?"true":"false")
                 << ",\"inspected\":" << (f.inspected?"true":"false") << ",\"studied\":" << (f.studied?"true":"false")
-                << ",\"resourceTaken\":" << f.resourceTaken << ",\"developmentStage\":" << stages[int(f.developmentStage)];
+                << ",\"resourceTaken\":" << f.stock.resourceTaken << ",\"developmentStage\":" << stages[int(f.developmentStage)];
         } else {
             const auto& b=m_Buildings[i-m_Facilities.size()];
             out << ",\"damage\":" << b.damage << ",\"developmentStage\":" << stages[int(b.developmentStage)];
@@ -583,8 +583,8 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     InitializeVillageWalk();
     PlaceSupplyGuard();
 	std::cout << "\n[기록 보관소] 신호가 감지되었습니다. WASD 또는 방향키로 폐허를 탐험하세요.\n";
-	std::cout << "[레벨 1] F: 습득·무기상 구매, Z: 근접 공격, X: 사격, C: 장전.\n";
-	SetDialogue("[정착] 청록 표지 Q 급수 조사 / F 마시기 / F1 도보 안내 / F5 저장 / F9 이어하기. I 마을 / E 대화 / Y 지원 / P 연구 / U 공개. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
+	std::cout << "[레벨 1] F: 습득·장비 회수, Z: 근접 공격, X: 사격, C: 장전.\n";
+	SetDialogue("[정착] 청록 표지 Q 급수 조사 / F 마시기 / F1 도보 안내 / F5 저장 / F9 이어하기. I 주민 / E 대화 / Y 인계 / P 연구 / U 전수. Q 조사와 K 학습으로 새 지식의 단서를 찾으세요.");
 
 	for (int index = 0; index < static_cast<int>(m_Loot.size()); ++index)
 	{
@@ -676,6 +676,16 @@ void PrototypeWorld::Resize(int width,int height)
     m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
 }
 
+void PrototypeWorld::FinishResidentWork(ResidentNpc& npc)
+{
+    ++npc.workDone;
+    if(npc.role==2 && npc.workDone%3==0)
+    {
+        ++m_Villages[npc.village].improvements;
+        RecordMonitorEvent(npc.village,"development","마을 기술 개선이 진행되었습니다.",MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
+    }
+}
+
 void PrototypeWorld::Update(float deltaTime)
 {
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
@@ -694,6 +704,10 @@ void PrototypeWorld::Update(float deltaTime)
 
 	if (m_MoveDown) screenMoveY -= 1.f;
 	m_PlayerMoving = screenMoveX != 0.f || screenMoveY != 0.f;
+    if(m_PlayerMoving) m_Sleeping=false;
+    m_Satiety=fmaxf(0.f,m_Satiety-motionDt*(m_PlayerMoving?.09f:.05f));
+    m_Fatigue=m_Sleeping?fmaxf(0.f,m_Fatigue-motionDt*2.f):fminf(100.f,m_Fatigue+motionDt*(m_PlayerMoving?.1f:.04f));
+    if(m_Sleeping && m_Fatigue<=0.f) {m_Sleeping=false;SetDialogue("[수면] 충분히 쉬었습니다.");}
 
 	if (m_PlayerMoving)
 	{
@@ -735,7 +749,7 @@ void PrototypeWorld::Update(float deltaTime)
 	}
 	else
 	{
-		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f);
+		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f * (m_Satiety<20.f?.45f:1.f) * (m_Thirst<20.f?.5f:1.f) * (m_Fatigue>75.f?.5f:1.f));
 	}
     UpdateSupplyGuard(motionDt);
     m_PlayerMotion=m_PlayerMoving?(m_RunHeld?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
@@ -758,47 +772,29 @@ void PrototypeWorld::Update(float deltaTime)
             npc.machineRecovery=fmaxf(0.f,npc.machineRecovery-motionDt);
             continue;
         }
-		if(npc.rethinkAt<=m_WorldSeconds) {
-			Village& village=m_Villages[npc.village];
-			const int cycle=int(m_WorldSeconds/11.f)+int(i);
-			const Facility* workplace=nullptr;
-			const int facility=npc.role==0?village.storage:(npc.role==1?village.kitchen:village.square);
-			if(int(i)==m_LocalWorker && m_LocalWorkshop>=0) workplace=&m_Facilities[m_LocalWorkshop];
-            else if(facility>=0) workplace=&m_Facilities[facility];
-			const float targetX=workplace?float(workplace->x+WorldContent::FacilityAccessOffset(workplace->type).x):float(village.hubX);
-			const float targetY=workplace?float(workplace->y+WorldContent::FacilityAccessOffset(workplace->type).y-1):float(village.hubY);
-			bool found=false;
-			for(int radius=0;radius<=8 && !found;++radius)
-				for(int offset=0;offset<8 && !found;++offset) {
-					const int dx=((offset+cycle)%3-1)*radius;
-					const int dy=(((offset+cycle)/3)%3-1)*radius;
-					const float x=targetX+dx,y=targetY+dy;
-					if(CanWalk(x,y)) {npc.goalX=x;npc.goalY=y;found=true;}
-				}
-			npc.rethinkAt=m_WorldSeconds+11.f;
-			++npc.workDone;
-            if(npc.crateOrderPending && m_StoredResources[0]>=kCrateWood) {
-                m_StoredResources[0]-=kCrateWood;
-                ++m_Facilities[npc.crateWorkshop].crateCount;
-                npc.crateOrderPending=false;
-                RecordMonitorEvent(npc.village,"crate_produced","주민이 작물 보관 상자를 만들어 공방에 놓았습니다.");
+		const bool foodWork=!npc.crateOrderPending && npc.home>=0 && npc.field>=0 && m_WorldSeconds>=30.f && (npc.meals<2 || m_WorldSeconds>=npc.nextMeal);
+        if(npc.crateOrderPending) {
+            if(AtWorkStation(npc,npc.crateWorkshop)) {
+                auto shop=GetWorkSite(npc.crateWorkshop);
+                auto& wood=npc.belongings[0];
+                if(wood>=kCrateWood) {
+                    wood-=kCrateWood;
+                    ++npc.personalCrates;
+                    npc.crateOrderPending=false;
+                    RecordMonitorEvent(npc.village,"crate_produced","주민이 작물 보관 상자를 만들어 공방에 놓았습니다.",shop.district);
+                    FinishResidentWork(npc);
+                }
             }
-			if(npc.role==0) ++village.materials;
-			if(npc.role==1) village.food=(std::min)(20,village.food+1);
-			if(npc.role==2 && npc.personalKnowledge<m_PublicKnowledge && npc.workDone%2==0)
-			{
-				++npc.personalKnowledge;
-				RecordMonitorEvent(npc.village,"knowledge_learned","주민이 공개 지식을 학습했습니다.",MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
-			}
-			if(npc.role==2 && npc.personalKnowledge>0 && npc.workDone%3==0)
-			{
-				++village.improvements;
-				RecordMonitorEvent(npc.village,"development","마을 기술 개선이 진행되었습니다.",MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
-			}
-		}
+        }
+        else if(foodWork) UpdateFoodWork(npc);
+        else if(npc.home>=0) {
+            const int destination=int(i)==m_LocalWorker && m_LocalWorkshop>=0?m_LocalWorkshop:npc.home;
+            if(AtWorkStation(npc,destination)) FinishResidentWork(npc);
+        }
+
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
 		const float distance=sqrtf(dx*dx+dy*dy);
-		if(distance>0.12f) {
+		if(distance>.003f) {
             const float step=(std::min)(distance,motionDt*PlayerMotion::WalkSpeed);
             const auto nearby=FindResidentEntrance(npc);
             const int substeps=(std::max)(1,int(std::ceil(step/.04f)));
@@ -872,18 +868,60 @@ void PrototypeWorld::Interact(bool conversationOnly)
     PrintGeneratedNpcDialogue(npc);
 }
 
-void PrototypeWorld::HelpResident()
+void PrototypeWorld::HelpResident(bool parts)
 {
-	const int index=FindNearbyResident();
-	if(index<0) {SetDialogue("[지원] 주민에게 가까이 가서 Y를 누르세요.");return;}
-	ResidentNpc& npc=m_Residents[index];
-	Village& village=m_Villages[npc.village];
-	if(m_Resources[5]>0) {--m_Resources[5];village.food+=2;}
-	else if(m_Resources[0]>0) {--m_Resources[0];++village.materials;}
-	else {SetDialogue("[지원] 작물이나 목재를 채집해 주민에게 가져오세요. G 채집 / B 배낭");return;}
-	npc.relationship=(std::min)(100,npc.relationship+15);
-	RecordMonitorEvent(npc.village,"supplies","플레이어가 공동 거점에 물자를 지원했습니다.");
-	SetDialogue("[마을 지원] 물자가 공동 거점에 전달되었습니다. 이 주민의 신뢰가 높아졌습니다. I 마을 상태");
+    const int index=FindNearbyResident();
+    if(index<0) {SetDialogue("[인계] 물건을 건넬 주민에게 가까이 가세요.");return;}
+    auto& npc=m_Residents[index];
+    int given=0;
+    for(int item:{0,5,2,11}) {
+        if(parts!=(item==2 || item==11) || m_Resources[item]<=0) continue;
+        --m_Resources[item];
+        ++npc.belongings[item];
+        ++given;
+        if(!parts) break;
+    }
+    if(!given) {SetDialogue("[인계] Y 목재 또는 작물 한 개 · Shift+Y 고철·기계부품 한 개씩");return;}
+    npc.relationship=(std::min)(100,npc.relationship+2);
+    RecordMonitorEvent(npc.village,"supplies","플레이어가 대면한 주민에게 물건을 직접 건넸습니다.");
+    ShowVillage();
+}
+
+void PrototypeWorld::ExchangeCrop(bool request)
+{
+    const int i=FindNearbyResident();
+    if(i<0) {SetDialogue("[작물 인계] 주민 가까이에서 사용하세요."); return;}
+    auto& npc=m_Residents[i];
+    if(request) {
+        if(npc.relationship<0 || npc.belongings[5]<2 || ResourceLoad()>=120) {
+            SetDialogue("[작물 요청] 주민에게 여분이 있고 관계와 배낭 공간이 충분해야 합니다."); return;
+        }
+        --npc.belongings[5]; ++m_Resources[5];
+    } else {
+        if(!m_Resources[5]) {SetDialogue("[작물 인계] 배낭에 작물이 없습니다."); return;}
+        --m_Resources[5]; ++npc.belongings[5];
+    }
+    ShowVillage();
+}
+
+void PrototypeWorld::ToggleSleep()
+{
+    if(m_Sleeping) {m_Sleeping=false; SetDialogue("[수면] 잠에서 깼습니다.");return;}
+    if(m_Interior.model<0) {SetDialogue("[수면] 실내에 들어가서 잠을 청하세요.");return;}
+    if(HomeResident(CurrentWorkSite())>=0) {SetDialogue("[수면] 거주자가 있는 집입니다. 빈 건물을 찾으세요.");return;}
+    m_Sleeping=true;
+    SetDialogue("[수면] 쉬는 중 · 이동하거나 Shift+R로 일어납니다.");
+}
+
+void PrototypeWorld::EatCrop()
+{
+    if(!m_Resources[5]) {SetDialogue("[식사] 배낭에 먹을 작물이 없습니다.");return;}
+    if(m_Satiety>=99.f && m_Stamina>=100.f && m_Health>=100.f) {SetDialogue("[식사] 지금은 충분히 회복했습니다.");return;}
+    --m_Resources[5];
+    m_Satiety=fminf(100.f,m_Satiety+24.f);
+    m_Stamina=fminf(100.f,m_Stamina+15.f);
+    m_Health=fminf(100.f,m_Health+5.f);
+    SetDialogue("[식사] 내 작물 한 개를 먹고 기력을 회복했습니다.");
 }
 
 void PrototypeWorld::PioneerKnowledge()
@@ -916,19 +954,20 @@ void PrototypeWorld::ShareKnowledge()
 
 void PrototypeWorld::ShowVillage()
 {
-	int nearest=0;float distance=1e30f;
-	for(int i=0;i<int(m_Villages.size());++i) {
-		const float dx=m_PlayerX-m_Villages[i].hubX,dy=m_PlayerY-m_Villages[i].hubY;
-		if(dx*dx+dy*dy<distance) {distance=dx*dx+dy*dy;nearest=i;}
-	}
-	const Village& v=m_Villages[nearest];
-	int people=0,trust=0;
-	for(const ResidentNpc& npc:m_Residents) if(npc.village==nearest) {++people;trust+=npc.relationship;}
-	SetDialogue("[집단 마을] "+std::to_string(nearest+1)+"번 거점 · 주민 "+std::to_string(people)+
-		"명 · 식량 "+std::to_string(v.food)+" · 자재 "+std::to_string(v.materials)+
-		" · 개선 "+std::to_string(v.improvements)+"\n관계 합계 "+std::to_string(trust)+
-		" · 공개 지식 "+std::to_string(m_PublicKnowledge)+" · 플레이어 개척 "+std::to_string(m_PlayerDiscovery)+
-		"\nE 대화 / Y 물자 지원 / P 근본 연구 / U 지식 공개");
+	const int i=FindNearbyResident();
+    if(i<0) {
+        if(m_LocalWorker<0) {SetDialogue("[생활] 가까운 주민 앞에서 I로 살펴보세요.");return;}
+        const auto& worker=m_Residents[m_LocalWorker];
+        SetDialogue("[공방 주민] "+DirectionTo(worker.worldX,worker.worldY)+" · 약 "+
+            std::to_string(int(std::hypot(worker.worldX-m_PlayerX,worker.worldY-m_PlayerY)*WorldContent::TilesToMetres(1.f)))+
+            "m\n주민 가까이에서 I로 개인 상태 확인 · Shift+F 내 작물 먹기");
+        return;
+    }
+    const auto& npc=m_Residents[i];
+    SetDialogue("[주민 "+std::to_string(i+1)+"] "+(npc.home>=0?WorkSiteAddress(npc.home):"거처 미정")+
+        "\n개인 작물 "+std::to_string(npc.belongings[5])+" · 식사 "+std::to_string(npc.meals)+" · 목재 "+std::to_string(npc.belongings[0])+
+        " · 상자 "+std::to_string(npc.personalCrates)+" · 개인 보관 작물 "+std::to_string(npc.pantry)+"\n동력 지식 "+std::to_string(npc.personalKnowledge)+
+        "\nY 물건 인계 · Shift+Y 부품 · Ctrl+Y 작물 주기 · Alt+Y 작물 요청 · U 전수");
 }
 
 void PrototypeWorld::SetDialogue(const std::string& utf8Text)
@@ -977,12 +1016,12 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 void PrototypeWorld::Pickup()
 {
     if(NearWaterPoint()) {
-        if(!m_WaterInspected) { SetDialogue("[공동 급수] Q로 식수 표지와 저장량을 먼저 확인하세요."); return; }
-        if(m_WaterServings==0) { SetDialogue("[공동 급수] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
-        if(m_Thirst>=99.f) { SetDialogue("[공동 급수] 지금은 물이 충분합니다."); return; }
+        if(!m_WaterInspected) { SetDialogue("[식수 탱크] Q로 식수 표지와 저장량을 먼저 확인하세요."); return; }
+        if(m_WaterServings==0) { SetDialogue("[식수 탱크] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
+        if(m_Thirst>=99.f) { SetDialogue("[식수 탱크] 지금은 물이 충분합니다."); return; }
         --m_WaterServings;
         m_Thirst=fminf(100.f,m_Thirst+32.f);
-        SetDialogue("[공동 급수] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
+        SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
         return;
     }
 	if(m_Interior.model>=0) return;
@@ -991,7 +1030,7 @@ void PrototypeWorld::Pickup()
 		if (!m_HasKnife)
 		{
 			m_HasKnife = true;
-			SetDialogue("[무기상] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
+			SetDialogue("[폐허 장비함] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
 			return;
 		}
 
@@ -1000,11 +1039,11 @@ void PrototypeWorld::Pickup()
 			m_HasGun = true;
 			m_Ammo = 6;
 			m_AmmoReserve = 18;
-			SetDialogue("[무기상] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
+			SetDialogue("[폐허 장비함] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
 			return;
 		}
 
-		SetDialogue("[무기상] 장비는 충분합니다. 보급품을 모아 보스 구역으로 가세요.");
+		SetDialogue("[폐허 장비함] 장비는 충분합니다. 보급품을 모아 보스 구역으로 가세요.");
 		return;
 	}
 
@@ -2050,7 +2089,7 @@ bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const Inte
 
 std::wstring PrototypeWorld::GetInteractionPrompt() const
 {
-    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"공동 급수 · Q 조사";
+    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"식수 탱크 · Q 조사";
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
     const bool nearbyResident=FindNearbyResident()>=0;
@@ -3867,9 +3906,9 @@ void PrototypeWorld::DrawHud(float)
 	}
 }
 
-std::array<int,4> PrototypeWorld::GetHudValues() const
+std::array<int,6> PrototypeWorld::GetHudValues() const
 {
-	return {{static_cast<int>(m_Health),static_cast<int>(m_Stamina),static_cast<int>(m_Thirst),static_cast<int>(m_Contamination)}};
+	return {{static_cast<int>(m_Health),static_cast<int>(m_Stamina),static_cast<int>(m_Thirst),static_cast<int>(m_Contamination),int(m_Satiety),int(m_Fatigue)}};
 }
 
 std::wstring PrototypeWorld::GetEquipmentText() const
@@ -3882,10 +3921,10 @@ std::wstring PrototypeWorld::GetEquipmentText() const
 	if(m_Interior.model>=0) {
 		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";
 		if(!prompt.empty()) text+=L"\n"+prompt;
-		return text+L"\nQ 실내 확인  H 주소  J 기록";
+		return text+L"\nQ 조사  G 채집  Shift+R 수면";
 	}
 	if(!prompt.empty()) text+=L"\n"+prompt;
-	return text+L"\nF1 안내  F5 저장  F9 이어하기\nG 채집  B 배낭  V 보관  T 도구\nQ 조사  E 행동  K 학습  I 마을\nY 지원  P 연구  U 공개  H 위치";
+	return text+L"\nF1 조작  F5 저장  F9 이어하기\nG 채집  B 배낭  V 보관  T 도구\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
 }
 
 void PrototypeWorld::DismissDialogue()

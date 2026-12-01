@@ -55,16 +55,16 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
         return a.good() && (t.model==-1 || (t.model>=0 && t.model<ModularBuildings::Count && t.index>=0 &&
             size_t(t.index)<(t.facility?m_Facilities.size():m_Buildings.size())));
     };
-    if(!target(m_Interior) || m_CrateWorkshop< -1 || m_CrateWorkshop>=int(m_Facilities.size())) return false;
+    if(!target(m_Interior) || m_CrateWorkshop< -1 || m_CrateWorkshop>=int(m_Facilities.size()+m_Buildings.size())) return false;
     for(auto& value:m_Resources) a(value);
-    for(auto& value:m_StoredResources) a(value);
+    for(auto& value:m_DistrictStores[WorkshopDistrict()]) a(value);
     for(auto& value:m_Knowledge) {a(value); if(value<0 || value>2) return false;}
     for(auto& item:m_Loot) a(item.worldX,item.worldY,item.collected);
     if(!a.expect(m_Facilities.size())) return false;
     for(auto& site:m_Facilities) {
         int x=site.x,y=site.y,type=site.type;
         a(x,y,type,site.exteriorObserved,site.signRead,site.inspected,site.reported,site.studied,site.inspections,
-          site.resourceTaken,site.resourceReadyAt,site.crateCount,site.storedCrops);
+          site.stock.resourceTaken,site.stock.resourceReadyAt,site.crateCount,site.storedCrops);
         if(x!=site.x || y!=site.y || type!=site.type || site.crateCount<0 || site.crateCount>INT_MAX/12 ||
            site.storedCrops<0 || site.storedCrops>site.crateCount*12) return false;
     }
@@ -74,7 +74,7 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
     for(auto& npc:m_Residents) {
         a(npc.worldX,npc.worldY,npc.relationship,npc.personalKnowledge,npc.workDone,npc.crateWorkshop,
           npc.crateOrderPending,npc.goalX,npc.goalY,npc.rethinkAt,npc.elevation,npc.floor,npc.usesBuildingSurface);
-        if(!target(npc.interior) || npc.crateWorkshop< -1 || npc.crateWorkshop>=int(m_Facilities.size()) ||
+        if(!target(npc.interior) || npc.crateWorkshop< -1 || npc.crateWorkshop>=int(m_Facilities.size()+m_Buildings.size()) ||
            (npc.crateOrderPending && npc.crateWorkshop<0)) return false;
         size_t count=npc.knownNews.size(); a(count);
         if(!a.good() || count>20) return false;

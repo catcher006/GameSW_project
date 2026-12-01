@@ -42,7 +42,7 @@ namespace
 	HFONT g_UiFont = nullptr;
 	HFONT g_TitleFont = nullptr, g_DetailFont = nullptr, g_LabelFont = nullptr;
 	bool g_InspectionVisible = false;
-	std::array<int,4> g_StatusValues = {{-1,-1,-1,-1}};
+	std::array<int,6> g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
 	std::wstring g_EquipmentText;
 	WNDPROC g_OriginalDialogueWindowProc = nullptr;
 	std::wstring g_VisibleDialogue;
@@ -237,9 +237,9 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			RECT title={14,10,210,34};
 			SetTextColor(dc,RGB(151,189,187));
 			DrawTextW(dc,L"생존 상태",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-			const wchar_t* labels[]={L"체력",L"기력",L"수분",L"오염"};
-			const COLORREF colors[]={RGB(210,102,88),RGB(96,179,154),RGB(107,163,202),RGB(198,167,99)};
-			for(int i=0;i<4;++i)
+			const wchar_t* labels[]={L"체력",L"기력",L"수분",L"오염",L"포만",L"피로"};
+			const COLORREF colors[]={RGB(210,102,88),RGB(96,179,154),RGB(107,163,202),RGB(198,167,99),RGB(154,182,102),RGB(168,146,194)};
+			for(int i=0;i<6;++i)
 			{
 				const int y=38+i*30;
 				RECT label={14,y,100,y+23},value={148,y,208,y+23};
@@ -332,13 +332,15 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 		delete g_World;
 		g_World = new PrototypeWorld(g_Renderer, g_WindowWidth, g_WindowHeight);
 		g_World->EnableBackgroundPrefetch();
-		g_StatusValues = {{-1,-1,-1,-1}};
+		g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
 		g_EquipmentText.clear();
         std::cout << "[월드 생성] 새 시드 " << g_World->GetWorldSeed() << "\n";
 		return;
 	}
 
-	if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
+	if(key==GLFW_KEY_R && (mods & GLFW_MOD_SHIFT)) {g_World->ToggleSleep();return;}
+    if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
+    if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
 	if (key == GLFW_KEY_G) g_World->GatherResource();
 	if (key == GLFW_KEY_B) g_World->ShowResources();
@@ -346,7 +348,10 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 	if (key == GLFW_KEY_V) g_World->StoreResources();
 	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
     if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();
-    if (key == GLFW_KEY_L) g_World->CraftCropCrate();
+    if (key == GLFW_KEY_L) {
+        if(mods & GLFW_MOD_SHIFT) g_World->SelectProductionCrate();
+        else g_World->CraftCropCrate();
+    }
     if (key == GLFW_KEY_O) g_World->TeachCropCrate();
     if (key == GLFW_KEY_J && (mods & GLFW_MOD_SHIFT)) {
         g_World->UseCropCrate();
@@ -382,13 +387,17 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 
 	if (key == GLFW_KEY_E) g_World->Interact((mods & GLFW_MOD_SHIFT)!=0);
 	if (key == GLFW_KEY_I) g_World->ShowVillage();
-	if (key == GLFW_KEY_Y) g_World->HelpResident();
+	if (key == GLFW_KEY_Y) {
+        if(mods & GLFW_MOD_ALT) g_World->ExchangeCrop(true);
+        else if(mods & GLFW_MOD_CONTROL) g_World->ExchangeCrop(false);
+        else g_World->HelpResident((mods & GLFW_MOD_SHIFT)!=0);
+    }
 	if (key == GLFW_KEY_P) g_World->PioneerKnowledge();
 	if (key == GLFW_KEY_U) g_World->ShareKnowledge();
 
 	if (key == GLFW_KEY_R) g_World->BroadcastSignal();
 
-	if (key == GLFW_KEY_F) g_World->Pickup();
+	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->Pickup(); }
 
 	if (key == GLFW_KEY_Z) g_World->MeleeAttack();
 
@@ -542,7 +551,7 @@ int main(int argc, char** argv)
 	g_TitleFont=CreateFontW(22,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
 	g_DetailFont=CreateFontW(18,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
 	g_LabelFont=CreateFontW(14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
-	g_StatusWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,18,18,224,164,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
+	g_StatusWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,18,18,224,224,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	g_EquipmentWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,928,18,334,180,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	SetWindowLongPtrW(g_StatusWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	SetWindowLongPtrW(g_EquipmentWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));

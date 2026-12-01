@@ -45,7 +45,11 @@ public:
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
 	void Interact(bool conversationOnly=false);
 	std::wstring GetInteractionPrompt() const;
-	void HelpResident();
+	void HelpResident(bool parts=false);
+    void EatCrop();
+    void ToggleSleep();
+    bool IsSleeping() const { return m_Sleeping; }
+    void ExchangeCrop(bool request);
 	void ShareKnowledge();
 	void PioneerKnowledge();
 	void ShowVillage();
@@ -59,6 +63,7 @@ public:
     void ServiceWaterPump();
     void BlockSupplyGuard();
     void CraftCropCrate();
+    void SelectProductionCrate();
     void TeachCropCrate();
     void UseCropCrate();
     bool SaveGame(const std::wstring& path);
@@ -71,7 +76,7 @@ public:
 	void ShowLocation();
 	void NextDialoguePage();
 	void DismissDialogue();
-	std::array<int,4> GetHudValues() const;
+	std::array<int,6> GetHudValues() const;
 	std::wstring GetEquipmentText() const;
 	void Pickup();
 	void MeleeAttack();
@@ -97,6 +102,7 @@ private:
         int model=-1, x=0, y=0, facingX=0, facingY=-1, index=-1;
         bool facility=false;
     };
+	using WalkTile=std::array<int,2>;
 	struct ResidentNpc
 	{
 		float worldX;
@@ -108,6 +114,11 @@ private:
 		int personalKnowledge=0;
 		int workDone=0;
         float machineRecovery=0.f;
+        int carriedCrops=0, workDestination=-1;
+        std::array<int,17> belongings{};
+        int home=-1, field=-1, meals=0, personalCrates=0, pantry=0;
+        float nextMeal=90.f;
+        std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
         bool crateOrderPending=false;
 		float goalX=0.f,goalY=0.f;
@@ -121,6 +132,7 @@ private:
 	struct Village {
 		int city=0,hubX=0,hubY=0,food=3,materials=0,improvements=0;
 		int square=-1,storage=-1,kitchen=-1;
+        int cropBox=-1, cropField=-1;
 	};
 
 	struct LootItem
@@ -138,11 +150,15 @@ private:
     int PlayableExtentY() const { return m_Layout>=WorldContent::LayoutVersion::Rebuild?WorldContent::kRebuildExtent:CompactLayout()?WorldContent::kPlayableExtentY:kWorldExtent; }
 	enum class Terrain : unsigned char { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
 	struct City { int x, y, radius, firstDistrict, districtCount; };
+    struct HarvestStock { int resourceTaken=0; float resourceReadyAt=0.f; };
     struct BuildingParcel {
         int x,y,facingX,facingY,roadDistance,appearance,zone,damage; // appearance is a WorldContent facility type ID
         WorldContent::DevelopmentStage developmentStage = WorldContent::DevelopmentStage::Ruined;
         int district=0,number=0;
         unsigned architectureSeed=0;
+        HarvestStock stock;
+        bool inspected=false,studied=false;
+        int crateCount=0,storedCrops=0;
     };
     struct DoorMotion {
         InteriorTarget target;
@@ -214,22 +230,26 @@ private:
 		bool studied = false;
 		int inspections = 0;
 		int crateCount=0, storedCrops=0;
-        int resourceTaken = 0;
-		float resourceReadyAt = 0.f;
         bool formerMarket=false;
         const char* annexRecord=nullptr;
         const char* ResearchMaterial() const {
             if(annexRecord) return annexRecord;
             return formerMarket?"옛 장터의 거래·검수 장부":WorldContent::kSites[type].material;
         }
-		unsigned architectureSeed=0;
+        HarvestStock stock;
+        unsigned architectureSeed=0;
 	};
 	struct ResourceRule { int item, stock, amount; float renewal; bool tool; };
 	ResourceRule ResourceFor(int type) const;
-	std::string ResourceStatus(const Facility& site) const;
+    int AvailableHarvest(HarvestStock& site,const ResourceRule& rule);
+    void TakeHarvest(HarvestStock& site,const ResourceRule& rule,int amount);
+	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
 	std::array<int, 17> m_Resources = {{}};
-	std::array<int, 17> m_StoredResources = {{}};
+	std::array<std::array<int,17>,29> m_DistrictStores{};
+    int InteractionDistrict() const;
+    int WorkshopDistrict() const;
+	bool KnowsCropCratePlan() const;
 	int m_CrateWorkshop=-1;
     static constexpr int kCrateWood=4;
     bool m_HasGatheringTool = false;
@@ -250,8 +270,25 @@ private:
 	mutable std::shared_ptr<MonitoringMap> m_MonitorMap;
 	std::unique_ptr<MonitoringPublisher> m_MonitorPublisher;
 	float m_GatherReadyAt = 0.f;
-	using WalkTile=std::array<int,2>;
-    std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal) const;
+    // Facility indices retain their save IDs. Ordinary addresses follow the facility range.
+    struct WorkSite {
+        int x,y,type,district;
+        WalkTile access;
+        bool inspected;
+        int& crateCount;
+        int& storedCrops;
+    };
+    WorkSite GetWorkSite(int index);
+    int CurrentWorkSite() const;
+    int HomeResident(int address) const;
+    std::string WorkSiteAddress(int index) const;
+    void RegisterCropBox(int index,bool select=false);
+    std::unordered_map<int,std::array<int,17>> m_PlayerLockers;
+    void UpdateFoodWork(ResidentNpc& npc);
+    bool AtWorkStation(ResidentNpc& npc,int destination);
+    void FinishResidentWork(ResidentNpc& npc);
+    mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
+    std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20) const;
     void InitializeVillageWalk();
     bool NearWaterPoint() const;
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
@@ -278,6 +315,7 @@ private:
 	void SyncSceneActors();
 	bool IsActorActive(ActorId id) const;
 	int FindNearbyFacility() const;
+    int InteractionSiteType() const;
 	int FacilityAt(int x, int y) const;
 	std::string FacilityAddress(const Facility& site) const;
 	static std::string FacilityAddress(const Facility& site, const std::vector<unsigned char>& roads);
@@ -438,6 +476,8 @@ private:
 	float m_Health = 100.f;
 	float m_Stamina = 100.f;
 	float m_Thirst = 74.f;
+    float m_Satiety=75.f,m_Fatigue=10.f;
+    bool m_Sleeping=false;
 	float m_Contamination = 8.f;
 	float m_ExerciseDistance = 0.f;
 	float m_CombatExperience = 0.f;
