@@ -25,7 +25,7 @@ public:
 	void Resize(int width,int height);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed,
-        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::Rebuild,bool expandPopulation=true);
+        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::StreetFronts,bool expandPopulation=true);
 	~PrototypeWorld();
 	uint32_t GetWorldSeed() const { return m_WorldSeed; }
     std::array<int,2> BackgroundPilotLocation() const { return {{m_BackgroundPilotX,m_BackgroundPilotY}}; }

@@ -1689,6 +1689,23 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         m_Renderer->SetDetailedGroundShadows(false);
         m_Renderer->ResetObjectScale();
     };
+    // Only the closest outdoor threshold gets a guide, including rear doors in older saves.
+    float nearestDoorDistance=8.f*8.f,doorScreenX=0.f,doorScreenY=0.f;
+    bool showDoor=false;
+    auto considerDoor=[&](int x,int y,int model,int facingX,int facingY) {
+        if(m_Interior.model>=0 || std::abs(x-m_PlayerX)>24.f || std::abs(y-m_PlayerY)>24.f) return;
+        const auto& entry=ModularBuildings::MainEntry(model);
+        auto point=entry.position;
+        point.y-=.35f;
+        point=ModularBuildings::Rotate(point,facingX,facingY);
+        const float wx=x+WorldContent::MetresToTiles(point.x),wy=y+WorldContent::MetresToTiles(point.y);
+        const float dx=wx-m_PlayerX,dy=wy-m_PlayerY,distance=dx*dx+dy*dy;
+        if(distance>=nearestDoorDistance) return;
+        nearestDoorDistance=distance;
+        WorldToScreen(wx,wy,&doorScreenX,&doorScreenY);
+        doorScreenY+=WorldContent::ProjectedHeight(point.z+entry.height);
+        showDoor=true;
+    };
     // The camera looks from the negative x+y direction. Process each world
     // diagonal back to front so buildings and actors share the same layers.
     for(int diagonal=radius*2;diagonal>=-radius*2;--diagonal)
@@ -1707,6 +1724,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             {
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
                     DrawFacility(facility,x,y);
+                    considerDoor(tileX,tileY,ModularBuildings::ForFacility(m_Facilities[facility].type),0,-1);
                 });
                 continue;
             }
@@ -1719,6 +1737,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
                     DrawBuilding(tileX,tileY,x,y);
                     const auto& parcel=m_Buildings[building];
+                    considerDoor(tileX,tileY,ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed),parcel.facingX,parcel.facingY);
                     if(m_Buildings[building].crateCount>0 && m_Renderer->HasPhotoAssets()) {
                         const auto access=GetWorkSite(int(m_Facilities.size())+building).access;
                         float crateX,crateY;
@@ -1817,7 +1836,12 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     }
     m_Renderer->ClearActorSightlines();
     m_Renderer->ResetWorldLight();
-
+    if(showDoor) {
+        for(float side:{-1.f,1.f})
+            m_Renderer->DrawLine(doorScreenX+side*5,doorScreenY+7,doorScreenX,doorScreenY+2,4,.06f,.12f,.14f);
+        for(float side:{-1.f,1.f})
+            m_Renderer->DrawLine(doorScreenX+side*5,doorScreenY+7,doorScreenX,doorScreenY+2,2,.56f,.92f,.85f);
+    }
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
     if(profile) {
@@ -3664,7 +3688,8 @@ bool PrototypeWorld::FindBuildingFrontage(int x,int y,
     const int directions[][2]={{-1,0},{0,-1},{1,0},{0,1}};
     int best=100000;
     bool found=false;
-    for(const auto& direction:directions)
+    for(const auto& direction:directions) {
+        if(m_Layout>=WorldContent::LayoutVersion::StreetFronts && direction[0]+direction[1]>0) continue;
         for(int step=minimumDistance;step<=maximumDistance;++step)
         {
             const int px=x+direction[0]*step;
@@ -3698,6 +3723,7 @@ bool PrototypeWorld::FindBuildingFrontage(int x,int y,
             *distance=step;
             found=true;
         }
+    }
     return found;
 }
 

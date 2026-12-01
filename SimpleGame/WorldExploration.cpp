@@ -604,6 +604,7 @@ void PrototypeWorld::InitializeExploration()
     }
     // Reserve authored footprints after geography, roads and crossings exist.
     std::array<int,WorldContent::kSiteTypeCount> counts={};
+    const bool streetFronts=m_Layout>=WorldContent::LayoutVersion::StreetFronts;
     const bool phaseOne=m_Layout>=WorldContent::LayoutVersion::PhaseOneShops;
     const int textile=TypeId(FacilityType::TextileWorkshop),supply=TypeId(FacilityType::DailySupplyShop);
     std::array<int,29> textileCount{},supplyCount{};
@@ -776,7 +777,7 @@ void PrototypeWorld::InitializeExploration()
                 std::array<int,WorldContent::kSiteTypeCount> weights={};
                 int total=0;
                 for(int type:types) {
-                    if(!eligible(type,x,y,city)) continue;
+                    if((streetFronts && !WorldContent::SiteAvailable(type,m_Layout)) || !eligible(type,x,y,city)) continue;
                     const auto box=WorldContent::FacilityReservation(type);
                     if(!fits(x-(box.x0+box.x1)/2,y-(box.y0+box.y1)/2,city,type)) continue;
                     const auto& rule=WorldContent::kSiteBalance[type];
@@ -957,13 +958,14 @@ void PrototypeWorld::InitializeExploration()
                 const float fringe=WorldContent::WithinCoast(float(x),float(y),36.f,m_Layout)?
                     (36.f-WorldContent::CoastClearance(float(x),float(y),m_Layout))*.006f:0.f;
                 if(prominence<density+radialDistance*.08f+fringe) continue;
-                bool landmark=true;
-                for(int oy=-1;oy<=1 && landmark;++oy)
-                    for(int ox=-1;ox<=1;++ox)
-                        if((ox!=0 || oy!=0) &&
-                           Noise(x+ox,y+oy,390)>prominence)
-                        {landmark=false;break;}
-                if(!landmark) continue;
+                if(!streetFronts) {
+                    bool landmark=true;
+                    for(int oy=-1;oy<=1 && landmark;++oy)
+                        for(int ox=-1;ox<=1;++ox)
+                            if((ox!=0 || oy!=0) && Noise(x+ox,y+oy,390)>prominence)
+                            {landmark=false;break;}
+                    if(!landmark) continue;
+                }
                 int facingX=0,facingY=0,distance=0;
                 const int localDistrict=WorldContent::DistrictLocalAt(cityIndex,float(x),float(y),m_Layout);
                 // 0 residential, 1 commercial, 2 industrial, 3 riverfront.
@@ -1002,7 +1004,7 @@ void PrototypeWorld::InitializeExploration()
     auto& reserved=occupied;
     // Give repeated ordinary premises a local catchment. Fixed facilities and
     // premises in another district never displace a district's own services.
-    constexpr int spacing=24;
+    const int spacing=streetFronts?10:24;
     const int bucketsPerSide=(kSide+spacing-1)/spacing;
     std::vector<std::vector<int>> nearbyParcels(bucketsPerSide*bucketsPerSide);
     for(const BuildingParcel& parcel:candidates)
