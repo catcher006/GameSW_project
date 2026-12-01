@@ -1521,7 +1521,6 @@ void PrototypeWorld::InitializeExploration()
             resident.village=city;resident.role=role;
             resident.isLegacy=city==m_StartCity && role==2;
             resident.relationship=role==0?8:(role==1?0:-8);
-            resident.personalKnowledge=role==2?1:0;
             const int hx=city==m_StartCity?m_StartX:village.hubX;
             const int hy=city==m_StartCity?m_StartY:village.hubY;
             bool placed=false;
@@ -1658,6 +1657,10 @@ std::string PrototypeWorld::InspectionText(const Facility& site) const
     if(rule.item>=0 && remaining==0) resource+=rule.renewal>0?" · 재생 대기":" · 고갈";
     else if(rule.tool) resource+=" · 도구 필요";
     std::string actions="G 채집 · J 기록 · H 가까운 주소";
+    if(m_LocalWorkshop>=0 && &site==&m_Facilities[m_LocalWorkshop])
+        actions=(m_WorkshopStage<WorkshopStage::Powered?"빈 구동축 결합부 · ":"")+PoweredWorkshopNote();
+    if(site.type==TypeId(FacilityType::MineralExtractionSorting))
+        actions=site.bedrockMined?"암반 광맥 소진 · G 표층 채집":"단단한 암반 발견 · Shift+G 착암기 · G 표층 채집";
     return "[건물] "+FacilitySignText(site)+"\n[유형] "+FacilityTypeName(site)+
         "\n[위치] "+FacilityAddress(site)+resource+
         "\n[지식] "+kDomains[kSites[site.type].domain]+" · "+kLevels[level]+
@@ -1759,6 +1762,22 @@ void PrototypeWorld::StudyFacility()
 		"\nQ 시설 정보 확인");
 }
 
+std::string PrototypeWorld::WorkshopResearchNote() const
+{
+    if(m_LocalWorkshop<0) return {};
+    const auto& workshop=m_Facilities[m_LocalWorkshop];
+    if(!workshop.inspected && !workshop.studied && !m_HeardWorkshopDriveReport) return {};
+    std::string note="\n[공방 동력 단서] "+FacilityAddress(workshop);
+    if(workshop.inspected) note+="\n현장 · 구동축 결합부가 비어 있다.";
+    if(workshop.studied) note+="\n정비서 · 축의 결합부가 동력을 전달한다.";
+    if(m_HeardWorkshopDriveReport) note+="\n주민 전언 · 축이 빠지면 작업대가 멈춘다고 한다.";
+    if(m_PlayerDiscovery>0) note+=m_PublicKnowledge>0?"\n연구 완료 · 개인 전수 기록 있음":"\n연구 완료 · U로 주민에게 전수";
+    else if(workshop.studied && (workshop.inspected || m_HeardWorkshopDriveReport))
+        note+="\n단서 일치 · 공방에서 P로 동력 연구";
+    else note+=workshop.studied?"\n현장(Q)이나 공방 주민(E)에게서 확인하세요.":"\n공방 입구의 정비서(K)와 대조하세요.";
+    return note;
+}
+
 void PrototypeWorld::ShowJournal()
 {
 	std::vector<int> visited;
@@ -1777,7 +1796,9 @@ void PrototypeWorld::ShowJournal()
     const Facility& site=m_Facilities[index];
 	SetDialogue("[기록 "+std::to_string((m_JournalIndex-1)%visited.size()+1)+"/"+std::to_string(visited.size())+"] "+FacilitySignText(site)+
         "\n"+FacilityTypeName(site)+"\n"+FacilityAddress(site)+" · "+DirectionTo(float(site.x),float(site.y))+
-        "\nJ 다음 장소 · Q 현장 조사");
+        (site.inspected && site.type==TypeId(FacilityType::MineralExtractionSorting)?
+            (site.bedrockMined?"\n암반 광맥 · 채굴 완료":"\n암반 광맥 · 착암기로 채굴 가능"):"")+
+        "\nJ 다음 장소 · Q 현장 조사"+WorkshopResearchNote());
 }
 
 void PrototypeWorld::NextDialoguePage()
@@ -1873,8 +1894,11 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	std::vector<int> local;
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다.");return;}
-	Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
-	const std::string news=FacilityAddress(site)+" · "+reports[turn%8];
+	const bool workshopLead=npc==m_LocalWorker && m_LocalWorkshop>=0 && !m_HeardWorkshopDriveReport;
+    Facility& site=m_Facilities[workshopLead?m_LocalWorkshop:local[(npc*3+turn/8)%local.size()]];
+    const char* report=workshopLead?"공방 작업대는 축이 빠지면 멈춘다고 들었어. 입구 정비서에 결합부 그림이 있어.":reports[turn%8];
+    if(workshopLead) m_HeardWorkshopDriveReport=true;
+    const std::string news=FacilityAddress(site)+" · "+report;
 	auto& known=m_Residents[npc].knownNews;
 	if(std::find(known.begin(),known.end(),news)==known.end()) {
 		if(known.size()>=20) known.erase(known.begin());
@@ -1883,9 +1907,9 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	RecordMonitorEvent(person.village,"news","주민 전언: "+news,MonitoringDistrictAt(person.worldX,person.worldY,person.village));
 	site.reported=true;
 	SetDialogue("["+std::string(names[npc%12])+" · "+roles[person.role]+" · "+bond+"] 목표: "+
-		(person.role==0?"보급 확보":person.role==1?"식량 유지":"공개 지식 개선")+"\n"+
+		(person.role==0?"보급 확보":person.role==1?"식량 유지":"기술 연구")+"\n"+
 		FacilityAddress(site)+" · "+DirectionTo(static_cast<float>(site.x),static_cast<float>(site.y))+"\n"+
-		reports[turn%8]+"\n[간판/전언] "+FacilitySignText(site)+" · [유형] "+FacilityTypeName(site)+
+		std::string(report)+"\n[간판/전언] "+FacilitySignText(site)+" · [유형] "+FacilityTypeName(site)+
 		"\n[관계] "+std::to_string(person.relationship)+" · [개인 지식] "+std::to_string(person.personalKnowledge));
 }
 
@@ -2030,6 +2054,7 @@ void PrototypeWorld::ShowResources()
     for(int item=0;item<WorldContent::kResourceTypeCount;++item)
         text+=std::string(kResourceNames[item])+" "+std::to_string(m_Resources[item])+" / "+(locker!=m_PlayerLockers.end()?std::to_string(locker->second[item]):"0")+"\n";
     text+=m_HasGatheringTool?"기본 채굴 도구 보유\n":"기본 채굴 도구 없음 · 목재 6 + 석재 6\n";
+    if(m_WorkshopStage==WorkshopStage::DrillCollected) text+="휴대용 전동 착암기 보유\n";
     text+="Shift+F 내 작물 먹기 · 공방 Q 조사·K 도면 학습 · L 상자 제작 · O 주민 전수 · G 채집 · V 개인 보관\n";
     text+="G 채집 · V 보관/회수 · T 도구 제작\n제작·정비공방 또는 물류창고에서 V. 배낭이 비면 회수합니다.";
     SetDialogue(text);
@@ -2060,6 +2085,83 @@ void PrototypeWorld::CraftGatheringTool()
     }
     m_Resources[0]-=6; m_Resources[1]-=6; m_HasGatheringTool=true;
     SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n채굴·광물선별장 입구에서 G로 표층 광석을 얻을 수 있습니다.");
+}
+
+namespace {
+constexpr int Scrap=2, Ore=3, Electronics=10, MachineParts=11, EnergyCell=16;
+}
+
+bool PrototypeWorld::HasWorkshopStock() const
+{
+    return m_LocalWorker>=0 && m_Residents[m_LocalWorker].belongings[Scrap]>=1 && m_Residents[m_LocalWorker].belongings[MachineParts]>=1;
+}
+
+std::string PrototypeWorld::PoweredWorkshopNote() const
+{
+    switch(m_WorkshopStage) {
+    case WorkshopStage::Idle: return "Shift+T 구동축 조립 의뢰 · 동력 연구를 공방 주민에게 U로 전수하세요.";
+    case WorkshopStage::ShaftOrdered: return "구동축 조립 대기 · 동력을 배운 공방 주민의 고철 1·기계부품 1 필요";
+    case WorkshopStage::ShaftReady: return "구동축 준비 · 내 보관함의 전자부품 1·에너지 셀 1로 Shift+T 가동";
+    case WorkshopStage::Powered: return "공작기계 가동 중 · 주민의 착암기 제작에 주민 소지 고철 1·기계부품 1 필요";
+    case WorkshopStage::DrillReady: return "착암기 완성 · 공방에서 Shift+T로 수령";
+    case WorkshopStage::DrillCollected: return "공작기계 가동 중 · 착암기 보유 · 채굴장에서 Shift+G로 암반 채굴";
+    }
+    return {};
+}
+
+void PrototypeWorld::OperatePoweredWorkshop()
+{
+    if(m_LocalWorkshop<0 || FindNearbyFacility()!=m_LocalWorkshop) {
+        SetDialogue("[동력 공방] 시작 마을 제작·정비공방 입구에서 조작하세요."); return;
+    }
+    if(m_WorkshopStage==WorkshopStage::Idle) {
+        if(m_LocalWorker<0) { SetDialogue("[동력 공방] 조립을 맡을 공방 주민이 없습니다."); return; }
+        m_WorkshopStage=WorkshopStage::ShaftOrdered;
+    } else if(m_WorkshopStage==WorkshopStage::ShaftReady &&
+              m_PlayerLockers[m_LocalWorkshop][Electronics]>0 && m_PlayerLockers[m_LocalWorkshop][EnergyCell]>0) {
+        --m_PlayerLockers[m_LocalWorkshop][Electronics]; --m_PlayerLockers[m_LocalWorkshop][EnergyCell];
+        m_WorkshopStage=WorkshopStage::Powered;
+        RecordMonitorEvent(m_StartCity,"workshop_powered","공방의 동력 공작기계가 가동됐습니다.",m_Facilities[m_LocalWorkshop].district);
+    } else if(m_WorkshopStage==WorkshopStage::DrillReady) {
+        m_WorkshopStage=WorkshopStage::DrillCollected;
+    }
+    SetDialogue("[동력 공방] "+PoweredWorkshopNote()+"\nV로 배낭의 전자부품·셀은 V로 보관하고, 고철·기계부품은 공방 주민 앞에서 Shift+Y로 건네세요.");
+}
+
+void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc)
+{
+    if(!AtWorkStation(npc,m_LocalWorkshop)) return;
+    if(npc.personalKnowledge>0) {
+        const bool shaft=m_WorkshopStage==WorkshopStage::ShaftOrdered;
+        --m_Residents[m_LocalWorker].belongings[Scrap]; --m_Residents[m_LocalWorker].belongings[MachineParts];
+        m_WorkshopStage=shaft?WorkshopStage::ShaftReady:WorkshopStage::DrillReady;
+        RecordMonitorEvent(npc.village,shaft?"shaft_assembled":"drill_built",
+            shaft?"주민이 구동축을 조립했습니다.":"주민이 동력 공작기계로 착암기를 제작했습니다.",m_Facilities[m_LocalWorkshop].district);
+    }
+    FinishResidentWork(npc);
+}
+
+void PrototypeWorld::DrillBedrock()
+{
+    const int index=FindNearbyFacility();
+    if(index<0 || m_Facilities[index].type!=TypeId(FacilityType::MineralExtractionSorting)) {
+        SetDialogue("[암반 채굴] 채굴·광물선별장 입구에서 암반을 찾으세요."); return;
+    }
+    auto& site=m_Facilities[index];
+    if(!site.inspected) { SetDialogue("[암반 채굴] Q로 광맥을 조사하세요."); return; }
+    if(site.bedrockMined) { SetDialogue("[암반 채굴] 이 암반 광맥의 광석은 모두 회수했습니다."); return; }
+    if(m_WorkshopStage!=WorkshopStage::DrillCollected) {
+        SetDialogue("[암반 채굴] 휴대용 착암기가 필요합니다. 표층 광석은 기본 채굴 도구로 G 채집."); return;
+    }
+    const int amount=ResourceFor(site.type).amount;
+    if(120-ResourceLoad()<amount) { SetDialogue("[암반 채굴] 광석을 담을 배낭 공간이 부족합니다."); return; }
+    if(m_WorldSeconds<m_GatherReadyAt) return;
+    if(m_Stamina<2.f) { SetDialogue("[암반 채굴] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
+    m_Resources[Ore]+=amount;
+    site.bedrockMined=true;
+    m_Stamina-=2.f;
+    m_GatherReadyAt=m_WorldSeconds+1.f;
+    SetDialogue("[암반 채굴] 착암기로 단단한 암반을 뚫어 광석 "+std::to_string(amount)+"개를 회수했습니다.");
 }
 
 std::string PrototypeWorld::PumpNote() const
@@ -2218,6 +2320,9 @@ void PrototypeWorld::ShowWorkshopGuide()
     std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
         " · Q 조사 후 F 마시기. 녹색 말뚝은 재배지(Q 조사·G 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
     text+="\n[개인 생활] I 주민 위치·상태 · Ctrl+Y 작물 주기 · Alt+Y 여분 요청 · Shift+F 식사 · 실내 Shift+R 수면";
+    text+="\n[동력 공방] "+PoweredWorkshopNote()+" · 부품 V 개인 보관";
+    text+="\n부품 탐색 · 고철은 자원재생공장, 기계부품은 금속제련·합금공장, 전자부품은 통신교환·관제국, 에너지 셀은 통합전력시설 등에서 회수합니다.";
+    text+="\n공방 동력 단서: Q 현장 조사 · K 정비서 · E 공방 주민 전언 · J 기록 · P 연구 · U 전수";
     text+="\n재배지의 경비 로봇을 조심하세요. 공격 예고 때 왼쪽 Ctrl로 막거나 뒤로 물러나세요.";
     if(m_WaterInspected) text+="\n[급수 설비] "+PumpNote();
     text+="\n제작·정비공방에서 Q 조사·K로 상자 도면 학습. 도면과 배낭 목재 4개가 있으면 어느 제작·정비공방에서든 L로 제작합니다.";

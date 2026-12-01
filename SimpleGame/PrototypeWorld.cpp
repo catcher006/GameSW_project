@@ -773,7 +773,11 @@ void PrototypeWorld::Update(float deltaTime)
             continue;
         }
 		const bool foodWork=!npc.crateOrderPending && npc.home>=0 && npc.field>=0 && m_WorldSeconds>=30.f && (npc.meals<2 || m_WorldSeconds>=npc.nextMeal);
-        if(npc.crateOrderPending) {
+        const bool poweredWork=int(i)==m_LocalWorker && (!npc.crateOrderPending || npc.belongings[0]<kCrateWood) &&
+            npc.personalKnowledge>0 && HasWorkshopStock() &&
+            (m_WorkshopStage==WorkshopStage::ShaftOrdered || m_WorkshopStage==WorkshopStage::Powered);
+        if(poweredWork) UpdatePoweredWork(npc);
+        else if(npc.crateOrderPending) {
             if(AtWorkStation(npc,npc.crateWorkshop)) {
                 auto shop=GetWorkSite(npc.crateWorkshop);
                 auto& wood=npc.belongings[0];
@@ -926,30 +930,30 @@ void PrototypeWorld::EatCrop()
 
 void PrototypeWorld::PioneerKnowledge()
 {
-	if(m_Interior.model>=0) return;
 	if(m_PlayerDiscovery>0) {SetDialogue("[근본 연구] 이미 이 시제품의 첫 지식 경계를 개척했습니다. U로 주민에게 공개하세요.");return;}
-	if(m_Knowledge[1]<1) {SetDialogue("[근본 연구] 먼저 시설을 Q로 조사하고 K로 기계 분야 자료를 학습하세요.");return;}
-	int home=-1;
-	for(int i=0;i<int(m_Facilities.size());++i)
-		if(m_Facilities[i].type==TypeId(FacilityType::FabricationRepairWorkshop) && m_Facilities[i].district==m_Cities[m_StartCity].firstDistrict) {home=i;break;}
-	if(home<0 || hypotf(m_PlayerX-m_Facilities[home].x,m_PlayerY-m_Facilities[home].y)>12.f) {
-		SetDialogue("[근본 연구] 시작 마을의 제작·정비공방으로 돌아가 P를 누르세요.");return;
-	}
+    if(m_LocalWorkshop<0 || FindNearbyFacility()!=m_LocalWorkshop) {
+        SetDialogue("[근본 연구] 시작 마을의 제작·정비공방 입구에서 P로 연구하세요."); return;
+    }
+    const auto& workshop=m_Facilities[m_LocalWorkshop];
+    if(!workshop.studied || (!workshop.inspected && !m_HeardWorkshopDriveReport)) {
+        SetDialogue("[근본 연구] 정비서(K)를 현장 조사(Q) 또는 공방 주민 전언(E)과 대조하세요."+WorkshopResearchNote());
+        return;
+    }
 	m_PlayerDiscovery=1;
-	SetDialogue("[근본 연구] 플레이어가 복구 동력의 새로운 원리를 처음 확정했습니다. NPC는 이 경계를 독자적으로 넘지 못합니다. U로 공개하면 주민이 개선·보급합니다.");
+	SetDialogue("[근본 연구] 플레이어가 복구 동력의 새로운 원리를 처음 확정했습니다. NPC는 이 경계를 독자적으로 넘지 못합니다. 주민과 대면해 U로 직접 가르치세요.");
 }
 
 void PrototypeWorld::ShareKnowledge()
 {
 	const int index=FindNearbyResident();
 	if(index<0) {SetDialogue("[지식 공개] 주민에게 가까이 가서 U를 누르세요.");return;}
-	if(m_PlayerDiscovery<=m_PublicKnowledge) {SetDialogue("[지식 공개] 공개할 새로운 근본 지식이 없습니다. Q 조사 / K 학습 / P 연구");return;}
-	m_PublicKnowledge=m_PlayerDiscovery;
 	ResidentNpc& npc=m_Residents[index];
-	npc.personalKnowledge=(std::max)(npc.personalKnowledge,m_PublicKnowledge);
-	npc.relationship=(std::min)(100,npc.relationship+12);
+    if(m_PlayerDiscovery<=npc.personalKnowledge) {SetDialogue("[전수] 이 주민에게 전수할 새로운 연구가 없습니다.");return;}
+    npc.personalKnowledge=m_PlayerDiscovery;
+    m_PublicKnowledge=m_PlayerDiscovery;
+    npc.relationship=(std::min)(100,npc.relationship+12);
 	RecordMonitorEvent(npc.village,"knowledge_shared","플레이어가 새로운 원리를 공개했습니다.");
-	SetDialogue("[지식 공개] 새로운 원리가 사회에 공유되었습니다. 주민들은 시간에 따라 학습하고 기존 기술을 개선하지만 다음 경계는 스스로 해금하지 못합니다.");
+	SetDialogue("[지식 공개] 대화 중인 주민이 동력 원리를 배웠습니다. 다른 주민에게는 직접 전수하세요.");
 }
 
 void PrototypeWorld::ShowVillage()

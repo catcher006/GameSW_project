@@ -60,6 +60,8 @@ public:
 	void StoreResources();
 	void CraftGatheringTool();
     void ShowWorkshopGuide();
+    void OperatePoweredWorkshop();
+    void DrillBedrock();
     void ServiceWaterPump();
     void BlockSupplyGuard();
     void CraftCropCrate();
@@ -230,6 +232,7 @@ private:
 		bool studied = false;
 		int inspections = 0;
 		int crateCount=0, storedCrops=0;
+        bool bedrockMined=false;
         bool formerMarket=false;
         const char* annexRecord=nullptr;
         const char* ResearchMaterial() const {
@@ -286,6 +289,11 @@ private:
     std::unordered_map<int,std::array<int,17>> m_PlayerLockers;
     void UpdateFoodWork(ResidentNpc& npc);
     bool AtWorkStation(ResidentNpc& npc,int destination);
+    enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
+    WorkshopStage m_WorkshopStage=WorkshopStage::Idle;
+    bool HasWorkshopStock() const;
+    void UpdatePoweredWork(ResidentNpc& npc);
+    std::string PoweredWorkshopNote() const;
     void FinishResidentWork(ResidentNpc& npc);
     mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
     std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20) const;
@@ -336,6 +344,8 @@ private:
 	std::vector<Village> m_Villages;
 	int m_PublicKnowledge=0;
 	int m_PlayerDiscovery=0;
+    bool m_HeardWorkshopDriveReport=false;
+    std::string WorkshopResearchNote() const;
 	std::vector<ActorId> m_FacilityActors;
 	std::vector<Terrain> m_Terrain;
 	std::vector<unsigned char> m_RailTiles;

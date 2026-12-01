@@ -342,7 +342,10 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
     if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
-	if (key == GLFW_KEY_G) g_World->GatherResource();
+	if (key == GLFW_KEY_G) {
+        if(mods & GLFW_MOD_SHIFT) g_World->DrillBedrock();
+        else g_World->GatherResource();
+    }
 	if (key == GLFW_KEY_B) g_World->ShowResources();
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
@@ -378,7 +381,10 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
         }
         return;
     }
-    if (key == GLFW_KEY_T) g_World->CraftGatheringTool();
+    if (key == GLFW_KEY_T) {
+        if(mods & GLFW_MOD_SHIFT) g_World->OperatePoweredWorkshop();
+        else g_World->CraftGatheringTool();
+    }
 	if (key == GLFW_KEY_Q) g_World->InspectFacility();
 	if (key == GLFW_KEY_K) g_World->StudyFacility();
 	if (key == GLFW_KEY_J) g_World->ShowJournal();
