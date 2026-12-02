@@ -2215,12 +2215,20 @@ bool Renderer::LoadPlayerAnimation()
         if(opaque) {crown=y;break;}
     }
     m_StandingSpriteHeight=.94f-float(crown)/side;
-    for(int frame=0;frame<kPlayerLayerCount;++frame) {
-        auto& mask=m_PlayerMasks[frame];mask.resize(4096);
-        for(int y=0;y<64;++y) for(int x=0;x<64;++x) {
-            int ix=(std::min)(side-1,int((m_PlayerU0+(m_PlayerU1-m_PlayerU0)*(x+.5f)/64)*side));
-            int iy=(std::min)(side-1,int((m_PlayerV0+(m_PlayerV1-m_PlayerV0)*(y+.5f)/64)*side));
-            mask[y*64+x]=frames[(size_t(frame)*side*side+iy*side+ix)*4+3];
+    constexpr int maskSide = 64;
+    std::array<int, maskSide> sampleX, sampleY;
+    for (int i = 0; i < maskSide; ++i) {
+        sampleX[i] = (std::min)(side - 1, int((m_PlayerU0 + (m_PlayerU1 - m_PlayerU0) * (i + .5f) / maskSide) * side));
+        sampleY[i] = (std::min)(side - 1, int((m_PlayerV0 + (m_PlayerV1 - m_PlayerV0) * (i + .5f) / maskSide) * side));
+    }
+    for (int frame = 0; frame < kPlayerLayerCount; ++frame) {
+        auto& mask = m_PlayerMasks[frame];
+        mask.resize(maskSide * maskSide);
+        const auto* pixels = frames.data() + size_t(frame) * side * side * 4;
+        for (int y = 0; y < maskSide; ++y) {
+            const auto* row = pixels + sampleY[y] * side * 4;
+            for (int x = 0; x < maskSide; ++x)
+                mask[y * maskSide + x] = row[sampleX[x] * 4 + 3];
         }
     }
     std::cout<<"Uploading player animation textures"<<std::endl;
