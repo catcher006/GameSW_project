@@ -114,6 +114,38 @@ bool SaveFrameBitmap(const char* path,const std::vector<unsigned char>& pixels) 
 }
 }
 struct RendererAssetTests {
+    static void CheckPlayerRig(Renderer& renderer,const char* previewPrefix) {
+        // Rendering a real world frame must have selected the skinned player.
+        assert(renderer.m_PlayerRig.vao && !renderer.m_PlayerRig.pose.empty());
+        renderer.SetViewZoom(12.f);
+        auto frame=[&](int motion,float phase) {
+            renderer.BeginFrame(1.f);
+            assert(renderer.DrawPlayerModel(0,-8,0,motion,7,phase,false));
+            renderer.EndFrame();
+            assert(glGetError()==GL_NO_ERROR);
+            return ReadFramePixels();
+        };
+        std::vector<unsigned char> previous;
+        for(int motion=0;motion<3;motion++) {
+            const auto start=frame(motion,0);
+            assert(start!=previous && start!=frame(motion,.25f));
+            assert(start==frame(motion,1.f));
+            previous=start;
+        }
+        if(previewPrefix) for(int i=0;i<60;++i) {
+            renderer.BeginFrame(1.f);
+            renderer.DrawRect(0,0,renderer.ViewWidth(),renderer.ViewHeight(),.39f,.41f,.43f);
+            const float t=i/30.f;
+            for(int state=0;state<3;++state) {
+                const float cycles[]={t/3.f,t,t/.45f};
+                assert(renderer.DrawPlayerModel((state-1)*24.f,-8,0,state,7,cycles[state],false));
+            }
+            renderer.EndFrame();
+            char suffix[16];std::snprintf(suffix,sizeof(suffix),"-%02d.bmp",i);
+            assert(SaveFrameBitmap((std::string(previewPrefix)+suffix).c_str(),ReadFramePixels()));
+        }
+        std::cout<<"PASS: game uses 3D player; idle, walk and run animate and wrap on GPU\n";
+    }
     static void DisableGroundShadowColor(Renderer& renderer) {
         auto& shadow=renderer.m_BuildingShadowProgram;assert(shadow.id && shadow.opacity>=0);
         glUseProgram(shadow.id);glUniform1f(shadow.opacity,0.f);
@@ -3416,6 +3448,12 @@ int main(int argc, char** argv) {
     if(!renderer.HasPhotoAssets()) {
         std::cerr<<"Photo assets failed to load"<<std::endl;
         return 5;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"player-rig")==0) {
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        world.Render(1.f);
+        RendererAssetTests::CheckPlayerRig(renderer,argc>2?argv[2]:nullptr);
+        return 0;
     }
     const bool closeDoorway=argc>=2 && std::strcmp(argv[1],"world-interior-close")==0;
     if(closeDoorway || (argc>=2 && std::strcmp(argv[1],"world-interior")==0)) {

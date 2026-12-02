@@ -97,6 +97,8 @@ public:
     void ClearActorSightlines() { m_ActorSightlines.clear(); }
     void AddActorSightline(CameraProjection::Point relativeToPlayer) { m_ActorSightlines.push_back(relativeToPlayer); }
     void DrawPlayerShadow(float cx,float ground,float height,bool castSunShadow=true);
+    bool DrawPlayerModel(float x,float ground,float elevation,int motion,int facing,
+        float phase,bool outdoors,int previousMotion=0,float previousPhase=0.f,float transition=1.f);
     bool HasFutureProps() const {return m_FuturePropsReady;}
     void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
     void DrawAddressSprite(int number,bool available,float cx,float ground,float width,float height);
@@ -149,6 +151,14 @@ private:
 	void DeleteGraphicsResources();
     bool LoadPhotoAssets();
     bool LoadPlayerAnimation();
+    bool LoadPlayerModel();
+    struct PlayerRig {
+        GLuint vao=0, vertices=0, indices=0, palette=0, albedo=0, program=0;
+        GLint viewport=-1,origin=-1,yaw=-1,scale=-1,depth=-1,sun=-1,tint=-1,shadow=-1,sunStrength=-1;
+        unsigned boneCount=0,samples=0,indexCount=0;
+        bool attempted=false;
+        std::vector<float> clips,pose;
+    } m_PlayerRig;
     bool LoadFutureProps();
     void PrepareLivingModel(int id, const LivingBuildings::Model& model);
     void PrepareBuildingMaterials();

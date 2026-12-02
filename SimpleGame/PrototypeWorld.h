@@ -536,6 +536,8 @@ private:
     bool m_RunHeld=false;
     int m_PlayerFacing=0;
     PlayerMotion::State m_PlayerMotion=PlayerMotion::Idle;
+    PlayerMotion::State m_PreviousPlayerMotion=PlayerMotion::Idle;
+    float m_PreviousPlayerPhase=0.f,m_PlayerTransition=1.f;
     float m_PlayerGaitPhase=0.f;
     float m_PlayerEntryDistance=0.f;
 	float m_InteractionPulse = 0.f;

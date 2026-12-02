@@ -800,6 +800,12 @@ void PrototypeWorld::Update(float deltaTime)
         guard.treadPhase=std::fmod(guard.treadPhase+(guard.offset-offset)*segment*5.f+10.f,1.f);
     }
     m_PlayerMotion=m_PlayerMoving?(m_RunHeld?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
+    if(previousMotion!=m_PlayerMotion) {
+        m_PreviousPlayerMotion=previousMotion;
+        m_PreviousPlayerPhase=m_PlayerGaitPhase;
+        m_PlayerTransition=0.f;
+    }
+    m_PlayerTransition=(std::min)(1.f,m_PlayerTransition+motionDt/.12f);
     if((previousMotion==PlayerMotion::Idle)!=(m_PlayerMotion==PlayerMotion::Idle)) {
         m_PlayerGaitPhase=0.f;
         m_PlayerEntryDistance=0.f;
@@ -3961,6 +3967,11 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
             m_Renderer->DrawLine(x0,y0,x1,y1,1.f,.36f,1.f,.87f);
         }
         m_Renderer->EndActorDepth();
+    }
+    if(player) {
+        if(m_Renderer->DrawPlayerModel(screenX,screenY,PlayerRenderElevation(),m_PlayerMotion,
+            m_PlayerFacing,m_PlayerGaitPhase,m_Interior.model<0,
+            m_PreviousPlayerMotion,m_PreviousPlayerPhase,m_PlayerTransition)) return;
     }
     const float bob=moving?sinf((player?m_PlayerGaitPhase:gaitPhase)*6.283185f)*WorldContent::ProjectedHeight(.035f):0.f;
     if(m_Renderer->HasPhotoAssets())
