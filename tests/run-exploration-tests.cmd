@@ -16,7 +16,7 @@ Debug\AssetCacheTests.exe
 if errorlevel 1 exit /b 1
 msbuild SimpleGame.sln /p:Configuration=Debug /p:Platform=x86 /p:PreferredToolArchitecture=x64 /m /v:minimal
 if errorlevel 1 exit /b 1
-cl /nologo /EHsc /MDd /std:c++14 /utf-8 tests\ExplorationTests.cpp SimpleGame\Debug\PrototypeWorld.obj SimpleGame\Debug\WorldExploration.obj SimpleGame\Debug\WorldSave.obj SimpleGame\Debug\Renderer.obj SimpleGame\Debug\BackgroundRenderer.obj SimpleGame\Debug\Actor.obj SimpleGame\Debug\SceneGraph.obj SimpleGame\Debug\stdafx.obj /FoDebug\ExplorationTests.obj /FeDebug\ExplorationTests.exe /link /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
+cl /nologo /EHsc /MDd /std:c++14 /utf-8 tests\ExplorationTests.cpp SimpleGame\Debug\PrototypeWorld.obj SimpleGame\Debug\WorldExploration.obj SimpleGame\Debug\WorldSave.obj SimpleGame\Debug\Renderer.obj SimpleGame\Debug\PlayerModelRenderer.obj SimpleGame\Debug\BackgroundRenderer.obj SimpleGame\Debug\Actor.obj SimpleGame\Debug\SceneGraph.obj SimpleGame\Debug\stdafx.obj /FoDebug\ExplorationTests.obj /FeDebug\ExplorationTests.exe /link /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
 Debug\ExplorationTests.exe %*
 set "terrainResult=%errorlevel%"

@@ -152,6 +152,7 @@ private:
     bool LoadPhotoAssets();
     bool LoadPlayerAnimation();
     bool LoadPlayerModel();
+    void DeletePlayerModel();
     struct PlayerRig {
         GLuint vao=0, vertices=0, indices=0, palette=0, albedo=0, program=0;
         GLint viewport=-1,origin=-1,yaw=-1,scale=-1,depth=-1,sun=-1,tint=-1,shadow=-1,sunStrength=-1;

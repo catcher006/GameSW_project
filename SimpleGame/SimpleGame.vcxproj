@@ -207,6 +207,7 @@
     <ClCompile Include="WorldSave.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
     <ClCompile Include="Renderer.cpp" />
+    <ClCompile Include="PlayerModelRenderer.cpp" />
     <ClCompile Include="BackgroundRenderer.cpp" />
     <ClCompile Include="SimpleGame.cpp" />
     <ClCompile Include="stdafx.cpp">

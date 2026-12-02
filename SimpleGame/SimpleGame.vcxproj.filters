@@ -140,6 +140,9 @@
     <ClCompile Include="Renderer.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="PlayerModelRenderer.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="BackgroundRenderer.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
