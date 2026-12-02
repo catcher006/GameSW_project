@@ -61,7 +61,7 @@ function renderMapResults(){if(!dev.data)return;
  if(!dev.features.length)$('mapResults').append(el('p','검색 결과가 없습니다.'));pageStatus('map',dev.mapPage,dev.features.length);
 }
 function showFeature(id,recenter=true){const f=(dev.data?.features||[]).find(f=>f.id===id&&dev.index.features.some(entry=>entry.id===f.id));if(!f)return;clearActor();dev.selected=id;$('mapDetail').replaceChildren(el('h3',f.name));
- for(const text of [`건물 유형: ${f.type}`,`분류: ${f.category}`,`3D 모델: ${f.modularModel.slug}`,`주소: ${f.address}`,`구: ${regionName(f)}`,`좌표: X ${f.position.x}, Y ${f.position.y}`,`개발자 ID: ${f.id}`])$('mapDetail').append(el('p',text));
+ for(const text of [`건물 유형: ${f.type}`,`분류: ${f.category}`,`3D 모델: ${f.modularModel.variantSlug || f.modularModel.slug}`,`주소: ${f.address}`,`구: ${regionName(f)}`,`좌표: X ${f.position.x}, Y ${f.position.y}`,`개발자 ID: ${f.id}`])$('mapDetail').append(el('p',text));
  if(f.kind==='facility')for(const text of [`게임 발견 여부: ${f.discovered?'발견':'미발견 (개발자 화면에 공개)'}`,`연구 자료: ${value(f.researchMaterial)}`,`자원 유형 ID: ${value(f.resourceType)} · 초기 비축량: ${value(f.resourceStock)} · 채집량: ${value(f.resourceTaken)}`])$('mapDetail').append(el('p',text));
  if(recenter){dev.cx=f.position.x;dev.cy=f.position.y;dev.zoom=12;$('worldMapSection').scrollIntoView({behavior:'smooth',block:'start'});drawMap()}
 }

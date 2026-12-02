@@ -25,7 +25,7 @@ public:
 	void Resize(int width,int height);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight);
 	PrototypeWorld(Renderer* renderer, int windowWidth, int windowHeight, uint32_t seed,
-        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::NeighborhoodBlocks,bool expandPopulation=true);
+        WorldContent::LayoutVersion layout=WorldContent::LayoutVersion::WalkableDistricts,bool expandPopulation=true);
 	~PrototypeWorld();
 	uint32_t GetWorldSeed() const { return m_WorldSeed; }
     std::array<int,2> BackgroundPilotLocation() const { return {{m_BackgroundPilotX,m_BackgroundPilotY}}; }
@@ -171,6 +171,7 @@ private:
         WorldContent::DevelopmentStage developmentStage = WorldContent::DevelopmentStage::Ruined;
         int district=0,number=0;
         unsigned architectureSeed=0;
+        int model=-1;
         HarvestStock stock;
         bool inspected=false,studied=false;
         int crateCount=0,storedCrops=0;

@@ -130,7 +130,7 @@ int PrototypeWorld::FindNearbyBuilding() const {
     int nearest=-1;float best=2.5f;
     for(size_t i=0;i<m_Buildings.size();++i) {
         const auto& b=m_Buildings[i];
-        const int step=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+        const int step=WorldContent::OrdinaryAccessStep(b.model);
         const float distance=hypotf(m_PlayerX-b.x-b.facingX*step,m_PlayerY-b.y-b.facingY*step);
         if(distance<best) {best=distance;nearest=int(i);}
     }
@@ -248,6 +248,7 @@ void PrototypeWorld::InitializeExploration()
             reserveAxis(arterialAxes[to].y,y.second)};
     }
     const bool neighborhoodBlocks=m_Layout>=WorldContent::LayoutVersion::NeighborhoodBlocks;
+    const bool walkableDistricts=m_Layout>=WorldContent::LayoutVersion::WalkableDistricts;
     auto makeLines=[&](int center,int halfSize,int city,int axis) {
         const auto& mainAxes=axis==0?arterialAxes[city].x:arterialAxes[city].y;
         std::vector<int> lines=mainAxes;
@@ -256,7 +257,9 @@ void PrototypeWorld::InitializeExploration()
             for(int block=0;;++block) {
                 const unsigned variation=WorldHash(m_WorldSeed^unsigned(city*7919+axis*1009+block*173+direction*31));
                 // Shorter local blocks give interior lots more usable street frontage.
-                const int blockTiles=neighborhoodBlocks?16+int(variation%15):17+int(variation%21);
+                const bool shortAxis=axis==(city%2);
+                const int blockTiles=walkableDistricts?(shortAxis?14+int(variation%6):21+int(variation%8)):
+                    neighborhoodBlocks?16+int(variation%15):17+int(variation%21);
                 position+=direction*blockTiles;
                 if(std::abs(position-center)>=halfSize-3) break;
                 // Separate local streets from fixed arterials so their
@@ -412,7 +415,8 @@ void PrototypeWorld::InitializeExploration()
     {
         const City& c=m_Cities[city];
         std::vector<DistrictStreet> streets;
-        stamp(c.x,c.y,3,false,true);
+        const int mainWidth=walkableDistricts && c.districtCount==2?2:3;
+        stamp(c.x,c.y,mainWidth,false,true);
         auto streetFits=[&](int x,int y,int width) {
             const float footprint=1.42f*(width+.5f);
             // Leave room for a planted verge. Narrow side streets recede first.
@@ -427,7 +431,7 @@ void PrototypeWorld::InitializeExploration()
         for(int district=c.firstDistrict;district<c.firstDistrict+c.districtCount;++district)
         {
             const DistrictCenter& d=centers[district];
-            route(c.x,c.y,d.x,d.y,5000+district,3,false);
+            route(c.x,c.y,d.x,d.y,5000+district,walkableDistricts?2:3,false);
             const auto bounds=WorldContent::DistrictBounds(city,district-c.firstDistrict,m_Layout);
             auto layStreet=[&](int line,int lo,int hi,int width,bool alongX) {
                 int first=lo;
@@ -439,17 +443,17 @@ void PrototypeWorld::InitializeExploration()
                 }
                 if(first<hi) streets.push_back({district,line,first,hi,width,alongX});
             };
-            auto streetWidth=[](const std::vector<int>& lines,int line,int center) {
-                if(line==center) return 3;
+            auto streetWidth=[&](const std::vector<int>& lines,int line,int center,int axis) {
+                if(line==center) return walkableDistricts && axis!=city%2?2:mainWidth;
                 const int ordinal=int(std::lower_bound(lines.begin(),lines.end(),line)-lines.begin());
-                return ordinal%2==0?2:1;
+                return ordinal%(walkableDistricts?4:2)==0?2:1;
             };
             for(int line:d.streetsY)
                 layStreet(line,int(bounds.minX)+districtStreetInset,int(bounds.maxX)-districtStreetInset,
-                    streetWidth(cityStreets[city].y,line,c.y),true);
+                    streetWidth(cityStreets[city].y,line,c.y,1),true);
             for(int line:d.streetsX)
                 layStreet(line,int(bounds.minY)+districtStreetInset,int(bounds.maxY)-districtStreetInset,
-                    streetWidth(cityStreets[city].x,line,c.x),false);
+                    streetWidth(cityStreets[city].x,line,c.x,0),false);
         }
         auto streetCell=[](const DistrictStreet& street,int along,int offset) {
             const int x=street.alongX?along:street.line+offset;
@@ -708,8 +712,12 @@ void PrototypeWorld::InitializeExploration()
     findLot(workshop,m_StartCity,m_StartX,m_StartY,40,1,false,homeDistrict,801);
     const int starterTypes[]={TypeId(FacilityType::DetachedResidence),TypeId(FacilityType::ConstructionComponentsFactory),
         TypeId(FacilityType::DailySupplyShop),TypeId(FacilityType::CropProduction)};
-    for(int type:starterTypes)
+    for(int type:starterTypes) {
+        // Keep starter materials in town, with the large works preferring an industrial site.
+        if(walkableDistricts && type==TypeId(FacilityType::ConstructionComponentsFactory) &&
+           findLot(type,m_StartCity,m_StartX,m_StartY,64,2,true,-1,820+type*2))continue;
         findLot(type,m_StartCity,m_StartX,m_StartY,64,2,false,-1,820+type*2);
+    }
 
     // Place at least one of each type before allocating optional street lots.
     // Large landmarks get first choice of lots that can hold their full yards.
@@ -974,7 +982,12 @@ void PrototypeWorld::InitializeExploration()
                 // 0 residential, 1 commercial, 2 industrial, 3 riverfront.
                 const float choice=Noise(x,y,96);
                 FacilityType type;
-                if(zone==0) type=choice<.55f?FacilityType::DetachedResidence:
+                if(walkableDistricts && zone==0)
+                    type=choice<.84f?FacilityType::DetachedResidence:FacilityType::DailySupplyShop;
+                else if(walkableDistricts && zone==1)
+                    type=choice<.55f?FacilityType::DailySupplyShop:choice<.80f?FacilityType::TextileWorkshop:
+                        choice<.90f?FacilityType::DetachedResidence:FacilityType::PublicWash;
+                else if(zone==0) type=choice<.55f?FacilityType::DetachedResidence:
                     choice<.80f?FacilityType::SharedResidence:FacilityType::DailySupplyShop;
                 else if(zone==1) type=choice<.45f?FacilityType::DailySupplyShop:
                     choice<.72f?FacilityType::TextileWorkshop:
@@ -987,10 +1000,12 @@ void PrototypeWorld::InitializeExploration()
                 const int appearance=TypeId(type);
                 if(!WorldContent::SiteAvailable(appearance,m_Layout)) continue;
                 const unsigned architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u));
-                const auto frontage=WorldContent::OrdinaryFrontageRange(appearance,architectureSeed);
+                const int model=ModularBuildings::ForStreetParcel(appearance,walkableDistricts);
+                const auto frontage=WorldContent::OrdinaryFrontageRange(model,walkableDistricts);
                 if(!FindBuildingFrontage(x,y,&facingX,&facingY,&distance,frontage.first,frontage.second))continue;
                 const int damage=(std::min)(2,int(Noise(x,y,97)*3.f));
                 BuildingParcel parcel={x,y,facingX,facingY,distance,appearance,zone,damage};
+                parcel.model=model;
                 parcel.district=city.firstDistrict+localDistrict;
                 parcel.architectureSeed=architectureSeed;
                 candidates.push_back(parcel);
@@ -1007,13 +1022,14 @@ void PrototypeWorld::InitializeExploration()
     auto& reserved=occupied;
     // Give repeated ordinary premises a local catchment. Fixed facilities and
     // premises in another district never displace a district's own services.
-    const int spacing=neighborhoodBlocks?6:(streetFronts?10:24);
-    const int bucketsPerSide=(kSide+spacing-1)/spacing;
+    const int bucketSize=walkableDistricts?8:neighborhoodBlocks?6:(streetFronts?10:24);
+    const int bucketsPerSide=(kSide+bucketSize-1)/bucketSize;
     std::vector<std::vector<int>> nearbyParcels(bucketsPerSide*bucketsPerSide);
     for(const BuildingParcel& parcel:candidates)
     {
         if(phaseOne && parcel.appearance==textile && textileCount[parcel.district]>=WorldContent::kPhaseOneTextileLimitPerDistrict) continue;
-        const int bx=(parcel.x+kExtent)/spacing,by=(parcel.y+kExtent)/spacing;
+        const int bx=(parcel.x+kExtent)/bucketSize,by=(parcel.y+kExtent)/bucketSize;
+        const int spacing=walkableDistricts?(parcel.zone==2?8:parcel.model==0?5:4):bucketSize;
         auto sameUseNearby=[&]() {
             for(int y=(std::max)(0,by-1);y<=(std::min)(bucketsPerSide-1,by+1);++y)
                 for(int x=(std::max)(0,bx-1);x<=(std::min)(bucketsPerSide-1,bx+1);++x)
@@ -1027,7 +1043,7 @@ void PrototypeWorld::InitializeExploration()
         };
         if(CompactLayout() && sameUseNearby()) continue;
         bool clear=true;
-        const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY);
+        const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.model,parcel.facingX,parcel.facingY);
         const int x0=int(std::floor(bounds.minimum.x/WorldContent::kTileMetres+.5f)),x1=int(std::ceil(bounds.maximum.x/WorldContent::kTileMetres-.5f));
         const int y0=int(std::floor(bounds.minimum.y/WorldContent::kTileMetres+.5f)),y1=int(std::ceil(bounds.maximum.y/WorldContent::kTileMetres-.5f));
         const int radius=(std::max)((std::max)(-x0,x1),(std::max)(-y0,y1));
@@ -1059,12 +1075,12 @@ void PrototypeWorld::InitializeExploration()
                 const int cell=(parcel.y+oy+kExtent)*kSide+
                     parcel.x+ox+kExtent;
                 reserved[cell]=1;
-                if(WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY,
+                if(WorldContent::OrdinaryBuildingContainsPoint(parcel.model,parcel.facingX,parcel.facingY,
                     WorldContent::TilesToMetres(float(ox)),WorldContent::TilesToMetres(float(oy)),WorldContent::kTileMetres*.5f))
                     m_BuildingFootprints[cell]=1;
                 else {m_BuildingAccess[cell]=1;m_Terrain[cell]=Terrain::Rubble;}
             }
-        const int entranceStep=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+        const int entranceStep=WorldContent::OrdinaryAccessStep(parcel.model);
         for(int step=entranceStep;step<parcel.roadDistance;++step)
         {
             const int cell=(parcel.y+parcel.facingY*step+kExtent)*kSide+
@@ -1869,7 +1885,7 @@ void PrototypeWorld::RefreshLocation()
     int building=-1;
     for(size_t i=0;i<m_Buildings.size();++i) {
         const auto& b=m_Buildings[i];
-        const int step=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+        const int step=WorldContent::OrdinaryAccessStep(b.model);
         const float dx=m_PlayerX-b.x-b.facingX*step,dy=m_PlayerY-b.y-b.facingY*step;
         const float distance=dx*dx+dy*dy;
         if(distance<best) {best=distance;building=int(i);}
@@ -2552,7 +2568,7 @@ PrototypeWorld::WorkSite PrototypeWorld::GetWorkSite(int index)
         return {f.x,f.y,f.type,f.district,{{f.x+offset.x,f.y+offset.y}},f.inspected,f.crateCount,f.storedCrops};
     }
     auto& b=m_Buildings[index-m_Facilities.size()];
-    const int step=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+    const int step=WorldContent::OrdinaryAccessStep(b.model);
     return {b.x,b.y,b.appearance,b.district,{{b.x+b.facingX*step,b.y+b.facingY*step}},b.inspected,b.crateCount,b.storedCrops};
 }
 

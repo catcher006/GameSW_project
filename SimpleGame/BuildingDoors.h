@@ -46,7 +46,7 @@ inline Assembly BuildAssembly(int id,const ModularBuildings::Model& model) {
 
     // These exports contain either a single glazed panel or stacked shutter
     // sections. The remaining paired leaves have pull hardware by the seam.
-    if(id==1 || id==2 || id==4) door.style=Style::Slide;
+    if(id==1 || ModularBuildings::SourceModel(id)==2 || id==4) door.style=Style::Slide;
     if(id>=14 && id<=17) door.style=Style::Shutter;
     const bool paired=door.style==Style::Hinge && id!=0;
 
@@ -90,9 +90,9 @@ inline Assembly BuildAssembly(int id,const ModularBuildings::Model& model) {
 }
 
 inline const Assembly* Get(int model) {
-    if(model<0 || model>=ModularBuildings::Count) return nullptr;
-    static std::array<std::unique_ptr<Assembly>,ModularBuildings::Count> assemblies;
-    static std::array<std::once_flag,ModularBuildings::Count> prepared;
+    if(model<0 || model>=ModularBuildings::ModelCount) return nullptr;
+    static std::array<std::unique_ptr<Assembly>,ModularBuildings::ModelCount> assemblies;
+    static std::array<std::once_flag,ModularBuildings::ModelCount> prepared;
     std::call_once(prepared[model],[model] {
         if(const auto* asset=ModularBuildings::Get(model))
             assemblies[model]=std::make_unique<Assembly>(BuildAssembly(model,*asset));

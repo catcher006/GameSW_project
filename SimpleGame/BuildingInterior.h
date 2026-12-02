@@ -410,9 +410,9 @@ private:
 };
 
 inline const Layout* Get(int model) {
-    if (model < 0 || model >= ModularBuildings::Count) return nullptr;
-    static std::array<std::unique_ptr<Layout>, ModularBuildings::Count> layouts;
-    static std::array<std::once_flag, ModularBuildings::Count> prepared;
+    if (model < 0 || model >= ModularBuildings::ModelCount) return nullptr;
+    static std::array<std::unique_ptr<Layout>, ModularBuildings::ModelCount> layouts;
+    static std::array<std::once_flag, ModularBuildings::ModelCount> prepared;
     std::call_once(prepared[model], [model] {
         if (const auto* geometry = ModularBuildings::Get(model)) layouts[model] = Layout::Build(model, *geometry);
     });

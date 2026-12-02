@@ -3,7 +3,7 @@
 #include <cmath>
 // Four metres per tile. Administrative bounds enclose the developable land.
 namespace WorldContent {
-enum class LayoutVersion { Original=0, Compact=1, IndividualHomes=2, PhaseOneShops=3, Rebuild=4, StreetFronts=5, NeighborhoodBlocks=6 };
+enum class LayoutVersion { Original=0, Compact=1, IndividualHomes=2, PhaseOneShops=3, Rebuild=4, StreetFronts=5, NeighborhoodBlocks=6, WalkableDistricts=7 };
 constexpr int kMapExtent=874;
 // The terrain cache includes a border for neighbourhood and rendering queries.
 // The playable rectangle encloses every administrative plot and its road edges.

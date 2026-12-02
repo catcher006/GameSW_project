@@ -302,10 +302,13 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
         };
         auto modularPlacement=[&](int model,int x,int y,int facingX,int facingY) {
             const auto& entry=ModularBuildings::MainEntry(model);
+            const auto scale=ModularBuildings::AssetScale(model);
             const auto local=LivingBuildings::Rotate(entry.position,facingX,facingY);
             std::ostringstream item;
-            item << ",\"modularModel\":{\"id\":" << model << ",\"slug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug)
-                << ",\"origin\":\"body_ground_center\",\"unitScale\":1,\"upAxis\":\"Z\",\"frontAxis\":\"-Y\""
+            item << ",\"modularModel\":{\"id\":" << model << ",\"slug\":" << MonitorQuote(ModularBuildings::DefinitionAt(ModularBuildings::SourceModel(model)).slug);
+            if(model!=ModularBuildings::SourceModel(model))
+                item << ",\"variantSlug\":" << MonitorQuote(ModularBuildings::DefinitionAt(model).slug);
+            item << ",\"origin\":\"body_ground_center\",\"unitScale\":1,\"upAxis\":\"Z\",\"frontAxis\":\"-Y\""
                 << ",\"positionMeters\":{\"x\":" << WorldContent::TilesToMetres(float(x))
                 << ",\"y\":" << WorldContent::TilesToMetres(float(y)) << ",\"z\":0}"
                 << ",\"facingX\":" << facingX << ",\"facingY\":" << facingY
@@ -313,7 +316,8 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
                 << ",\"y\":" << WorldContent::TilesToMetres(float(y))+local.y << ",\"z\":" << local.z
                 << "},\"entryOpeningMeters\":{\"width\":" << entry.width << ",\"height\":" << entry.height << "}"
                 << ",\"sourceCategory\":" << MonitorQuote(ModularBuildings::Directory(model))
-                << ",\"runtimeAsset\":" << MonitorQuote(ModularBuildings::AssetPath(model));
+                << ",\"runtimeAsset\":" << MonitorQuote(ModularBuildings::AssetPath(model))
+                << ",\"assetScale\":[" << scale.x << ',' << scale.y << ",1]";
             auto boundsJson=[&](const char* name,const ModularBuildings::Bounds& b) {
                 item << ",\"" << name << "\":{\"min\":[" << b.minimum.x << ',' << b.minimum.y << ',' << b.minimum.z
                     << "],\"max\":[" << b.maximum.x << ',' << b.maximum.y << ',' << b.maximum.z << "]}";
@@ -353,9 +357,9 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
             const auto& b=m_Buildings[i];
             const auto& info=WorldContent::kSites[b.appearance];
             const std::string address=BuildingAddress(b,map->roads);
-            const auto dimensions=WorldContent::OrdinaryBuildingDimensions(b.appearance,b.architectureSeed);
-            const int model=ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed);
-            const int entranceStep=WorldContent::OrdinaryAccessStep(b.appearance,b.architectureSeed);
+            const auto dimensions=WorldContent::OrdinaryBuildingDimensions(b.model);
+            const int model=b.model;
+            const int entranceStep=WorldContent::OrdinaryAccessStep(b.model);
             std::ostringstream placement;
             placement << ",\"physicalSizeMeters\":{\"width\":" << dimensions.widthMetres
                 << ",\"depth\":" << dimensions.depthMetres << ",\"height\":" << dimensions.heightMetres << '}';
@@ -1743,7 +1747,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 paintAt(float(tileX),float(tileY),[&](float x,float y) {
                     DrawBuilding(tileX,tileY,x,y);
                     const auto& parcel=m_Buildings[building];
-                    considerDoor(tileX,tileY,ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed),parcel.facingX,parcel.facingY);
+                    considerDoor(tileX,tileY,parcel.model,parcel.facingX,parcel.facingY);
                     if(m_Buildings[building].crateCount>0 && m_Renderer->HasPhotoAssets()) {
                         const auto access=GetWorkSite(int(m_Facilities.size())+building).access;
                         float crateX,crateY;
@@ -2004,7 +2008,7 @@ bool PrototypeWorld::BuildingBlocksPoint(float x,float y,float radiusMetres,int 
         const int building=m_BuildingCenters[(iy+kWorldExtent)*kWorldSide+ix+kWorldExtent];
         if(building<0 || building==doorway) continue;
         const auto& parcel=m_Buildings[building];
-        if(WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY,
+        if(WorldContent::OrdinaryBuildingContainsPoint(parcel.model,parcel.facingX,parcel.facingY,
             WorldContent::TilesToMetres(x-parcel.x),WorldContent::TilesToMetres(y-parcel.y),radiusMetres))
             return true;
     }
@@ -2066,7 +2070,7 @@ PrototypeWorld::InteriorTarget PrototypeWorld::FindInteriorEntrance(bool include
             }
             if(building>=0) {
                 const auto& parcel=m_Buildings[building];
-                consider({ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed),
+                consider({parcel.model,
                     x,y,parcel.facingX,parcel.facingY,building,false});
             }
         }
@@ -2775,7 +2779,7 @@ PrototypeWorld::PreparedBackground PrototypeWorld::BuildBackground(const Backgro
         for(const auto& parcel:m_Buildings) {
             if(abs(parcel.x-originX)>radius+WorldContent::OrdinaryBuildingSearchRadius() ||
                 abs(parcel.y-originY)>radius+WorldContent::OrdinaryBuildingSearchRadius()) continue;
-            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.appearance,parcel.architectureSeed);
+            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.model);
             const auto half=WorldContent::BuildingFootprintHalfExtents(size,parcel.facingX,parcel.facingY);
             const auto tint=parcel.zone==3?CameraProjection::Point{.51f,.53f,.52f}:
                 CameraProjection::Point{.72f,.61f,.49f};
@@ -3707,8 +3711,8 @@ bool PrototypeWorld::FindBuildingFrontage(int x,int y,
                 const int qx=x+direction[0]*path;
                 const int qy=y+direction[1]*path;
                 const Terrain ground=GetTerrain(qx,qy);
-                if(ground==Terrain::Water || ground==Terrain::Bridge ||
-                   ground==Terrain::Mountain || ground==Terrain::Chasm)
+                if((m_Layout>=WorldContent::LayoutVersion::WalkableDistricts && ground==Terrain::Road) ||
+                   ground==Terrain::Water || ground==Terrain::Bridge || ground==Terrain::Mountain || ground==Terrain::Chasm)
                     open=false;
                 if(qx>=-kWorldExtent && qx<=kWorldExtent &&
                    qy>=-kWorldExtent && qy<=kWorldExtent &&
@@ -3761,7 +3765,7 @@ void PrototypeWorld::DrawBuilding(int x,int y,float sx,float sy)
     const int index=BuildingAt(x,y);
     if(index<0)return;
     const auto& parcel=m_Buildings[index];
-    const int model=ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed);
+    const int model=parcel.model;
     m_Renderer->DrawBuildingModel(model,sx,sy,parcel.facingX,parcel.facingY,
         {WorldContent::TilesToMetres(m_PlayerX-x),WorldContent::TilesToMetres(m_PlayerY-y),
          1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,false));

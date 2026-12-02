@@ -1338,6 +1338,23 @@ struct RendererAssetTests {
     }
 };
 struct WorldExplorationTests {
+    static void StandOutsideNeighborhoodShop(PrototypeWorld& world) {
+        const PrototypeWorld::BuildingParcel* nearest=nullptr;
+        int best=INT_MAX;
+        for(const auto& lot:world.m_Buildings) {
+            if(lot.model!=ModularBuildings::NeighborhoodShop) continue;
+            const int x=lot.x+lot.facingX*lot.roadDistance,y=lot.y+lot.facingY*lot.roadDistance;
+            const int cell=(y+world.kWorldExtent)*world.kWorldSide+x+world.kWorldExtent;
+            if(world.m_RoadClasses[cell]!=1 || !world.CanWalk(float(x-lot.facingX),float(y-lot.facingY)))continue;
+            const int dx=x-world.m_StartX,dy=y-world.m_StartY;
+            if(dx*dx+dy*dy<best) {best=dx*dx+dy*dy;nearest=&lot;}
+        }
+        assert(nearest);
+        world.m_PlayerX=world.m_CameraX=float(nearest->x+nearest->facingX*(nearest->roadDistance-1));
+        world.m_PlayerY=world.m_CameraY=float(nearest->y+nearest->facingY*(nearest->roadDistance-1));
+        world.SyncSceneActors();world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+    }
+
     static void CheckInteriorFrame(PrototypeWorld& world,Renderer& renderer,const char* capturePrefix,int level) {
         using namespace ModularBuildings;
         const float zoom=WorldContent::SceneZoom(captureWidth,captureHeight,level);
@@ -1465,7 +1482,7 @@ struct WorldExplorationTests {
         bool residence=false;
         for(size_t i=0;i<world.m_Buildings.size() && !residence;++i) {
             const auto& parcel=world.m_Buildings[i];
-            if(parcel.facingX!=-1 || ForOrdinary(parcel.appearance,parcel.architectureSeed)!=0) continue;
+            if(parcel.facingX!=-1 || parcel.model!=0) continue;
             residence=check(parcel.x,parcel.y,parcel.facingX,parcel.facingY,0,int(i),false);
         }
         bool shop=false,workshop=false;
@@ -1563,7 +1580,7 @@ struct WorldExplorationTests {
     static void CheckModelCounts(PrototypeWorld& world) {
         unsigned facilities[ModularBuildings::Count]={},ordinary[ModularBuildings::Count]={};
         for(const auto& site:world.m_Facilities) {const int id=ModularBuildings::ForFacility(site.type);if(id>=0)++facilities[id];}
-        for(const auto& site:world.m_Buildings) {const int id=ModularBuildings::ForOrdinary(site.appearance,site.architectureSeed);if(id>=0)++ordinary[id];}
+        for(const auto& site:world.m_Buildings) {const int id=site.model;if(id>=0)++ordinary[ModularBuildings::SourceModel(id)];}
         std::cout<<"MODEL_COUNTS seed "<<world.m_WorldSeed<<" (facility,ordinary):";
         for(int id=0;id<ModularBuildings::Count;++id) {assert(facilities[id]>0);std::cout<<' '<<ModularBuildings::DefinitionAt(id).slug<<'='<<facilities[id]<<','<<ordinary[id];}
         std::cout<<std::endl;
@@ -1575,7 +1592,7 @@ struct WorldExplorationTests {
             const int id=ForFacility(site.type);if(id>=LivingCount && id<PublicSafetyBegin)++facilities[id-LivingCount];
         }
         for(const auto& site:world.m_Buildings) {
-            const int id=ForOrdinary(site.appearance,site.architectureSeed);if(id>=LivingCount && id<PublicSafetyBegin)++ordinary[id-LivingCount];
+            const int id=site.model;if(id>=LivingCount && id<PublicSafetyBegin)++ordinary[id-LivingCount];
         }
         for(int i=0;i<IndustrialCount;++i)std::cout<<"Industry "<<DefinitionAt(LivingCount+i).slug
             <<": facilities="<<facilities[i]<<", ordinary="<<ordinary[i]<<"\n";
@@ -1599,15 +1616,15 @@ struct WorldExplorationTests {
         const PrototypeWorld::BuildingParcel* selected=nullptr;float best=1e20f;
         const auto city=world.m_Cities[0];
         for(const auto& parcel:world.m_Buildings) {
-            if(LivingBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed)!=0 || parcel.facingX+parcel.facingY>=0)continue;
-            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.appearance,parcel.architectureSeed);
+            if(parcel.model!=0 || parcel.facingX+parcel.facingY>=0)continue;
+            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.model);
             const float approach=WorldContent::MetresToTiles(size.depthMetres*.5f)+.8f;
             if(!world.CanWalk(parcel.x+parcel.facingX*approach,parcel.y+parcel.facingY*approach))continue;
             const float score=std::hypot(float(parcel.x-city.x),float(parcel.y-city.y));
             if(score<best) {selected=&parcel;best=score;}
         }
         assert(selected);
-        const auto size=WorldContent::OrdinaryBuildingDimensions(selected->appearance,selected->architectureSeed);
+        const auto size=WorldContent::OrdinaryBuildingDimensions(selected->model);
         const float frontage=WorldContent::MetresToTiles(size.depthMetres*.5f)+.8f;
         world.m_PlayerX=selected->x+selected->facingX*frontage;
         world.m_PlayerY=selected->y+selected->facingY*frontage;
@@ -1654,7 +1671,7 @@ struct WorldExplorationTests {
         float best=1e20f;
         const auto& city=world.m_Cities[0];
         for(const auto& parcel:world.m_Buildings) {
-            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.appearance,parcel.architectureSeed);
+            const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.model);
             const float frontage=WorldContent::MetresToTiles(size.depthMetres*.5f)+.7f;
             if(heroFocus && (parcel.facingX+parcel.facingY>=0 || size.heightMetres>13.f ||
                 !world.CanWalk(parcel.x+parcel.facingX*frontage,parcel.y+parcel.facingY*frontage))) continue;
@@ -1662,7 +1679,7 @@ struct WorldExplorationTests {
             if(score<best) {selected=&parcel;best=score;}
         }
         assert(selected);
-        const auto dimensions=WorldContent::OrdinaryBuildingDimensions(selected->appearance,selected->architectureSeed);
+        const auto dimensions=WorldContent::OrdinaryBuildingDimensions(selected->model);
         const float frontage=heroFocus?WorldContent::MetresToTiles(dimensions.depthMetres*.5f)+.7f:
             float(selected->roadDistance);
         const float playerX=selected->x+selected->facingX*frontage;
@@ -2175,7 +2192,7 @@ struct WorldExplorationTests {
                 const int roadX=parcel.x+parcel.facingX*parcel.roadDistance;
                 const int roadY=parcel.y+parcel.facingY*parcel.roadDistance;
                 if(world.GetTerrain(roadX,roadY)!=PrototypeWorld::Terrain::Road)continue;
-                const int id=ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed);
+                const int id=parcel.model;
                 const auto* model=ModularBuildings::Get(id);assert(model);
                 const auto entry=ModularBuildings::MainEntry(id).position;
                 const float proxyFront=-ModularBuildings::Envelope(id).y*.5f;
@@ -2196,7 +2213,7 @@ struct WorldExplorationTests {
             world.m_PlayerX=float(frontage->x+frontage->facingX*frontage->roadDistance);
             world.m_PlayerY=float(frontage->y+frontage->facingY*frontage->roadDistance);
             world.SyncSceneActors();world.m_SceneGraph.Cull(cameraX,cameraY,16,1);
-            std::cout<<"GROUND_LIGHT_VIEW city="<<city<<" model="<<ModularBuildings::ForOrdinary(frontage->appearance,frontage->architectureSeed)
+            std::cout<<"GROUND_LIGHT_VIEW city="<<city<<" model="<<frontage->model
                 <<" root="<<frontage->x<<','<<frontage->y<<" camera="<<cameraX<<','<<cameraY
                 <<" player="<<world.m_PlayerX<<','<<world.m_PlayerY<<" pixels_per_metre="<<WorldContent::kPixelsPerMetre<<std::endl;
             return frontage;
@@ -2732,8 +2749,7 @@ struct WorldExplorationTests {
         const PrototypeWorld::BuildingParcel* selected=nullptr;
         int best=10000000;
         for(const auto& parcel:world.m_Buildings) {
-            if(ModularBuildings::DefinitionAt(ModularBuildings::ForOrdinary(parcel.appearance,
-                parcel.architectureSeed)).category!=ModularBuildings::Category::Industrial)continue;
+            if(ModularBuildings::DefinitionAt(parcel.model).category!=ModularBuildings::Category::Industrial)continue;
             const int distance=(parcel.x-capital.x)*(parcel.x-capital.x)+
                 (parcel.y-capital.y)*(parcel.y-capital.y);
             if(distance<best) {best=distance;selected=&parcel;}
@@ -3475,6 +3491,7 @@ int main(int argc, char** argv) {
     if(argc>=3 && std::strcmp(argv[1],"street-view")==0) {
         const unsigned seed=argc>3?unsigned(std::stoul(argv[3])):20260915u;
         PrototypeWorld world(&renderer,captureWidth,captureHeight,seed);
+        if(argc>4 && std::strcmp(argv[4],"shop")==0)WorldExplorationTests::StandOutsideNeighborhoodShop(world);
         world.Render(1.f);glFinish();
         assert(glGetError()==GL_NO_ERROR);
         assert(SaveFrameBitmap(argv[2],ReadFramePixels()));

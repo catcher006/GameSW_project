@@ -17,6 +17,13 @@ namespace ModularBuildings {
 using Point=CameraProjection::Point;
 constexpr int LivingCount=14,IndustrialCount=11,PublicSafetyCount=6,ResearchCount=4,InfrastructureCount=5;
 constexpr int PublicSafetyBegin=25,ResearchBegin=31,InfrastructureBegin=35,Count=40;
+constexpr int NeighborhoodShop=Count,NeighborhoodTextile=Count+1,ModelCount=Count+2;
+inline int SourceModel(int id) {return id==NeighborhoodShop?2:id==NeighborhoodTextile?11:id;}
+inline Point AssetScale(int id) {
+    if(id==NeighborhoodShop)return {12.f/16.f,10.4f/12.8f,1.f};
+    if(id==NeighborhoodTextile)return {13.f/15.6f,9.6f/11.4f,1.f};
+    return {1,1,1};
+}
 enum class Category {Living,Industrial,PublicSafety,Research,Infrastructure};
 enum Role : unsigned {Structural,Wall,Roof,Floor,Window,Door,Frame,Equipment,Canopy,Detail};
 constexpr unsigned RoofAttached=0x100;
@@ -67,6 +74,19 @@ inline const Definition& DefinitionAt(int id) {
         {"compute_data_center",52,34,13.2f,52,34,17.2f,Category::Infrastructure},
         {"public_broadcast_warning_station",38,28,10.6f,38,28.94f,18.2f,Category::Infrastructure}
     };
+    if(id==NeighborhoodShop || id==NeighborhoodTextile) {
+        static const auto variants=[] {
+            std::array<Definition,2> result;
+            for(int i=NeighborhoodShop;i<ModelCount;++i) {
+                auto d=definitions[SourceModel(i)];const auto scale=AssetScale(i);
+                d.slug=i==NeighborhoodShop?"neighborhood_supply_shop":"neighborhood_textile_workshop";
+                d.bodyWidth*=scale.x;d.bodyDepth*=scale.y;
+                d.envelopeWidth*=scale.x;d.envelopeDepth*=scale.y;result[i-Count]=d;
+            }
+            return result;
+        }();
+        return variants[id-Count];
+    }
     if(id<0 || id>=Count) throw std::out_of_range("Modular building model id");
     return definitions[id];
 }
@@ -79,7 +99,7 @@ inline const char* Directory(int id) {
     case Category::Infrastructure:return "Infrastructure";
     }return "";
 }
-inline std::string AssetPath(int id) {return std::string("Assets/Models/")+Directory(id)+"/"+DefinitionAt(id).slug+".lfbm";}
+inline std::string AssetPath(int id) {return std::string("Assets/Models/")+Directory(id)+"/"+DefinitionAt(SourceModel(id)).slug+".lfbm";}
 inline int ForFacility(int type) {
     using WorldContent::FacilityType;
     using WorldContent::TypeId;
@@ -92,8 +112,11 @@ inline int ForFacility(int type) {
         return LivingCount+type-TypeId(FacilityType::FabricationRepairWorkshop);
     return type;
 }
-inline int ForOrdinary(int type,unsigned) {
-    return ForFacility(type);
+inline int ForStreetParcel(int type,bool neighborhoodSize) {
+    const int model=ForFacility(type);
+    if(neighborhoodSize && model==2)return NeighborhoodShop;
+    if(neighborhoodSize && model==11)return NeighborhoodTextile;
+    return model;
 }
 // v2 UV0 has the glTF top-left image origin and already includes material
 // tiling. Colors and AO are linear; v1 receives neutral UV/AO/material values.
@@ -119,7 +142,7 @@ const std::vector<Bounds>& GroundRectangles(int id);
 const std::vector<Anchor>& ApproachAnchors(int id);
 inline const std::vector<Anchor>& IndustrialAnchors(int id) {return ApproachAnchors(id);}
 inline bool GroundContains(int id,float x,float y,float clearance=0) {
-    if(id<LivingCount) {
+    if(DefinitionAt(id).category==Category::Living) {
         const auto& body=DefinitionAt(id);
         return std::abs(x)<body.bodyWidth*.5f+clearance &&
             std::abs(y)<body.bodyDepth*.5f+clearance;
@@ -196,9 +219,9 @@ inline bool Load(std::istream& input,Model& target,std::string* error=nullptr) {
     } catch(const std::exception& ex) {if(error)*error=ex.what();return false;}
 }
 inline const Model* Get(int id) {
-    if(id<0 || id>=Count) return nullptr;
+    if(id<0 || id>=ModelCount) return nullptr;
     struct Library {
-        std::array<Model,Count> models;
+        std::array<Model,ModelCount> models;
         Library() {
             const char* roots[]={"","SimpleGame/","../SimpleGame/","../../SimpleGame/"};
             for(int i=0;i<Count;i++) for(auto root:roots) {
@@ -206,6 +229,21 @@ inline const Model* Get(int id) {
                 std::ifstream input(path,std::ios::binary);if(!input)continue;
                 std::string error;if(!Load(input,models[i],&error)) throw std::runtime_error(path+": "+error);
                 models[i].source=path;break;
+            }
+            for(int id=NeighborhoodShop;id<ModelCount;++id) {
+                auto& model=models[id];model=models[SourceModel(id)];
+                const auto scale=AssetScale(id);
+                model.bounds=Bounds{};
+                for(auto& part:model.parts) {
+                    part.bounds=Bounds{};
+                    for(unsigned i=part.first;i<part.first+part.count;++i) {
+                        auto& v=model.vertices[i];v.x*=scale.x;v.y*=scale.y;
+                        v.nx/=scale.x;v.ny/=scale.y;
+                        const float n=std::sqrt(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz);
+                        v.nx/=n;v.ny/=n;v.nz/=n;
+                        part.bounds.Add({v.x,v.y,v.z});model.bounds.Add({v.x,v.y,v.z});
+                    }
+                }
             }
         }
     };static const Library library;
@@ -247,7 +285,7 @@ inline Bounds Reservation(int id,float minimumClearance=1.5f) {
     return bounds;
 }
 struct Entry {Point position;float width,height;float approachClearance=0;};
-inline const Entry& MainEntry(int id) {
+inline Entry MainEntry(int id) {
     // Authored entry_main anchors, in body-origin metres. Storage uses the
     // accessible administration door rather than the 1.2 m loading dock.
     static const Entry entries[Count]={
@@ -280,8 +318,10 @@ inline const Entry& MainEntry(int id) {
         {{15.5f,-17,0.44f},2.4f,2.8f,4.5f},
         {{13,-14,0.36f},3,2.75f,5.5f}
     };
-    if(id<0 || id>=Count)throw std::out_of_range("Modular building entry id");
-    return entries[id];
+    if(id<0 || id>=ModelCount)throw std::out_of_range("Modular building entry id");
+    auto entry=entries[SourceModel(id)];const auto scale=AssetScale(id);
+    entry.position.x*=scale.x;entry.position.y*=scale.y;entry.width*=scale.x;
+    return entry;
 }
 inline Point Rotate(Point p,int facingX,int facingY) {
     return {-facingY*p.x-facingX*p.y,facingX*p.x-facingY*p.y,p.z};
@@ -294,7 +334,7 @@ inline Bounds RotateBounds(const Bounds& bounds,int facingX,int facingY) {
     return result;
 }
 inline bool IsOperableMainDoorPart(int id,const Part& part) {
-    if(id<0 || id>=Count || part.visualOnly || part.floor>0 || part.role!=Door || part.roofAttached) return false;
+    if(id<0 || id>=ModelCount || part.visualOnly || part.floor>0 || part.role!=Door || part.roofAttached) return false;
     const auto& entry=MainEntry(id);
     const auto& lo=part.bounds.minimum;
     const auto& hi=part.bounds.maximum;

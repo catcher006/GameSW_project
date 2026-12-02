@@ -1,4 +1,4 @@
-﻿#include <algorithm>
+#include <algorithm>
 #include <array>
 #ifdef NDEBUG
 #undef NDEBUG
@@ -54,8 +54,8 @@ struct WorldTerrainTests {
         }
         for(size_t i=0;i<world.m_Buildings.size();++i) {
             const auto& b=world.m_Buildings[i];
-            add(ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.x,b.y,b.facingX,b.facingY,
-                WorldContent::OrdinaryBuildingReservation(b.appearance,b.architectureSeed,b.facingX,b.facingY),false,i);
+            add(b.model,b.x,b.y,b.facingX,b.facingY,
+                WorldContent::OrdinaryBuildingReservation(b.model,b.facingX,b.facingY),false,i);
         }
         std::sort(buildings.begin(),buildings.end(),[](const PlacedBounds& a,const PlacedBounds& b){return a.x0<b.x0;});
         for(size_t i=0;i<buildings.size();++i)for(size_t j=i+1;j<buildings.size() && buildings[j].x0<buildings[i].x1-.002f;++j) {
@@ -72,8 +72,8 @@ struct WorldTerrainTests {
         for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
             const int model=ModularBuildings::ForFacility(type);
             const auto bounds=ModularBuildings::Reservation(model);
-            const int access=WorldContent::OrdinaryAccessStep(type,0);
-            const auto range=WorldContent::OrdinaryFrontageRange(type,0);
+            const int access=WorldContent::OrdinaryAccessStep(model);
+            const auto range=WorldContent::OrdinaryFrontageRange(model,false);
             assert(access*WorldContent::kTileMetres>=-bounds.minimum.y);
             assert(range.first>access && range.second>=range.first);
         }
@@ -515,7 +515,7 @@ struct WorldTerrainTests {
             const int cell=index(site.x,site.y);
             assert(world.m_FacilityCenters[cell]>=0);
             const int model=ModularBuildings::ForFacility(site.type);
-            const bool industrial=model>=ModularBuildings::LivingCount;
+            const bool industrial=ModularBuildings::SourceModel(model)>=ModularBuildings::LivingCount;
             const auto reservation=WorldContent::FacilityReservation(site.type);
             for(int oy=reservation.y0;oy<=reservation.y1;++oy)
                 for(int ox=reservation.x0;ox<=reservation.x1;++ox) {
@@ -635,13 +635,13 @@ struct WorldTerrainTests {
             assert(addresses.insert(world.BuildingAddress(parcel)).second);
             assert(seen[index(parcel.x+parcel.facingX*parcel.roadDistance,
                 parcel.y+parcel.facingY*parcel.roadDistance)]);
-            const auto& body=ModularBuildings::DefinitionAt(ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed));
+            const auto& body=ModularBuildings::DefinitionAt(parcel.model);
             const auto half=WorldContent::BuildingFootprintHalfExtents(
                 {body.bodyWidth,body.bodyDepth,body.bodyHeight},parcel.facingX,parcel.facingY);
-            const int model=ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed);
-            const bool industrial=model>=ModularBuildings::LivingCount;
-            const auto range=WorldContent::OrdinaryFrontageRange(parcel.appearance,parcel.architectureSeed);
-            const int entrance=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+            const int model=parcel.model;
+            const bool industrial=ModularBuildings::SourceModel(model)>=ModularBuildings::LivingCount;
+            const auto range=WorldContent::OrdinaryFrontageRange(parcel.model,world.m_Layout>=WorldContent::LayoutVersion::WalkableDistricts);
+            const int entrance=WorldContent::OrdinaryAccessStep(parcel.model);
             assert(parcel.zone==world.UrbanZoneAt(parcel.x,parcel.y,world.MonitoringCityForDistrict(parcel.district)));
             assert(world.CanWalk(float(parcel.x+parcel.facingX*entrance),
                 float(parcel.y+parcel.facingY*entrance)));
@@ -669,7 +669,7 @@ struct WorldTerrainTests {
                         const auto offset=ModularBuildings::Rotate(local,parcel.facingX,parcel.facingY);
                         const float px=parcel.x+WorldContent::MetresToTiles(offset.x);
                         const float py=parcel.y+WorldContent::MetresToTiles(offset.y);
-                        assert(WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,
+                        assert(WorldContent::OrdinaryBuildingContainsPoint(parcel.model,
                             parcel.facingX,parcel.facingY,offset.x,offset.y));
                         assert(world.BuildingBlocksPoint(px,py,0.f));
                         assert(!world.CanWalk(px,py));
@@ -682,7 +682,7 @@ struct WorldTerrainTests {
             }
             assert(!world.BuildingBlocksPoint(parcel.x+WorldContent::MetresToTiles(half.x+.4f),
                 float(parcel.y),.3f));
-            const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.appearance,parcel.architectureSeed,parcel.facingX,parcel.facingY);
+            const auto bounds=WorldContent::OrdinaryBuildingReservation(parcel.model,parcel.facingX,parcel.facingY);
             const float tiles=WorldContent::kTileMetres;
             const int x0=int(std::floor(bounds.minimum.x/tiles+.5f)),x1=int(std::ceil(bounds.maximum.x/tiles-.5f));
             const int y0=int(std::floor(bounds.minimum.y/tiles+.5f)),y1=int(std::ceil(bounds.maximum.y/tiles-.5f));
@@ -692,7 +692,7 @@ struct WorldTerrainTests {
                 parcelOwner[cell]=1;
                 assert(!world.m_FacilityFootprints[cell] && !world.m_FacilityAccess[cell]);
                 assert(world.GetTerrain(parcel.x+ox,parcel.y+oy)!=Terrain::Water);
-                const bool ground=WorldContent::OrdinaryBuildingContainsPoint(parcel.appearance,parcel.architectureSeed,
+                const bool ground=WorldContent::OrdinaryBuildingContainsPoint(parcel.model,
                     parcel.facingX,parcel.facingY,ox*tiles,oy*tiles,tiles*.5f);
                 assert(bool(world.m_BuildingFootprints[cell])==ground);
             }
@@ -877,8 +877,8 @@ struct WorldTerrainTests {
             if(model>=0)++facilityModels[model];
         }
         for(const auto& parcel:world.m_Buildings) {
-            const int model=ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed);
-            if(model>=0)++ordinaryModels[model];
+            const int model=parcel.model;
+            if(model>=0)++ordinaryModels[ModularBuildings::SourceModel(model)];
         }
         std::cout<<"MODEL_COUNTS seed "<<seed<<" (facility,ordinary):";
         for(int model=0;model<ModularBuildings::Count;++model)

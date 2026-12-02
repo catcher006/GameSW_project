@@ -171,7 +171,7 @@ private:
         GLint hasGroundColor=-1;
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
-    std::array<LivingGpuModel,LivingBuildings::Count> m_LivingGpu;
+    std::array<LivingGpuModel,LivingBuildings::ModelCount> m_LivingGpu;
     LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
     struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};
     BuildingShadowProgram m_BuildingShadowProgram;

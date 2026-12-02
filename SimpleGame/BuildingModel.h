@@ -13,8 +13,8 @@ struct BuildingHalfExtents {
     float x,y;
 };
 
-inline BuildingDimensions OrdinaryBuildingDimensions(int type,unsigned seed) {
-    const auto size=ModularBuildings::Envelope(ModularBuildings::ForOrdinary(type,seed));
+inline BuildingDimensions OrdinaryBuildingDimensions(int model) {
+    const auto size=ModularBuildings::Envelope(model);
     return {size.x,size.y,size.z};
 }
 
@@ -38,29 +38,33 @@ inline bool BuildingContainsPoint(const BuildingDimensions& size,int facingX,int
     return std::abs(offsetXMetres)<half.x+clearanceMetres &&
         std::abs(offsetYMetres)<half.y+clearanceMetres;
 }
-inline ModularBuildings::Bounds OrdinaryBuildingReservation(int appearance,unsigned seed,int facingX,int facingY) {
-    const auto bounds=ModularBuildings::Reservation(ModularBuildings::ForOrdinary(appearance,seed));
+inline ModularBuildings::Bounds OrdinaryBuildingReservation(int model,int facingX,int facingY) {
+    const auto bounds=ModularBuildings::Reservation(model);
     return ModularBuildings::RotateBounds(bounds,facingX,facingY);
 }
-inline int OrdinaryAccessStep(int type,unsigned seed) {
-    const auto bounds=ModularBuildings::Reservation(ModularBuildings::ForOrdinary(type,seed));
+inline int OrdinaryAccessStep(int model) {
+    const auto bounds=ModularBuildings::Reservation(model);
     return int(std::ceil(-bounds.minimum.y/kTileMetres));
 }
-inline std::pair<int,int> OrdinaryFrontageRange(int type,unsigned seed) {
-    const int step=OrdinaryAccessStep(type,seed);
+inline std::pair<int,int> OrdinaryFrontageRange(int model,bool walkableDistricts) {
+    const int step=OrdinaryAccessStep(model);
+    if(walkableDistricts) {
+        if(model==ModularBuildings::NeighborhoodShop || model==ModularBuildings::NeighborhoodTextile)
+            return {step+1,step+2};
+        if(model==0)return {step+1,step+3};
+    }
     return {step+1,step+4};
 }
-inline bool OrdinaryBuildingContainsPoint(int appearance,unsigned seed,int facingX,int facingY,
+inline bool OrdinaryBuildingContainsPoint(int model,int facingX,int facingY,
     float offsetXMetres,float offsetYMetres,float clearanceMetres=0) {
-    const int model=ModularBuildings::ForOrdinary(appearance,seed);
     const auto point=ModularBuildings::InverseRotate({offsetXMetres,offsetYMetres,0},facingX,facingY);
     return ModularBuildings::GroundContains(model,point.x,point.y,clearanceMetres);
 }
 inline int OrdinaryBuildingSearchRadius() {
     static const int radius=[] {
         float half=0;
-        for(int type=0;type<int(kSiteTypeCount);++type) {
-            const auto s=OrdinaryBuildingDimensions(type,0);
+        for(int model=0;model<ModularBuildings::ModelCount;++model) {
+            const auto s=OrdinaryBuildingDimensions(model);
             half=(std::max)(half,(std::max)(s.widthMetres,s.depthMetres)*.5f);
         }
         return int(std::ceil((half+.3f)/kTileMetres))+1;

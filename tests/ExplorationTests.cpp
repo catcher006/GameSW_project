@@ -125,6 +125,21 @@ struct WorldExplorationTests
         const auto& last=streetSave->m_Buildings.back();
         assert(last.x==previousX && last.y==previousY && last.inspected);
         streetSave.reset();
+        int previousModel=0;
+        {
+            PrototypeWorld previous(nullptr,1280,720,seed,WorldContent::LayoutVersion::NeighborhoodBlocks);
+            auto& parcel=previous.m_Buildings.back();
+            previousX=parcel.x;previousY=parcel.y;previousModel=parcel.model;parcel.inspected=true;
+            assert(previous.SaveGame(path));
+            std::fstream header(path,std::ios::binary|std::ios::in|std::ios::out);
+            header.write("REASCEND-20",11);
+            assert(header.good());
+        }
+        auto neighborhoodSave=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(neighborhoodSave && neighborhoodSave->m_Layout==WorldContent::LayoutVersion::NeighborhoodBlocks);
+        const auto& savedLot=neighborhoodSave->m_Buildings.back();
+        assert(savedLot.x==previousX && savedLot.y==previousY && savedLot.model==previousModel && savedLot.inspected);
+        neighborhoodSave.reset();
         PrototypeWorld current(nullptr,1280,720,seed);
         assert(current.CompactLayout() && current.m_Buildings.size()<legacyCount);
         const auto market=std::find_if(current.m_Facilities.begin(),current.m_Facilities.end(),
@@ -301,7 +316,7 @@ struct WorldExplorationTests
             bool checkedOther=false;
             for(size_t i=0;i<world.m_Buildings.size();++i) {
                 const auto& other=world.m_Buildings[i];
-                if(int(i)!=entrance.index && ModularBuildings::ForOrdinary(other.appearance,other.architectureSeed)==entrance.model) {
+                if(int(i)!=entrance.index && other.model==entrance.model) {
                     assert(!world.IsInteriorDoorOpen(false,int(i)));
                     checkedOther=true;
                     break;
@@ -538,7 +553,7 @@ struct WorldExplorationTests
         bool checkedBuilding=false,checkedFacility=false;
         for(size_t i=0;i<world.m_Buildings.size() && !checkedBuilding;++i) {
             const auto& b=world.m_Buildings[i];
-            const int model=ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed);
+            const int model=b.model;
             if(b.facingY==-1 || model!=0 || world.HomeResident(int(world.m_Facilities.size()+i))>=0) continue;
             checkedBuilding=check(b.x,b.y,b.facingX,b.facingY,model,int(i),false);
         }
@@ -595,8 +610,8 @@ struct WorldExplorationTests
     }
     static void CheckPlacedDoorways(PrototypeWorld& world)
     {
-        std::array<bool,ModularBuildings::Count> reached={};
-        std::array<int,ModularBuildings::Count> attempts={};
+        std::array<bool,ModularBuildings::ModelCount> reached={};
+        std::array<int,ModularBuildings::ModelCount> attempts={};
         auto check=[&](PrototypeWorld::InteriorTarget target) {
             if(reached[target.model] || attempts[target.model]>=8) return;
             ++attempts[target.model];
@@ -608,7 +623,7 @@ struct WorldExplorationTests
         }
         for(size_t i=0;i<world.m_Buildings.size();++i) {
             const auto& b=world.m_Buildings[i];
-            check({ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.x,b.y,b.facingX,b.facingY,int(i),false});
+            check({b.model,b.x,b.y,b.facingX,b.facingY,int(i),false});
         }
         for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
             const int model=ModularBuildings::ForFacility(type);
@@ -616,7 +631,8 @@ struct WorldExplorationTests
             if(active && !reached[model]) std::cerr<<"Unreachable placed doorway: "<<ModularBuildings::DefinitionAt(model).slug<<'\n';
             assert(reached[model]==active);
         }
-        std::cout<<"PASS: entrance and return for all 35 current building types\n";
+        assert(reached[ModularBuildings::NeighborhoodShop] && reached[ModularBuildings::NeighborhoodTextile]);
+        std::cout<<"PASS: entrance and return for all 35 current building types and both neighborhood storefronts\n";
     }
     static void WalkTile(PrototypeWorld& w,const PrototypeWorld::WalkTile& tile,bool run=false)
     {
@@ -674,7 +690,7 @@ struct WorldExplorationTests
         world->CraftCropCrate();
         wchar_t directory[MAX_PATH],path[MAX_PATH];
         assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"ord",0,path));
-        world->m_Interior={ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),
+        world->m_Interior={b.model,
             b.x,b.y,b.facingX,b.facingY,parcelIndex,false};
         world->InspectFacility();
         world->StudyFacility();
@@ -703,7 +719,7 @@ struct WorldExplorationTests
         assert(world && world->m_Residents[worker].crateWorkshop==id && world->m_CrateWorkshop==id);
         auto& parcel=world->m_Buildings[parcelIndex];
         world->m_Resources[0]=4;
-        world->m_Interior={ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed),
+        world->m_Interior={parcel.model,
             parcel.x,parcel.y,parcel.facingX,parcel.facingY,parcelIndex,false};
         world->StoreResources();
         assert(world->m_PlayerLockers[id][0]==4);
@@ -872,7 +888,7 @@ struct WorldExplorationTests
             else {
                 const int index=site-int(w->m_Facilities.size());
                 const auto& b=w->m_Buildings.at(index);
-                w->m_Interior={ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.x,b.y,b.facingX,b.facingY,index,false};
+                w->m_Interior={b.model,b.x,b.y,b.facingX,b.facingY,index,false};
                 w->m_PlayerX=float(b.x); w->m_PlayerY=float(b.y);
             }
             assert(w->CurrentWorkSite()==site);
@@ -1460,7 +1476,7 @@ struct WorldExplorationTests
             struct Lot {float x,y,halfX,halfY;};
             std::vector<Lot> lots;
             for(const auto& b:world.m_Buildings) {
-                const auto size=WorldContent::OrdinaryBuildingDimensions(b.appearance,b.architectureSeed);
+                const auto size=WorldContent::OrdinaryBuildingDimensions(b.model);
                 const auto half=WorldContent::BuildingFootprintHalfExtents(size,b.facingX,b.facingY);
                 lots.push_back({WorldContent::TilesToMetres(float(b.x)),WorldContent::TilesToMetres(float(b.y)),half.x,half.y});
             }
@@ -1482,7 +1498,7 @@ struct WorldExplorationTests
         };
         float previousGap;
         {
-            PrototypeWorld previous(nullptr,1280,720,seed,WorldContent::LayoutVersion::StreetFronts);
+            PrototypeWorld previous(nullptr,1280,720,seed,WorldContent::LayoutVersion::NeighborhoodBlocks);
             previousGap=medianWallGap(previous);
         }
         const float zoom=WorldContent::SceneZoom(1280,720,WorldContent::kStreetZoomLevel);
@@ -1496,7 +1512,7 @@ struct WorldExplorationTests
             w.WorldToScreen(x+WorldContent::MetresToTiles(p.x),y+WorldContent::MetresToTiles(p.y),&sx,&sy);
             if(std::abs(sx)*zoom<640 && std::abs(sy)*zoom<360) ++doors;
         };
-        for(const auto& b:w.m_Buildings) count(float(b.x),float(b.y),ModularBuildings::ForOrdinary(b.appearance,b.architectureSeed),b.facingX,b.facingY);
+        for(const auto& b:w.m_Buildings) count(float(b.x),float(b.y),b.model,b.facingX,b.facingY);
         for(const auto& f:w.m_Facilities) count(float(f.x),float(f.y),ModularBuildings::ForFacility(f.type),0,-1);
         int residents=0;
         for(const auto& npc:w.m_Residents) {
@@ -1505,7 +1521,7 @@ struct WorldExplorationTests
         }
         const float newGap=medianWallGap(w);
         std::cout<<"Street view seed "<<seed<<": "<<sites<<" centers, "<<doors<<" doors, "<<residents
-            <<" outdoor residents in view; median nearest ordinary building gap "<<previousGap<<" -> "<<newGap<<" m"<<std::endl;
+            <<" outdoor residents in view; "<<w.m_Facilities.size()<<" dedicated facilities and "<<w.m_Buildings.size()<<" ordinary buildings; median nearest ordinary building gap "<<previousGap<<" -> "<<newGap<<" m"<<std::endl;
         assert(sites>=2 && doors>=2 && residents>=1 && newGap<previousGap);
     }
 
@@ -1672,9 +1688,9 @@ struct WorldExplorationTests
         for(std::size_t i=0;i<w.m_Buildings.size();++i) {
             const auto& parcel=w.m_Buildings[i];
             assert(types.count(parcel.appearance));
-            assert(ModularBuildings::ForOrdinary(parcel.appearance,parcel.architectureSeed)==ModularBuildings::ForFacility(parcel.appearance));
+            assert(ModularBuildings::SourceModel(parcel.model)==ModularBuildings::ForFacility(parcel.appearance));
             assert(addresses.insert(w.BuildingAddress(parcel)).second);
-            const int step=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+            const int step=WorldContent::OrdinaryAccessStep(parcel.model);
             w.m_PlayerX=float(parcel.x+parcel.facingX*step);
             w.m_PlayerY=float(parcel.y+parcel.facingY*step);
             assert(w.CanWalk(w.m_PlayerX,w.m_PlayerY));
@@ -1820,7 +1836,7 @@ struct WorldExplorationTests
         }
         std::string expectedAddress=w.FacilityAddress(w.m_Facilities[nearest]);
         for(const auto& parcel:w.m_Buildings) {
-            const int step=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+            const int step=WorldContent::OrdinaryAccessStep(parcel.model);
             const float distance=std::hypot(w.m_PlayerX-parcel.x-parcel.facingX*step,w.m_PlayerY-parcel.y-parcel.facingY*step);
             if(distance<best) {best=distance;expectedAddress=std::string(WorldContent::kSites[parcel.appearance].name)+"\n"+w.BuildingAddress(parcel);}
         }
@@ -1879,7 +1895,7 @@ struct WorldExplorationTests
         assert(w.GetDialogueText().empty());
         bool checkedBuilding=false;
         for(const auto& parcel:w.m_Buildings) {
-            const int step=WorldContent::OrdinaryAccessStep(parcel.appearance,parcel.architectureSeed);
+            const int step=WorldContent::OrdinaryAccessStep(parcel.model);
             w.m_PlayerX=float(parcel.x+parcel.facingX*step);
             w.m_PlayerY=float(parcel.y+parcel.facingY*step);
             if(w.FindNearbyFacility()>=0) continue;

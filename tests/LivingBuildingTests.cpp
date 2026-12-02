@@ -218,7 +218,7 @@ int main() {
     for(int type=0;type<int(WorldContent::kSiteTypeCount);++type) {
         const int model=ForFacility(type);
         assert(model>=0 && model<Count && !mapped[model]);
-        assert(ForOrdinary(type,0)==model && ForOrdinary(type,3)==model);
+        assert(ForStreetParcel(type,false)==model && SourceModel(ForStreetParcel(type,true))==model);
         mapped[model]=true;
         assert(Get(model));
     }
@@ -274,8 +274,20 @@ int main() {
         assert(result.x==source.x && result.y==source.y && result.z==source.z);
     }
     assert(ForFacility(0)==0 && ForFacility(14)==25 && ForFacility(20)==14 && ForFacility(39)==39);
-    const auto a=WorldContent::OrdinaryBuildingDimensions(7,0),b=WorldContent::OrdinaryBuildingDimensions(7,3);
-    assert(a.widthMetres==b.widthMetres && a.depthMetres==b.depthMetres);
+    for(int model:{NeighborhoodShop,NeighborhoodTextile}) {
+        const auto& body=DefinitionAt(model);
+        const auto& base=DefinitionAt(SourceModel(model));
+        const auto* mesh=Get(model);
+        const auto* source=Get(SourceModel(model));
+        const auto scale=AssetScale(model);
+        assert(mesh && source && mesh->vertices.size()==source->vertices.size());
+        assert(std::abs(body.bodyWidth-(model==NeighborhoodShop?12.f:13.f))<.001f);
+        assert(std::abs(body.bodyDepth-(model==NeighborhoodShop?10.4f:9.6f))<.001f);
+        assert(body.bodyHeight==base.bodyHeight && MainEntry(model).height==MainEntry(SourceModel(model)).height);
+        assert(std::abs(mesh->bounds.maximum.x-source->bounds.maximum.x*scale.x)<.001f);
+        assert(std::abs(mesh->bounds.minimum.y-source->bounds.minimum.y*scale.y)<.001f);
+        assert(HasOperableMainDoor(model));
+    }
     assert(WorldContent::FacilityParcelRadius(4)*8>=Envelope(4).x);
     std::cout<<"PASS: 40 authored models, "<<totalParts<<" named parts, "<<totalTriangles
         <<" triangles; bounds, rotations, role/floor cutaway, selective occlusion, "
