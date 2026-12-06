@@ -203,6 +203,7 @@
     <ClCompile Include="ModularBuildingModel.cpp" />
     <ClCompile Include="ModularBuildingData.cpp" />
     <ClCompile Include="WorldMonitoring.cpp" />
+    <ClCompile Include="WorldRendering.cpp" />
     <ClCompile Include="PrototypeWorld.cpp" />
     <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldSave.cpp" />

@@ -15,7 +15,8 @@
 #include "AssetDevelopment.h"
 #include "FacilityArtRules.h"
 #include "AlleySurface.h"
-#include "WorldBackground.h"
+#include "BackgroundRenderMesh.h"
+#include "GroundIndirectLight.h"
 #include "BuildingModel.h"
 
 class Renderer;
@@ -412,8 +413,6 @@ private:
     };
     bool IsRoadPaintVisible(const RoadPaintSegment& road) const;
     std::vector<RoadPaintSegment> m_RoadPaintSegments;
-    std::vector<size_t> m_RoadPaintByX;
-    std::vector<size_t> m_VisibleRoadPaint;
     std::vector<unsigned char> m_JunctionTiles;
     std::vector<unsigned char> m_RoadClasses; // 0 pedestrian, 1 street, 2 road, 3 avenue
 	std::array<City, 10> m_Cities = {{}};
@@ -422,10 +421,15 @@ private:
 	std::vector<bool> m_FacilityFootprints;
     std::vector<BuildingParcel> m_Buildings;
     std::vector<int> m_BuildingCenters;
-    std::vector<std::vector<int>> m_RenderBuildingColumns;
-    std::vector<int> m_RenderBuildingCandidates;
+    struct RenderIndex {
+        void Build(const std::vector<BuildingParcel>& buildings,const std::vector<RoadPaintSegment>& paint);
+        void SelectBuildings(const std::vector<BuildingParcel>& buildings,int centerX,int centerY,int radius,std::vector<int>& candidates) const;
+        std::vector<std::vector<int>> columns;
+        std::vector<size_t> roadOrder,visiblePaint;
+        std::vector<int> buildingCandidates;
+    };
+    RenderIndex m_RenderIndex;
     void PrefetchBuildingModels(int centerX,int centerY,int viewRadius);
-    void BuildingRenderCandidates(int centerX,int centerY,int radius,std::vector<int>& candidates) const;
     std::vector<unsigned char> m_BuildingFootprints;
     std::vector<unsigned char> m_BuildingAccess;
     std::vector<unsigned char> m_FacilityAccess;

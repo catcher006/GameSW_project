@@ -1,3 +1,4 @@
+#include "../SimpleGame/WorldBackground.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
