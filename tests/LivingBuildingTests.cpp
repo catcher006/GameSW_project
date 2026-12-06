@@ -1,3 +1,4 @@
+#include <fstream>
 #include "../SimpleGame/ModularBuildingModel.h"
 #include "../SimpleGame/BuildingModel.h"
 #include "../SimpleGame/BuildingDoors.h"

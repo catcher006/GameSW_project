@@ -60,9 +60,6 @@
     <ClInclude Include="ModularBuildingModel.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
-    <ClInclude Include="ModularBuildingData.h">
-      <Filter>헤더 파일</Filter>
-    </ClInclude>
     <ClInclude Include="GlfwWindow.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -123,6 +120,12 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="Actor.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="ModularBuildingModel.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="ModularBuildingData.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="PrototypeWorld.cpp">

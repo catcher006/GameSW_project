@@ -37,10 +37,10 @@ def verify(package, work, output):
     source.write_text(PROBE, encoding='utf-8')
     exe = work / 'probe.exe'
     subprocess.run(['cl', '/nologo', '/EHsc', '/O2', '/MT', '/utf-8', '/std:c++14',
-                    '/I' + str(include), str(source), '/Fe' + str(exe)], cwd=work, check=True)
+                    '/I' + str(include), str(source), str(include/'ModularBuildingModel.cpp'), str(include/'ModularBuildingData.cpp'), '/Fe' + str(exe)], cwd=work, check=True)
     baker = work / 'baker.exe'
     subprocess.run(['cl', '/nologo', '/EHsc', '/O2', '/MT', '/utf-8', '/std:c++17',
-                    str(include.parent/'tools/build_building_map_metadata.cpp'), '/Fe' + str(baker)],
+                    str(include.parent/'tools/build_building_map_metadata.cpp'), str(include/'ModularBuildingModel.cpp'), str(include/'ModularBuildingData.cpp'), '/Fe' + str(baker)],
                    cwd=work, check=True)
     local = work / 'profile'
     local.mkdir()

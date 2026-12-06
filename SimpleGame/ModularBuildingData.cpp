@@ -1,7 +1,8 @@
-#pragma once
+#include "stdafx.h"
+#include "ModularBuildingModel.h"
 // Generated runtime geometry from the modular building export catalogs.
 namespace ModularBuildings {
-inline const std::vector<Bounds>& GroundRectangles(int id) {
+const std::vector<Bounds>& GroundRectangles(int id) {
     static const std::vector<Bounds> empty;
     static const std::array<std::vector<Bounds>,Count-LivingCount> values={{
         { // fabrication_repair_workshop
@@ -299,7 +300,7 @@ inline const std::vector<Bounds>& GroundRectangles(int id) {
     }};
     return id>=LivingCount && id<Count ? values[id-LivingCount] : empty;
 }
-inline const std::vector<Anchor>& ApproachAnchors(int id) {
+const std::vector<Anchor>& ApproachAnchors(int id) {
     static const std::vector<Anchor> empty;
     static const std::array<std::vector<Anchor>,Count-LivingCount> values={{
         { // fabrication_repair_workshop
@@ -432,7 +433,7 @@ inline const std::vector<Anchor>& ApproachAnchors(int id) {
     }};
     return id>=LivingCount && id<Count ? values[id-LivingCount] : empty;
 }
-inline Point MainPassageEnd(int id) {
+Point MainPassageEnd(int id) {
     static const std::array<Point,Count-LivingCount> values={{
         {10.00000f,-7.00000f,0.35000f}, // fabrication_repair_workshop
         {22.50000f,-14.40000f,0.45000f}, // mineral_extraction_sorting
