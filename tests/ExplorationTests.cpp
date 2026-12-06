@@ -1,3 +1,5 @@
+#include "../SimpleGame/BuildingModel.h"
+#include "../SimpleGame/FacilityArtRules.h"
 #include "../SimpleGame/ScreenScale.h"
 #include <crtdbg.h>
 #include <Windows.h>

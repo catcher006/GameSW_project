@@ -1,5 +1,8 @@
 #include "stdafx.h"
+#include "FrameProfile.h"
 #include "PrototypeWorld.h"
+#include "FacilityArtRules.h"
+#include "BuildingModel.h"
 #include "Renderer.h"
 #include "ScreenScale.h"
 #include "WorldBackground.h"

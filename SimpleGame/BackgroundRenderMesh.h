@@ -7,18 +7,6 @@
 #include <utility>
 
 namespace Background {
-struct RenderVertex {CameraProjection::Point position,normal;float r,g,b,a,u,v,material;
-    float roughness=.85f,normalStrength=0.f,detailMeters=.25f,metallic=0;
-    float emissiveR=0,emissiveG=0,emissiveB=0,occlusion=1;
-    float drainageProximity=0,pavingFinish=0;};
-struct RenderMesh {
-    std::vector<RenderVertex> vertices;
-    std::vector<int> layers;
-    Mesh ground;
-    std::array<CameraProjection::Point,2> lamps={};
-    int lampCount=0;
-    GroundLightField groundLight;
-};
 // CPU-only conversion. No window API, OpenGL context or image decoding is required.
 namespace Detail {
 class RenderMeshBuilder {

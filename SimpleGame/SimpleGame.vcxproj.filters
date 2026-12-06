@@ -93,6 +93,9 @@
     <ClInclude Include="BackgroundGeometry.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="BackgroundMesh.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="BackgroundRenderMesh.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>

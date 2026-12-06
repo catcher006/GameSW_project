@@ -1,7 +1,8 @@
 #pragma once
 #include <Windows.h>
-#include <gdiplus.h>
 #include <memory>
+
+namespace Gdiplus { class Bitmap; }
 
 class HudArtwork {
 public:

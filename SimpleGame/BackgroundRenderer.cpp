@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "BackgroundRenderer.h"
+#include "BackgroundRenderMesh.h"
+#include "DayLighting.h"
 #include "Dependencies/glew.h"
 #include <Windows.h>
 #include "BackgroundMaterialPack.h"

@@ -83,6 +83,11 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -175,6 +180,7 @@
     <ClInclude Include="BackgroundSpace.h" />
     <ClInclude Include="BackgroundAppearance.h" />
     <ClInclude Include="BackgroundGeometry.h" />
+    <ClInclude Include="BackgroundMesh.h" />
     <ClInclude Include="BackgroundRenderMesh.h" />
     <ClInclude Include="GroundIndirectLight.h" />
     <ClInclude Include="BackgroundMaterialPack.h" />
@@ -219,6 +225,7 @@
     <ClCompile Include="BackgroundRenderer.cpp" />
     <ClCompile Include="SimpleGame.cpp" />
     <ClCompile Include="stdafx.cpp">
+      <MultiProcessorCompilation>false</MultiProcessorCompilation>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Create</PrecompiledHeader>

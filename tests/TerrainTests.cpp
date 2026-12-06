@@ -1,3 +1,4 @@
+#include "../SimpleGame/FacilityArtRules.h"
 #include <algorithm>
 #include <array>
 #ifdef NDEBUG

@@ -1,11 +1,9 @@
 #pragma once
-#include "BackgroundSpace.h"
+#include "BackgroundMesh.h"
 #include <algorithm>
 
 // Temporary mesh adapter. It never reads a texture, color or camera setting.
 namespace Background {
-struct Triangle {Point points[3],normal;Role role;unsigned sourceId;};
-using Mesh=std::vector<Triangle>;
 inline void Face(Mesh& out,Point a,Point b,Point c,Point d,Point normal,Role role,unsigned id) {
     out.push_back({{a,b,c},normal,role,id});out.push_back({{a,c,d},normal,role,id});
 }

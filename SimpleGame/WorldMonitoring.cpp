@@ -1,9 +1,9 @@
 #include "stdafx.h"
 #include "PrototypeWorld.h"
+#include "FacilityArtRules.h"
+#include "BuildingModel.h"
 #include "BuildingMapMetadata.h"
-#include "BuildingInterior.h"
 #include "FacilityBalance.h"
-#include "UrbanPlanning.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -589,6 +589,10 @@ PrototypeWorld::Monitor::Monitor() = default;
 PrototypeWorld::Monitor::~Monitor() = default;
 
 void PrototypeWorld::PublishMonitoringSnapshot() {
-    if(!m_Monitor.publisher) m_Monitor.publisher=std::make_unique<Monitor::Publisher>();
-    m_Monitor.publisher->Submit(m_Monitor.Capture(*this));
+    m_Monitor.Publish(*this);
+}
+
+void PrototypeWorld::Monitor::Publish(const PrototypeWorld& world) {
+    if(!publisher) publisher=std::make_unique<Publisher>();
+    publisher->Submit(Capture(world));
 }

@@ -8,6 +8,7 @@
 #include "../../SimpleGame/BackgroundGeometry.h"
 #include "../../SimpleGame/BackgroundAppearance.h"
 #include "../../SimpleGame/BackgroundRenderer.h"
+#include "../../SimpleGame/BackgroundRenderMesh.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>

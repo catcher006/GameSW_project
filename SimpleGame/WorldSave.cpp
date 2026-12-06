@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "PrototypeWorld.h"
+#include "ModularBuildingModel.h"
 #include <Windows.h>
 #include <fstream>
 #include <iomanip>

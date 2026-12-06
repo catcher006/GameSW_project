@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrameProfile.h"
 #include <Windows.h>
 #include <commctrl.h>
 #include <array>
@@ -9,18 +10,6 @@
 
 class Win32EventProfile {
 public:
-    struct Sample {
-        double handledMs = 0.0;
-        double slowestMs = 0.0;
-        unsigned messageCount = 0;
-        unsigned queuedCount = 0;
-        unsigned queuedKeys = 0;
-        unsigned queuedCharacters = 0;
-        UINT slowestMessage = 0;
-        unsigned slowestWindow = 0;
-        UINT lastQueuedMessage = 0;
-    };
-
     Win32EventProfile() = default;
     Win32EventProfile(const Win32EventProfile&) = delete;
     Win32EventProfile& operator=(const Win32EventProfile&) = delete;
@@ -64,7 +53,7 @@ public:
         measuring_ = true;
     }
 
-    Sample End() {
+    WindowMessageSample End() {
         measuring_ = false;
         sample_.handledMs = handledTicks_ * millisecondsPerTick_;
         sample_.slowestMs = longestTicks_ * millisecondsPerTick_;
@@ -131,7 +120,7 @@ private:
 
     std::array<HWND, 5> windows_{};
     HHOOK queueHook_ = nullptr;
-    Sample sample_{};
+    WindowMessageSample sample_{};
     double millisecondsPerTick_ = 0.0;
     LONGLONG handledTicks_ = 0;
     LONGLONG nestedTicks_ = 0;

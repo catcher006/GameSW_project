@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
+#include "FrameProfile.h"
 #include "Renderer.h"
+#include "BackgroundRenderMesh.h"
+#include "DayLighting.h"
 #include "ItemArt.h"
 #include "ScreenScale.h"
 #include "PlayerAnimation.h"

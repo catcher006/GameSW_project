@@ -1,10 +1,15 @@
 #pragma once
-#include "BackgroundRenderMesh.h"
-#include "DayLighting.h"
+#include <cstddef>
 #include <memory>
 #include <string>
 
+namespace CameraProjection { struct Camera; }
+namespace DayLighting { struct State; }
+
 namespace Background {
+struct Space;
+struct Appearance;
+struct RenderMesh;
 enum class RenderMode {Depth3D,Composition2D};
 struct RendererConfig {
     std::string shaderDirectory="./Shaders";
@@ -26,7 +31,7 @@ struct FrameOptions {
 struct RendererStats {
     unsigned sceneRevision=0,geometryRevision=0,appearanceRevision=0;
     unsigned lampShadowPasses=0,painterCacheBuilds=0;
-    size_t triangles=0;
+    std::size_t triangles=0;
     double painterPreparationMs=0;
 };
 

@@ -1,3 +1,5 @@
+#include "../SimpleGame/AlleySurface.h"
+#include "../SimpleGame/FacilityArtRules.h"
 #include "../SimpleGame/WorldBackground.h"
 #ifdef NDEBUG
 #undef NDEBUG

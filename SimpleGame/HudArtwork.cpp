@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "HudArtwork.h"
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
 #include "ItemArt.h"
 #include <iostream>
 #include <string>

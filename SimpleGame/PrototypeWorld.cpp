@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include <numeric>
 #include "PrototypeWorld.h"
+#include "FacilityArtRules.h"
 #include "WorldBackground.h"
 #include "ScreenScale.h"
 #include "BuildingDoors.h"

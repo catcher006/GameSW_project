@@ -1,12 +1,9 @@
 #include "stdafx.h"
 
 #include <Windows.h>
-#include <gdiplus.h>
-#pragma comment(lib, "gdiplus.lib")
 #include <iostream>
 #include <fstream>
 #include <future>
-#include <iomanip>
 #include <chrono>
 #include <cerrno>
 #include <cstdlib>
@@ -27,6 +24,8 @@
 #include "ItemArt.h"
 #include "Renderer.h"
 #include "FrameProfile.h"
+#include "GameInput.h"
+#include "Win32EventProfile.h"
 #include "HudArtwork.h"
 
 namespace

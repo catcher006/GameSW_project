@@ -13,13 +13,13 @@
 
 #include "SceneGraph.h"
 #include "AssetDevelopment.h"
-#include "FacilityArtRules.h"
-#include "AlleySurface.h"
-#include "BackgroundRenderMesh.h"
-#include "GroundIndirectLight.h"
-#include "BuildingModel.h"
+#include "FacilityCatalog.h"
+#include "BackgroundMesh.h"
 
 class Renderer;
+struct RenderStageProfile;
+namespace ModularBuildings { struct Visibility; }
+namespace Background { namespace AlleySurface { struct Profile; } }
 
 class PrototypeWorld
 {
@@ -38,10 +38,6 @@ public:
 	void Update(float deltaTime);
 	std::string GetMonitoringJson() const;
 	void PublishMonitoringSnapshot();
-    struct RenderStageProfile {
-        double setupMs=0,backgroundPreparationMs=0,groundMs=0;
-        double backgroundDrawMs=0,actorsMs=0,frameEndMs=0;
-    };
 	void Render(float elapsedSeconds,RenderStageProfile* profile=nullptr);
 	std::array<float,4> GetFrameProfilePositions() const { return {{m_PlayerX,m_PlayerY,m_CameraX,m_CameraY}}; }
 	void SetMoveKey(int direction, bool pressed);
@@ -196,7 +192,7 @@ private:
     bool m_PlayerUsesBuildingSurface=false;
     InteriorTarget FindInteriorEntrance(bool includeApproach=false) const;
     InteriorTarget FindResidentEntrance(const ResidentNpc& npc) const;
-    static ModularBuildings::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
+    static CameraProjection::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
     float DoorProgress(bool facility,int index) const;
     bool IsInteriorDoorOpen(bool facility,int index) const;
     bool DoorSweepBlocked(const InteriorTarget& target,float from,float to) const;
@@ -280,13 +276,15 @@ private:
 	static int MonitoringCityForDistrict(const std::array<City,10>& cities, int district);
 	static std::string MonitoringCityName(int firstDistrict);
     struct Monitor {
-        struct Map;
         struct Snapshot;
-        struct Publisher;
         Monitor();
         ~Monitor();
         void Record(int city,int district,float time,const std::string& type,const std::string& message);
         Snapshot Capture(const PrototypeWorld& world) const;
+        void Publish(const PrototypeWorld& world);
+    private:
+        struct Map;
+        struct Publisher;
         std::vector<MonitorEvent> events;
         unsigned eventId=0;
         mutable std::shared_ptr<Map> map;

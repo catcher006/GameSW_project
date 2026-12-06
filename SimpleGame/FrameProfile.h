@@ -1,9 +1,42 @@
 #pragma once
-#include "Renderer.h"
-#include "PrototypeWorld.h"
-#include "Win32EventProfile.h"
-#include "GameInput.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <iosfwd>
+#include <vector>
+
+struct RenderStageProfile {
+    double setupMs=0,backgroundPreparationMs=0,groundMs=0;
+    double backgroundDrawMs=0,actorsMs=0,frameEndMs=0;
+};
+
+struct SubmissionProfile
+{
+	double batchSetupMs = 0;
+	double vaoQueryMs = 0;
+	double bufferUploadMs = 0;
+	double batchDrawMs = 0;
+	double postMs = 0;
+};
+
+struct WindowMessageSample {
+    double handledMs = 0.0;
+    double slowestMs = 0.0;
+    unsigned messageCount = 0;
+    unsigned queuedCount = 0;
+    unsigned queuedKeys = 0;
+    unsigned queuedCharacters = 0;
+    unsigned slowestMessage = 0;
+    unsigned slowestWindow = 0;
+    unsigned lastQueuedMessage = 0;
+};
+
+struct MovementPollSample {
+    double queueMs = 0.0;
+    double dispatchMs = 0.0;
+    double glfwMs = 0.0;
+    unsigned movementKeydowns = 0;
+};
 
 struct FrameSample {
 	double time, frame, events, update, render, swap, monitoring, hud;
@@ -18,17 +51,17 @@ struct FrameSample {
 	double queryReadbackMs=0,preSwapProbeMs=0,postSwapProbeMs=0;
 	double flushMs=0;
 	double swapStartIntervalMs=-1;
-	LONGLONG swapThreadCycles=-1;
+	std::int64_t swapThreadCycles=-1;
 	int swapCpuBefore=-1,swapCpuAfter=-1;
 };
 
 struct StageSample {
-	PrototypeWorld::RenderStageProfile world;
+	RenderStageProfile world;
 	double gpuBackgroundMs=-1.0;
 	std::size_t backgroundTriangles=0;
 	unsigned modelDraws=0,modelTriangles=0;
-	Renderer::SubmissionProfile submission;
-	Win32EventProfile::Sample events,hud;
+	SubmissionProfile submission;
+	WindowMessageSample events,hud;
 	MovementPollSample movementPoll;
 	double dialogueMs=0,statusMs=0;
 	bool dialogueChanged=false;

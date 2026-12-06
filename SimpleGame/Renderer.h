@@ -13,20 +13,14 @@
 #include "WorldLayout.h"
 #include "ModularBuildingModel.h"
 
+struct SubmissionProfile;
+
 enum class WaterBody { River=2048, Coast=2049, World=2051 };
 
 class Renderer
 {
 public:
 	enum class VertexArrayState { Preserve, Owned };
-	struct SubmissionProfile
-	{
-		double batchSetupMs = 0;
-		double vaoQueryMs = 0;
-		double bufferUploadMs = 0;
-		double batchDrawMs = 0;
-		double postMs = 0;
-	};
 	Renderer(int windowSizeX, int windowSizeY, VertexArrayState vertexArrayState = VertexArrayState::Preserve);
 	~Renderer();
 

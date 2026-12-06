@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "FrameProfile.h"
 #include "GameInput.h"
 #include "Dependencies/GLFW/include/GLFW/glfw3.h"
 #include "PrototypeWorld.h"

@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include <tuple>
 #include "PrototypeWorld.h"
+#include "FacilityArtRules.h"
+#include "BuildingModel.h"
 #include "Renderer.h"
 #include "ItemArt.h"
 #include "ScreenScale.h"
@@ -213,7 +215,6 @@ void PrototypeWorld::InitializeExploration()
 
 void PrototypeWorld::GenerateRoadNetwork(std::array<DistrictStreetGrid,29>& centers)
 {
-    m_Monitor.map.reset();
     m_Facilities.clear();
     // Regional placement changes independently of physical road and asset sizes.
     for(int city=0;city<10;++city)

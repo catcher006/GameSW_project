@@ -1,37 +1,17 @@
 #pragma once
 
-#include "CameraProjection.h"
+#include "BackgroundMesh.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace Background {
 
-// Approximate facade footprints for diffuse ground lighting in the 2.5D scene.
-// Positions, footprint half-extents and heights are in mesh-local metres.
-struct GroundOccluder {
-    float x, y, halfX, halfY, height;
-    CameraProjection::Point tint={.72f,.59f,.46f};
-};
-
 // Pedestrian lamp offsets and orientations use the same mesh-local metres.
 struct GroundPathLight {
     float x,y;
     float forwardX=0,forwardY=0;
     float strength=1.f;
-};
-
-struct GroundLightField {
-    int width=0, height=0;
-    float minX=0, minY=0, extentX=1, extentY=1;
-    // Linear RGBA8. R is sky occlusion and GBA is diffuse return RGB. Row zero
-    // starts at minY. The map bounds refer to texel edges, ready for bilinear UVs.
-    std::vector<unsigned char> pixels;
-    int pathLampWidth=0,pathLampHeight=0;
-    float pathLampMinX=0,pathLampMinY=0,pathLampExtentX=1,pathLampExtentY=1;
-    // Linear R8. This finer field contains the fixed spatial falloff of the
-    // lamps. The renderer applies time-of-day intensity at draw time.
-    std::vector<unsigned char> pathLamps;
 };
 
 inline void BakeGroundPathLights(GroundLightField& field,const std::vector<GroundPathLight>& lights) {
