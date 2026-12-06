@@ -132,7 +132,10 @@ def play(exe, folder, seed, duration):
             engine.seek(renderer_offset)
         shutil.copyfileobj(engine,result)
     with profile.open() as stream: rows=list(csv.DictReader(stream))
-    clock = re.search(r"\[FrameClock\] ticks=(\d+) frequency=(\d+) elapsed_ns=(\d+)", (folder/"game.log").read_text(errors="replace"))
+    game_log = (folder/"game.log").read_text(errors="replace")
+    if "Future prop set missing or invalid" in game_log:
+        raise ValueError(f"Street prop fallback in benchmark package. See {folder / 'game.log'}")
+    clock = re.search(r"\[FrameClock\] ticks=(\d+) frequency=(\d+) elapsed_ns=(\d+)", game_log)
     if not clock:
         raise ValueError("Missing frame clock synchronization")
     ticks, frequency, elapsed_ns = map(int, clock.groups())

@@ -13,6 +13,42 @@ CATEGORIES = {
     "infrastructure-communications": (36, 5, "Infrastructure"),
 }
 
+def glb_geometry(path):
+    with path.open("rb") as source:
+        magic, version, size, length, kind = struct.unpack("<4s4I", source.read(20))
+        if (magic, version, size) != (b"glTF", 2, path.stat().st_size) or kind != 0x4E4F534A or length > size - 20:
+            raise ValueError(f"Invalid GLB header or JSON chunk in {path}")
+        gltf = json.loads(source.read(length))
+
+    nodes = gltf["nodes"]
+    pending = list(gltf["scenes"][gltf.get("scene", 0)]["nodes"])
+    visited = set()
+    mesh_nodes = 0
+    triangles = 0
+    while pending:
+        index = pending.pop()
+        if not 0 <= index < len(nodes) or index in visited:
+            raise ValueError(f"Invalid scene node {index} in {path}")
+        visited.add(index)
+        node = nodes[index]
+        pending.extend(node.get("children", []))
+        if "mesh" not in node:
+            continue
+        mesh_nodes += 1
+        mesh = node["mesh"]
+        if not 0 <= mesh < len(gltf["meshes"]):
+            raise ValueError(f"Invalid mesh index {mesh} in {path}")
+        for primitive in gltf["meshes"][mesh]["primitives"]:
+            accessor = primitive.get("indices", primitive["attributes"]["POSITION"])
+            if not 0 <= accessor < len(gltf["accessors"]):
+                raise ValueError(f"Invalid triangle accessor {accessor} in {path}")
+            count = gltf["accessors"][accessor]["count"]
+            if primitive.get("mode", 4) != 4 or count <= 0 or count % 3:
+                raise ValueError(f"Expected a triangle list in {path}, mesh {mesh}")
+            triangles += count // 3
+    return mesh_nodes, triangles
+
+
 def main():
     model_header = (ROOT / "SimpleGame" / "ModularBuildingModel.h").read_text(encoding="utf-8")
     definitions = re.findall(r'^        \{"([a-z_]+)",.*\},?$', model_header, re.M)
@@ -35,9 +71,10 @@ def main():
             lfbm = ROOT / model["lfbm"]
             assert glb == EXPORTS / category / f"{slug}.glb"
             assert lfbm == ROOT / "SimpleGame" / "Assets" / "Models" / directory / f"{slug}.lfbm"
-            with glb.open("rb") as source:
-                magic, version, size = struct.unpack("<4sII", source.read(12))
-                assert (magic, version, size) == (b"glTF", 2, glb.stat().st_size), glb
+            mesh_nodes, triangles = glb_geometry(glb)
+            if (mesh_nodes, triangles) != (model["part_count"], model["triangle_count"]):
+                mismatches.append(f"{slug}: catalog {model['part_count']} parts/{model['triangle_count']} tris, "
+                                  f"GLB {mesh_nodes} mesh nodes/{triangles} tris")
             with lfbm.open("rb") as source:
                 magic, version, parts, vertices = struct.unpack("<4sIII", source.read(16))
                 assert magic == b"LFBM" and version == model.get("lfbm_version", 1) and version in (1, 2), lfbm
