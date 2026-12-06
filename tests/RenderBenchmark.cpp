@@ -1,7 +1,9 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <climits>
 #include <Windows.h>
+#include "../SimpleGame/FacilityBalance.h"
 #include <algorithm>
 #include <chrono>
 #include "../SimpleGame/GameLayout.h"
@@ -1209,6 +1211,13 @@ struct RendererAssetTests {
         renderer.Resize(0,0);assert(renderer.m_WindowSizeX==1280 && renderer.m_WindowSizeY==720);
     }
     static void Check(Renderer& renderer) {
+        renderer.BeginActorDepth(0.f,0.f,1.f);
+        glUseProgram(renderer.m_PostProcessShader);
+        renderer.EndActorDepth();
+        GLint actorDepth=-1;
+        glGetUniformiv(renderer.m_SolidShader,glGetUniformLocation(renderer.m_SolidShader,"u_ActorDepth"),&actorDepth);
+        assert(actorDepth==0 && glGetError()==GL_NO_ERROR);
+
         assert(renderer.HasPlayerAnimation());
         for(int i=0;i<Renderer::kPlayerLayerCount;++i) {
             assert(renderer.m_PlayerMasks[i].size()==4096);
@@ -1582,7 +1591,11 @@ struct WorldExplorationTests {
         for(const auto& site:world.m_Facilities) {const int id=ModularBuildings::ForFacility(site.type);if(id>=0)++facilities[id];}
         for(const auto& site:world.m_Buildings) {const int id=site.model;if(id>=0)++ordinary[ModularBuildings::SourceModel(id)];}
         std::cout<<"MODEL_COUNTS seed "<<world.m_WorldSeed<<" (facility,ordinary):";
-        for(int id=0;id<ModularBuildings::Count;++id) {assert(facilities[id]>0);std::cout<<' '<<ModularBuildings::DefinitionAt(id).slug<<'='<<facilities[id]<<','<<ordinary[id];}
+        for(int type=0;type<WorldContent::kSiteTypeCount;++type) {
+            const int id=ModularBuildings::ForFacility(type);
+            assert((facilities[id]>0)==WorldContent::SiteAvailable(type,world.m_Layout));
+        }
+        for(int id=0;id<ModularBuildings::Count;++id) {std::cout<<' '<<ModularBuildings::DefinitionAt(id).slug<<'='<<facilities[id]<<','<<ordinary[id];}
         std::cout<<std::endl;
     }
     static void CheckIndustrialMap(PrototypeWorld& world,Renderer& renderer) {
@@ -1852,7 +1865,9 @@ struct WorldExplorationTests {
                 if(distance[cell]>=0 && distance[cell]<steps) {closest=cell;steps=distance[cell];}
             });
             assert(closest>=0 && steps>0 && steps<total);
-            assert(WorldContent::TilesToMetres(float(steps))<=600.f);
+            const float roadMetres=WorldContent::TilesToMetres(float(steps));
+            if(roadMetres>600.f) std::cerr<<"City link "<<from<<" -> "<<to<<": road "<<roadMetres<<" m, boundary gap "<<edgeGap<<" m\n";
+            assert(roadMetres<=600.f);
             if(boundaryCell<0) {
                 int cell=closest;
                 while(distance[cell]>steps/2) {
@@ -2096,8 +2111,11 @@ struct WorldExplorationTests {
             world.Resize(captureWidth,captureHeight);
             for(const auto& road:{crossing,lane}) {
                 unsigned revisionAtCenter=0;
-                for(float screenX:{0.f,captureWidth*.5f+70.f,captureWidth*.5f+160.f,
-                    captureWidth*.5f+260.f,-captureWidth*.5f-260.f}) {
+                // Place the lane/stop marks across the viewport edge using the current metric projection.
+                const float edge=captureWidth*.5f;
+                const float inset=WorldContent::kTileHalfWidthPixels*.30f;
+                const float outside=(road.halfWidth+2.f)*WorldContent::kTileHalfWidthPixels;
+                for(float screenX:{0.f,edge+inset,edge-inset,-edge-inset,edge+outside,-edge-outside}) {
                     const float shift=screenX/(2.f*WorldContent::kTileHalfWidthPixels);
                     world.m_CameraX=road.x-shift;
                     world.m_CameraY=road.y+shift;
@@ -2105,9 +2123,10 @@ struct WorldExplorationTests {
                     world.m_PlayerY=world.m_CameraY+.2f;
                     world.SyncSceneActors();
                     world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,world.ActiveChunkRadius());
-                    if(!world.IsRoadPaintVisible(road)) std::cerr<<"Rejected road fixture center x="<<screenX
+                    const bool intersects=std::abs(screenX)<edge+outside;
+                    if(intersects!=world.IsRoadPaintVisible(road)) std::cerr<<"Rejected road fixture center x="<<screenX
                         <<" half-width="<<road.halfWidth<<'\n';
-                    assert(world.IsRoadPaintVisible(road));
+                    assert(world.IsRoadPaintVisible(road)==intersects);
                     std::vector<unsigned char> painted,unpainted;
                     unsigned paintedRevision=0,unpaintedRevision=0;
                     for(int attempt=0;attempt<3;++attempt) {
@@ -2129,11 +2148,11 @@ struct WorldExplorationTests {
                             std::abs(int(painted[i+2])-int(unpainted[i+2]));
                         if(delta>=8) ++markedPixels;
                     }
-                    if(markedPixels<=10) std::cerr<<"Missing road mark at "<<road.x<<','<<road.y
+                    if(intersects && markedPixels<=10) std::cerr<<"Missing road mark at "<<road.x<<','<<road.y
                         <<" crossing="<<road.crossingDirection<<" window="<<captureWidth<<'x'<<captureHeight
                         <<" projected centre x="<<screenX<<" paint pixels="<<markedPixels<<'\n';
-                    assert(markedPixels>10);
-                    if(captureWidth==1920 && screenX< -captureWidth*.5f-250.f) {
+                    assert(intersects?markedPixels>10:markedPixels==0);
+                    if(captureWidth==1920 && screenX==-edge-outside) {
                         if(paintedRevision<=revisionAtCenter) std::cerr<<"Camera sweep did not rebase world mesh\n";
                         assert(paintedRevision>revisionAtCenter);
                     }
@@ -2356,11 +2375,6 @@ struct WorldExplorationTests {
     }
     static void CheckDistrictBlock(PrototypeWorld& world,Renderer& renderer) {
         using Terrain=PrototypeWorld::Terrain;
-        for(int y=-412;y<=-410;++y) {
-            const int cell=(y+world.kWorldExtent)*world.kWorldSide-384+world.kWorldExtent;
-            assert(world.GetTerrain(-384,y)==Terrain::Road);
-            assert(world.m_RoadClasses[cell]==1 && !world.m_SidewalkTiles[cell]);
-        }
         auto capture=[&](float x,float y,const char* path) {
             world.m_PlayerX=world.m_CameraX=x;
             world.m_PlayerY=world.m_CameraY=y;
@@ -2377,9 +2391,30 @@ struct WorldExplorationTests {
             bool alongX;
             const char* output;
         };
+        // The current administrative centres define these district boundaries.
+        // Select a three-tile road from the simulation footprint before inspecting its mesh.
+        auto crossingAt=[&](int city,bool alongX,int nearStation,const char* output) {
+            const auto bounds=WorldContent::CityBounds(city,world.m_Layout);
+            const auto& layout=WorldContent::CityAt(city,world.m_Layout);
+            const int seam=alongX?layout.x:layout.y;
+            int best=world.kWorldSide,station=0;
+            for(int t=int(alongX?bounds.minY:bounds.minX)+3;t<int(alongX?bounds.maxY:bounds.maxX)-2;++t) {
+                bool straight=true;
+                for(int along=-3;along<=3 && straight;++along) for(int across=-2;across<=2;++across) {
+                    const int x=alongX?seam+along:t+across,y=alongX?t+across:seam+along;
+                    const int cell=(y+world.kWorldExtent)*world.kWorldSide+x+world.kWorldExtent;
+                    const bool road=world.GetTerrain(x,y)==Terrain::Road;
+                    if(std::abs(across)<=1) straight=straight && road && world.m_RoadClasses[cell]==1 && !world.m_SidewalkTiles[cell];
+                    else straight=straight && !road;
+                }
+                if(straight && std::abs(t-nearStation)<best) {best=std::abs(t-nearStation);station=t;}
+            }
+            assert(best<world.kWorldSide);
+            return Crossing{float(alongX?seam:station),float(alongX?station:seam),alongX,output};
+        };
         const Crossing crossings[]={
-            {-384.f,-411.f,true,"../Release/district-seam-finished.bmp"},
-            {503.f,0.f,false,"../Release/district-seam-vertical.bmp"}
+            crossingAt(4,true,-411,"../Release/district-seam-finished.bmp"),
+            crossingAt(3,false,503,"../Release/district-seam-vertical.bmp")
         };
         constexpr float halfWidth=1.5f;
         for(const auto& crossing:crossings) {
@@ -2464,7 +2499,21 @@ struct WorldExplorationTests {
         assert(renderer.WorldBackgroundStats().sceneRevision==revision);
         assert(SaveFrameBitmap("../Release/world-cohesion-courtyard-day.bmp",day));
         assert(SaveFrameBitmap("../Release/world-cohesion-courtyard-dusk.bmp",dusk));
-        setView(387,316,387,316,false);
+        // Anchor the edge view to the nearest road adjoining natural ground in the same city.
+        const auto edgeCity=WorldContent::CityBounds(7,world.m_Layout);
+        int edgeX=0,edgeY=0,best=INT_MAX;
+        for(int y=int(edgeCity.minY);y<=int(edgeCity.maxY);++y) for(int x=int(edgeCity.minX);x<=int(edgeCity.maxX);++x) {
+            const int distance=(x-387)*(x-387)+(y-316)*(y-316);
+            if(distance>=best || world.GetTerrain(x,y)!=Terrain::Road) continue;
+            for(const auto& step:std::array<std::array<int,2>,4>{{{{1,0}},{{-1,0}},{{0,1}},{{0,-1}}}}) {
+                const auto neighbor=world.GetTerrain(x+step[0],y+step[1]);
+                if(neighbor==Terrain::Forest || neighbor==Terrain::Field || neighbor==Terrain::Mountain) {
+                    best=distance;edgeX=x;edgeY=y;break;
+                }
+            }
+        }
+        assert(best!=INT_MAX);
+        setView(edgeX,edgeY,edgeX,edgeY,false);
         assert(SaveFrameBitmap("../Release/world-cohesion-city-edge.bmp",frame(0.f)));
         assert(world.m_Terrain==terrain && world.m_RoadClasses==roads && world.m_SidewalkTiles==sidewalks);
         assert(world.m_BuildingAccess==buildingAccess && world.m_FacilityAccess==facilityAccess);
@@ -2674,7 +2723,7 @@ struct WorldExplorationTests {
             float groundX,groundY,actorX,actorY;
             world.WorldToScreen(x,y,&groundX,&groundY);
             world.ActorWorldToScreen(x,y,&actorX,&actorY);
-            const float pixelOffset=expected*CameraProjection::Fixed35().up.z*32.f/(4.f*.70710678118f);
+            const float pixelOffset=expected*CameraProjection::Fixed35().up.z*WorldContent::kPixelsPerMetre;
             assert(std::abs(actorX-groundX)<.001f && std::abs(actorY-groundY-pixelOffset)<.005f);
         };
         checkTread(float(routeX),float(routeY));
@@ -2685,7 +2734,16 @@ struct WorldExplorationTests {
                 checkTread(routeX+along*dx[edge],routeY+along*dy[edge]);
         }
         assert(world.AlleyHeightOffsetAt(routeX+.45f,routeY+.45f)==0.f);
-        assert(std::abs(meshHeight(routeX+.45f,routeY+.45f,false)-flatPaving)<.003f);
+        // Broad courtyard slabs use a 5.80 m staggered bond. Check the joint
+        // and the adjacent plate separately at the same ungraded corner.
+        const float sampleY=routeY+.45f;
+        const int slabRow=int(std::floor((sampleY*4.-.34)/3.10));
+        const double phaseX=.47+(slabRow%2?2.90:0.);
+        const float jointX=float((std::round(((routeX+.45)*4.-phaseX)/5.80)*5.80+phaseX)/4.);
+        const float plateX=jointX+.02f;
+        assert(world.AlleyHeightOffsetAt(jointX,sampleY)==0.f && world.AlleyHeightOffsetAt(plateX,sampleY)==0.f);
+        assert(std::abs(meshHeight(jointX,sampleY,false)-(flatPaving-.011f))<.003f);
+        assert(std::abs(meshHeight(plateX,sampleY,false)-flatPaving)<.003f);
         assert(SaveFrameBitmap("../Release/world-alley-recess-detail-after.bmp",route));
         setView(portalX,portalY,portalX,portalY);
         frame(0.f);
@@ -2808,6 +2866,26 @@ struct WorldExplorationTests {
         world.SyncSceneActors();
         world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
     }
+    static void PositionVehicleBridge(PrototypeWorld& world) {
+        // The general preview can show a footbridge. These checks exercise carriageway paint and dry approaches.
+        const auto& capital=world.m_Cities[0];
+        const PrototypeWorld::RoadPaintSegment* closest=nullptr;
+        float distance=(std::numeric_limits<float>::max)();
+        for(const auto& road:world.m_RoadPaintSegments) {
+            if(!road.bridgeDeck) continue;
+            const int x=int(std::floor(road.x+.5f)),y=int(std::floor(road.y+.5f));
+            if(!world.m_BridgeRunTiles[(y+world.kWorldExtent)*world.kWorldSide+x+world.kWorldExtent] ||
+               world.GetTerrain(x,y)!=PrototypeWorld::Terrain::Bridge ||
+               world.GetBaseTerrain(x,y)!=PrototypeWorld::Terrain::Water) continue;
+            const float d=std::hypot(road.x-capital.x,road.y-capital.y);
+            if(d<distance) {distance=d;closest=&road;}
+        }
+        assert(closest);
+        world.m_PlayerX=world.m_CameraX=closest->x;
+        world.m_PlayerY=world.m_CameraY=closest->y;
+        world.SyncSceneActors();
+        world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+    }
     static void CheckWorldBridgeFinish(PrototypeWorld& world,Renderer& renderer,bool rebuild=false) {
         using Terrain=PrototypeWorld::Terrain;
         const auto terrain=world.m_Terrain;
@@ -2816,12 +2894,12 @@ struct WorldExplorationTests {
         const auto paint=world.m_RoadPaintSegments;
         const auto bridges=world.m_BridgeSpans;
         const int side=world.kWorldSide,extent=world.kWorldExtent;
-        PositionBridge(world);
-        const int bridgeX=int(world.m_CameraX),bridgeY=int(world.m_CameraY);
+        PositionVehicleBridge(world);
+        const int bridgeX=int(std::floor(world.m_CameraX+.5f)),bridgeY=int(std::floor(world.m_CameraY+.5f));
         assert(world.GetTerrain(bridgeX,bridgeY)==Terrain::Bridge &&
             world.CanWalk(float(bridgeX),float(bridgeY)));
         if(rebuild) {
-            assert(bridgeX==2 && bridgeY==-63);
+            assert(world.m_BridgeRunTiles[(bridgeY+extent)*side+bridgeX+extent]);
             int deckStations=0,roadSeams=0,widthMismatches=0;
             for(const auto& span:bridges) {
                 if(!span.vehicle) continue;
@@ -2984,7 +3062,7 @@ struct WorldExplorationTests {
 
     static void CheckWorldBridgeSeams(PrototypeWorld& world,Renderer& renderer) {
         using Terrain=PrototypeWorld::Terrain;
-        PositionBridge(world);
+        PositionVehicleBridge(world);
         const float mainX=world.m_CameraX,mainY=world.m_CameraY;
         auto frame=[&]() {
             world.SyncSceneActors();

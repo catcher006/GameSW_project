@@ -133,7 +133,8 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
     const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     std::array<int,29> machines{};
-    for(const auto& guard:m_Guards) ++machines.at(guard.district);
+    for(const auto& guard:m_Guards)
+        if(guard.district>=0 && size_t(guard.district)<machines.size()) ++machines[guard.district];
     return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
         m_WorldSeed,m_Layout,PlayableExtentX(),PlayableExtentY(),
         m_WorldSeconds,m_PlayerX,m_PlayerY,m_Guards,
@@ -689,6 +690,8 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     InitializeBlockGround();
     InitializeBlockAlleys();
     InitializeAlleySurfaces();
+    // Exploration cached edges against the terrain before block and alley construction.
+    m_OutdoorStepCosts.clear();
     InitializeVillageWalk();
     AssignCityWorkshops();
     PlaceSupplyGuards();
@@ -748,7 +751,7 @@ void PrototypeWorld::SyncSceneActors()
 {
     for(const auto& guard:m_Guards) {
         const auto pos=guard.Position();
-        m_SceneGraph.FindActor(guard.actor)->SetPosition(pos[0],pos[1]);
+        if(auto* actor=m_SceneGraph.FindActor(guard.actor)) actor->SetPosition(pos[0],pos[1]);
     }
 	Actor* player = m_SceneGraph.FindActor(m_PlayerActor);
 

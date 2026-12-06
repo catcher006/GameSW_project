@@ -182,6 +182,27 @@ struct WorldExplorationTests
         restored=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(restored && restored->m_KnowsEnglish && restored->m_KnowsMorse && restored->m_Knowledge[3]>0);
         DeleteFileW(path.c_str());
+        // Validate the payload and its fields independently of disk corruption.
+        assert(current.SaveGame(path));
+        std::ifstream saved(path,std::ios::binary);
+        std::string header;
+        std::getline(saved,header);
+        const std::string contents((std::istreambuf_iterator<char>(saved)),{});
+        saved.close();
+        const auto writeFixture=[&](const std::string& data,bool validChecksum) {
+            uint32_t hash=2166136261u;
+            for(unsigned char c:data) hash=(hash^c)*16777619u;
+            std::ofstream(path,std::ios::binary)<<"REASCEND-21 "<<(validChecksum?hash:hash^1u)<<'\n'<<data;
+            assert(!PrototypeWorld::LoadGame(path,nullptr,1280,720));
+        };
+        writeFixture(contents,false);
+        const auto meals=contents.rfind("\nMEALS ");
+        assert(meals!=std::string::npos);
+        writeFixture(contents.substr(0,meals),true);
+        auto invalid=contents;
+        invalid.replace(meals+7,1,"3");
+        writeFixture(invalid,true);
+        DeleteFileW(path.c_str());
         std::cout<<"PASS legacy layout: "<<legacyCount<<" ordinary buildings, "
                  <<current.m_Buildings.size()<<" compact, "<<current.m_Facilities.size()
                  <<" fixed sites; version 11 locker and address survived two loads\n";
@@ -1085,10 +1106,11 @@ struct WorldExplorationTests
         assert(guard.target==PrototypeWorld::PlayerTarget && guard.state==State::Warning && guard.timer==1.5f);
         world->UpdateSupplyGuard(guard,1.25f);assert(guard.state==State::Warning);
         world->UpdateSupplyGuard(guard,.25f);assert(guard.state==State::Windup);
-        // Reconstruct a v17 save made after the second scheduled meal of day 1.
+        // v17 predates StreetFronts and always reconstructs the expanded Rebuild layout.
+        world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915,WorldContent::LayoutVersion::Rebuild,true);
         world->m_WorldSeconds=1550.f;
         for(auto& npc:world->m_Residents) npc.hunger=300.f;
-        restored.hunger=2100.f; // The v17 slot held the next deadline, not appetite.
+        world->m_Residents.at(id).hunger=2100.f; // The v17 slot held the next deadline, not appetite.
         assert(world->SaveGame(path));
         {
             std::ifstream input(path,std::ios::binary);

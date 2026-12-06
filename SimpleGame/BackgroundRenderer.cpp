@@ -442,6 +442,7 @@ void ResetCPU() {
     painterCacheBuilds=lampShadowPasses=sceneRevision=geometryRevision=appearanceRevision=0;lastPreparationMs=0;
     shader=shadowShader=vbo=vao=materials=materialNormals=materialRoughness=sceneFbo=sceneColor=sceneDepth=shadowFbo=shadowDepth=lampFbo=lampDepth=screenVbo=painterEbo=0;
     aaFbo=aaColor=aaDepth=0;
+    reflectionMask=aaReflectionMask=groundLight=groundPathLamps=0;
     owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
 }
 };

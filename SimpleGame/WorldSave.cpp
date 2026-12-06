@@ -92,6 +92,7 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
         if(!a.reading()) motion=(it++)->second;
         if(!target(motion.target) || motion.target.index<0) return false;
         a(motion.progress,motion.opening);
+        if(!a.good() || !(motion.progress>=0.f && motion.progress<=1.f)) return false;
         if(a.reading()) {
             unsigned key=unsigned(motion.target.index)*2u+unsigned(motion.target.facility);
             if(!m_InteriorDoors.emplace(key,motion).second) return false;
@@ -109,7 +110,7 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
     bool expanded=m_Residents.size()>m_OriginalResidents;
     archive(layout,expanded);
     bool ok=false;
-    if(!path.empty() && ArchiveProgress(archive)) {
+    if(!path.empty() && !m_Guards.empty() && ArchiveProgress(archive)) {
         int pumpState=static_cast<int>(m_PumpState);
         archive(m_WaterInspected,m_WaterServings,pumpState,m_PumpReserve);
         int guard=static_cast<int>(m_Guards.front().state);
@@ -209,6 +210,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         world->m_PumpState=static_cast<PumpState>(state);
     }
     if(format>=4) {
+        if(world->m_Guards.empty()) return {};
         int guard=0;
         archive(guard,world->m_Guards.front().timer,world->m_Guards.front().offset);
         if(!archive.good() || guard<0 || guard>static_cast<int>(GuardState::Recovering) ||
@@ -386,8 +388,11 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     world->m_CameraX=world->m_PlayerX;
     world->m_CameraY=world->m_PlayerY;
     world->RebuildSceneGraph();
-    for(size_t i=0;i<world->m_Loot.size();++i)
-        world->m_SceneGraph.FindActor(world->m_LootActors[i])->SetEnabled(!world->m_Loot[i].collected);
+    for(size_t i=0;i<world->m_Loot.size();++i) {
+        auto* actor=world->m_SceneGraph.FindActor(world->m_LootActors[i]);
+        if(!actor) return {};
+        actor->SetEnabled(!world->m_Loot[i].collected);
+    }
     world->RefreshLocation();
     world->SetDialogue("[이어하기] 저장한 월드를 불러왔습니다.");
     return world;

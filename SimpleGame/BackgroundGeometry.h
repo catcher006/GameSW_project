@@ -21,7 +21,9 @@ inline void Floor(Mesh& out,Rect r,float z,Role role,unsigned id) {
 inline void TriangleFace(Mesh& out,Point a,Point b,Point c,Role role,unsigned id) {
     const Point u={b.x-a.x,b.y-a.y,b.z-a.z},v={c.x-a.x,c.y-a.y,c.z-a.z};
     Point n={u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
-    const float length=std::sqrt(n.x*n.x+n.y*n.y+n.z*n.z);n={n.x/length,n.y/length,n.z/length};
+    const float length=std::sqrt(n.x*n.x+n.y*n.y+n.z*n.z);
+    if(!(length>0.f)) return;
+    n={n.x/length,n.y/length,n.z/length};
     out.push_back({{a,b,c},n,role,id});
 }
 inline void Block(Mesh& out,Rect r,float z,float height,Role role,unsigned id) {

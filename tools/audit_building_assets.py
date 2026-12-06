@@ -18,6 +18,7 @@ def main():
     definitions = re.findall(r'^        \{"([a-z_]+)",.*\},?$', model_header, re.M)
     rules = json.loads((ROOT / "data" / "facility-balance.json").read_text(encoding="utf-8"))["facilities"]
     assert len(rules) == len(definitions) == 40
+    mismatches = []
     all_slugs = set()
     runtime_groups = {}
     for category, (first, count, directory) in CATEGORIES.items():
@@ -39,11 +40,21 @@ def main():
                 assert (magic, version, size) == (b"glTF", 2, glb.stat().st_size), glb
             with lfbm.open("rb") as source:
                 magic, version, parts, vertices = struct.unpack("<4sIII", source.read(16))
-                assert (magic, version) == (b"LFBM", 1), lfbm
-                assert (parts, vertices) == (model["part_count"], 3 * model["triangle_count"]), lfbm
-                assert lfbm.stat().st_size == 16 + 84 * parts + 40 * vertices, lfbm
+                assert magic == b"LFBM" and version == model.get("lfbm_version", 1) and version in (1, 2), lfbm
+                if version == 2:
+                    materials, = struct.unpack("<I", source.read(4))
+                    assert 1 <= materials <= 256, lfbm
+                    expected_size = 20 + 112 * materials + 88 * parts + 52 * vertices
+                else:
+                    expected_size = 16 + 84 * parts + 40 * vertices
+                if (parts, vertices) != (model["part_count"], 3 * model["triangle_count"]):
+                    mismatches.append(f"{slug}: catalog {model['part_count']} parts/{model['triangle_count']} tris, "
+                                      f"runtime {parts} parts/{vertices // 3} tris")
+                assert lfbm.stat().st_size == expected_size, lfbm
     order = ("Living", "Industrial", "PublicSafety", "Research", "Infrastructure")
     assert definitions == [slug for directory in order for slug in runtime_groups[directory]]
+    if mismatches:
+        raise ValueError("Export/runtime geometry differs:\n" + "\n".join(mismatches))
     print("PASS: 40 canonical building types with matching Blender GLB and runtime LFBM assets")
 
 if __name__ == "__main__":

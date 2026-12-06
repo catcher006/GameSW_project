@@ -651,6 +651,7 @@ bool Renderer::LoadPhotoAssets()
     if(loaded) {m_PlayerAnimationReady=LoadPlayerAnimation();m_FuturePropsReady=LoadFutureProps();}
     if(!loaded)
     {
+        glDeleteTextures(1,&m_AddressTextureArray); m_AddressTextureArray=0;
         glDeleteTextures(1,&m_PhotoTextureArray);
         m_PhotoTextureArray=0;
         glDeleteTextures(1,&m_SpriteTextureArray); m_SpriteTextureArray=0;
@@ -1090,6 +1091,46 @@ void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
     }
     const bool hasModelTexture=std::any_of(model.materials.begin(),model.materials.end(),
         [](const LivingBuildings::Material& material){return material.textureLayer==9;});
+    struct GpuVertex {LivingBuildings::Vertex vertex;float part;float properties[12];};
+    std::vector<GpuVertex> vertices;
+    vertices.reserve(model.vertices.size());
+    std::vector<GLuint> indices;
+    indices.reserve(model.vertices.size());
+    std::vector<unsigned> sorted;
+    const auto* door=BuildingDoors::Get(id);
+    for(unsigned part=0;part<model.parts.size();part++) {
+        const auto& range=model.parts[part];
+        if(range.collisionOnly) continue;
+        gpu.hasInteriorOnly=gpu.hasInteriorOnly || range.interiorOnly;
+        const auto& material=model.materials[range.material];
+        // A negative attribute marks a possible moving part while keeping its
+        // original index available to each shader's coverage lookup.
+        const bool movingPart=door && part<door->partLeaf.size() && door->partLeaf[part]>=0;
+        const float partAttribute=movingPart?-float(part+1):float(part);
+        const size_t indexOffset=indices.size();
+        indices.resize(indexOffset+range.count);
+        sorted.resize(range.count);
+        std::iota(sorted.begin(),sorted.end(),range.first);
+        const auto compare=[&](unsigned a,unsigned b) {
+            return std::memcmp(&model.vertices[a],&model.vertices[b],sizeof(LivingBuildings::Vertex));
+        };
+        std::sort(sorted.begin(),sorted.end(),[&](unsigned a,unsigned b) {return compare(a,b)<0;});
+        const LivingBuildings::Vertex* previous=nullptr;
+        // Only share bit-identical vertices within a part. The index stream
+        // retains the original triangle order, winding, normals and coverage.
+        for(unsigned v:sorted) {
+            const auto& vertex=model.vertices[v];
+            if(!previous || std::memcmp(previous,&vertex,sizeof(vertex))!=0) {
+                vertices.push_back({vertex,partAttribute,{material.roughness,material.metallic,material.normalStrength,material.textureScale,
+                    material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
+                    float(material.textureLayer),float(material.mappingMode),float(material.flags),
+                    material.name=="INFRASTRUCTURE_water"?1.f:0.f}});
+                gpu.opaque=gpu.opaque && vertex.a==1.f;
+                previous=&vertex;
+            }
+            indices[indexOffset+v-range.first]=GLuint(vertices.size()-1);
+        }
+    }
     if(hasModelTexture) {
         // The image is an explicit sibling of the LFBM, so the same asset
         // lookup root that selected the mesh also selects its own texture.
@@ -1130,46 +1171,6 @@ void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
         glGenerateMipmap(GL_TEXTURE_2D);
         glActiveTexture(GL_TEXTURE0);
-    }
-    struct GpuVertex {LivingBuildings::Vertex vertex;float part;float properties[12];};
-    std::vector<GpuVertex> vertices;
-    vertices.reserve(model.vertices.size());
-    std::vector<GLuint> indices;
-    indices.reserve(model.vertices.size());
-    std::vector<unsigned> sorted;
-    const auto* door=BuildingDoors::Get(id);
-    for(unsigned part=0;part<model.parts.size();part++) {
-        const auto& range=model.parts[part];
-        if(range.collisionOnly) continue;
-        gpu.hasInteriorOnly=gpu.hasInteriorOnly || range.interiorOnly;
-        const auto& material=model.materials[range.material];
-        // A negative attribute marks a possible moving part while keeping its
-        // original index available to each shader's coverage lookup.
-        const bool movingPart=door && part<door->partLeaf.size() && door->partLeaf[part]>=0;
-        const float partAttribute=movingPart?-float(part+1):float(part);
-        const size_t indexOffset=indices.size();
-        indices.resize(indexOffset+range.count);
-        sorted.resize(range.count);
-        std::iota(sorted.begin(),sorted.end(),range.first);
-        const auto compare=[&](unsigned a,unsigned b) {
-            return std::memcmp(&model.vertices[a],&model.vertices[b],sizeof(LivingBuildings::Vertex));
-        };
-        std::sort(sorted.begin(),sorted.end(),[&](unsigned a,unsigned b) {return compare(a,b)<0;});
-        const LivingBuildings::Vertex* previous=nullptr;
-        // Only share bit-identical vertices within a part. The index stream
-        // retains the original triangle order, winding, normals and coverage.
-        for(unsigned v:sorted) {
-            const auto& vertex=model.vertices[v];
-            if(!previous || std::memcmp(previous,&vertex,sizeof(vertex))!=0) {
-                vertices.push_back({vertex,partAttribute,{material.roughness,material.metallic,material.normalStrength,material.textureScale,
-                    material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
-                    float(material.textureLayer),float(material.mappingMode),float(material.flags),
-                    material.name=="INFRASTRUCTURE_water"?1.f:0.f}});
-                gpu.opaque=gpu.opaque && vertex.a==1.f;
-                previous=&vertex;
-            }
-            indices[indexOffset+v-range.first]=GLuint(vertices.size()-1);
-        }
     }
     glGenVertexArrays(1,&gpu.vao);glGenBuffers(1,&gpu.vbo);
     glBindVertexArray(gpu.vao);glBindBuffer(GL_ARRAY_BUFFER,gpu.vbo);
@@ -2102,7 +2103,9 @@ bool Renderer::LoadFutureProps()
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);glActiveTexture(GL_TEXTURE0);
-    return glGetError()==GL_NO_ERROR;
+    if(glGetError()==GL_NO_ERROR) return true;
+    glDeleteTextures(1,&m_FuturePropTextureArray); m_FuturePropTextureArray=0;
+    return false;
 }
 
 void Renderer::DrawFutureProp(int kind,int state,float cx,float ground,float w,float h,bool mirror,float alpha)
@@ -2314,6 +2317,7 @@ void Renderer::BeginActorDepth(float ground,float groundHeightMetres,float displ
 void Renderer::EndActorDepth()
 {
     FlushBatch();glDisable(GL_DEPTH_TEST);
+    glUseProgram(m_SolidShader);
     glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),0);
 }
 

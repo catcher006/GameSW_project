@@ -79,15 +79,29 @@ inline void AppendBridgeRoad(RenderMesh& mesh,const float (&corners)[8],int orig
 
 namespace BridgeDetail {
 inline void AppendBox(RenderMesh& mesh,bool alongX,int originX,int originY,
-    float start,float end,float low,float high,float bottom,float top,const Look& look,int layer) {
+    float start,float end,float low,float high,float bottom,float top,const Look& look,int layer,
+    float origin=0.f,float lowSlope=0.f,float highSlope=0.f) {
     const float x0=alongX?start:low,x1=alongX?end:high,y0=alongX?low:start,y1=alongX?high:end;
-    const Point p[]={{x0,y0,bottom},{x1,y0,bottom},{x1,y1,bottom},{x0,y1,bottom},
+    Point p[]={{x0,y0,bottom},{x1,y0,bottom},{x1,y1,bottom},{x0,y1,bottom},
         {x0,y0,top},{x1,y0,top},{x1,y1,top},{x0,y1,top}};
+    for(auto& point:p) {
+        float& side=alongX?point.y:point.x;
+        const float station=alongX?point.x:point.y;
+        side+=(station-origin)*(side==low?lowSlope:highSlope);
+    }
     const auto face=[&](int i,int j,int k,int l,Point n) {
+        const Point uvAxis=n;
+        const float lateralNormal=alongX?n.y:n.x;
+        if(lateralNormal!=0.f) {
+            const float tilt=lateralNormal>0.f?highSlope:lowSlope;
+            (alongX?n.x:n.y)=-tilt*lateralNormal;
+            const float scale=1.f/std::sqrt(1.f+tilt*tilt);
+            n.x*=scale;n.y*=scale;
+        }
         for(int index:{i,j,k,i,k,l}) {
             const auto point=p[index];
-            const float u=(n.x==0.f?point.x+originX*4.f:point.y+originY*4.f)/look.repeatMeters;
-            const float v=(n.z==0.f?point.z:point.y+originY*4.f)/look.repeatMeters;
+            const float u=(uvAxis.x==0.f?point.x+originX*4.f:point.y+originY*4.f)/look.repeatMeters;
+            const float v=(uvAxis.z==0.f?point.z:point.y+originY*4.f)/look.repeatMeters;
             mesh.vertices.push_back({{point.x,point.y,point.z},{n.x,n.y,n.z},
                 look.color.x,look.color.y,look.color.z,1.f,u,v,float(look.cell),
                 look.roughness,look.normalStrength,look.detailMeters,look.metallic});
@@ -121,7 +135,9 @@ inline void AppendBridgeStructure(RenderMesh& mesh,const float (&corners)[8],int
     const int axisOrigin=alongX?originX:originY,sideOrigin=alongX?originY:originX;
     const float start=(corners[4+axis]-axisOrigin)*4.f,end=(corners[axis]-axisOrigin)*4.f;
     const float low=(corners[4+across]-sideOrigin)*4.f,high=(corners[6+across]-sideOrigin)*4.f;
-    if(start>=end || high-low<2.f) return;
+    const float lowEnd=(corners[2+across]-sideOrigin)*4.f,highEnd=(corners[across]-sideOrigin)*4.f;
+    if(start>=end || high-low<2.f || highEnd-lowEnd<2.f) return;
+    const float lowSlope=(lowEnd-low)/(end-start),highSlope=(highEnd-high)/(end-start);
     const auto appearance=JunctionPilotAppearance();
     Look concrete=appearance.For(Role::Curb),steel=appearance.For(Role::Metal),rubber=appearance.For(Role::Joint);
     concrete.color={.69f,.68f,.64f};
@@ -130,33 +146,36 @@ inline void AppendBridgeStructure(RenderMesh& mesh,const float (&corners)[8],int
     steel.color={.68f,.72f,.74f};
     Look girder=concrete;
     girder.color={.53f,.55f,.54f};
-    const auto box=[&](float a,float b,float c,float d,float bottom,float top,const Look& look,int layer) {
-        BridgeDetail::AppendBox(mesh,alongX,originX,originY,a,b,c,d,bottom,top,look,layer);
+    const auto box=[&](float a,float b,float c,float d,float bottom,float top,const Look& look,int layer,float leftSlope,float rightSlope) {
+        BridgeDetail::AppendBox(mesh,alongX,originX,originY,a,b,c,d,bottom,top,look,layer,start,leftSlope,rightSlope);
     };
     const float middle=(start+end)*.5f;
     if(wet) {
-        box(start,end,low+.19f,high-.19f,-1.03f,-.24f,girder,1);
-        box(start,end,low+.025f,high-.025f,-.37f,-.045f,concrete,1);
+        box(start,end,low+.19f,high-.19f,-1.03f,-.24f,girder,1,lowSlope,highSlope);
+        box(start,end,low+.025f,high-.025f,-.37f,-.045f,concrete,1,lowSlope,highSlope);
         if(pier) {
-            for(float bearing:{low+2.f,high-2.f}) {
-                box(middle-.72f,middle+.72f,bearing-.78f,bearing+.78f,-3.85f,-1.47f,concrete,1);
-                box(middle-1.05f,middle+1.05f,bearing-1.66f,bearing+1.66f,-1.48f,-1.07f,concrete,1);
-                box(middle-.38f,middle+.38f,bearing-.54f,bearing+.54f,-1.085f,-.97f,rubber,1);
+            for(int side:{0,1}) {
+                const float bearing=side?high-2.f:low+2.f;
+                const float slope=side?highSlope:lowSlope;
+                box(middle-.72f,middle+.72f,bearing-.78f,bearing+.78f,-3.85f,-1.47f,concrete,1,slope,slope);
+                box(middle-1.05f,middle+1.05f,bearing-1.66f,bearing+1.66f,-1.48f,-1.07f,concrete,1,slope,slope);
+                box(middle-.38f,middle+.38f,bearing-.54f,bearing+.54f,-1.085f,-.97f,rubber,1,slope,slope);
                 if(high-low<5.f) break;
             }
         }
     }
     for(unsigned side:{1u,2u}) {
         if(!(shoulderSides&side)) continue;
+        const float slope=side==1u?highSlope:lowSlope;
         const float edge=side==1u?high-.15f:low+.15f;
-        box(start,end,edge-.13f,edge+.13f,-.10f,.40f,concrete,4);
-        box(start,end,edge-.072f,edge+.072f,.92f,1.04f,steel,4);
-        box(middle-.062f,middle+.062f,edge-.065f,edge+.065f,.38f,.94f,steel,4);
+        box(start,end,edge-.13f,edge+.13f,-.10f,.40f,concrete,4,slope,slope);
+        box(start,end,edge-.072f,edge+.072f,.92f,1.04f,steel,4,slope,slope);
+        box(middle-.062f,middle+.062f,edge-.065f,edge+.065f,.38f,.94f,steel,4,slope,slope);
     }
     if(joint) {
-        box(middle-.055f,middle+.055f,low+.40f,high-.40f,.002f,.018f,rubber,4);
-        box(middle-.089f,middle-.055f,low+.40f,high-.40f,.002f,.024f,steel,4);
-        box(middle+.055f,middle+.089f,low+.40f,high-.40f,.002f,.024f,steel,4);
+        box(middle-.055f,middle+.055f,low+.40f,high-.40f,.002f,.018f,rubber,4,lowSlope,highSlope);
+        box(middle-.089f,middle-.055f,low+.40f,high-.40f,.002f,.024f,steel,4,lowSlope,highSlope);
+        box(middle+.055f,middle+.089f,low+.40f,high-.40f,.002f,.024f,steel,4,lowSlope,highSlope);
     }
 }
 

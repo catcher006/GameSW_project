@@ -134,6 +134,23 @@ float VisibleHeight(const Background::RenderMesh& mesh,float x,float y,int mater
     return highest;
 }
 void CheckBridgeDepth() {
+    for(bool alongX:{false,true}) {
+        // At station 1 the slab widens from [-1,1] tiles to [-2,2].
+        float corners[]={1.f,2.f,1.f,-2.f,0.f,-1.f,0.f,1.f};
+        if(!alongX) for(int i=0;i<8;i+=2) std::swap(corners[i],corners[i+1]);
+        Background::RenderMesh tapered;
+        Background::AppendBridgeStructure(tapered,corners,0,0,3,true,false,false);
+        bool low=false,high=false;
+        for(const auto& v:tapered.vertices) {
+            const auto p=v.position;
+            if(!Near(alongX?p.x:p.y,4.f) || !Near(p.z,1.04f)) continue;
+            const float side=alongX?p.y:p.x;
+            high|=Near(side,8.f-.15f+.072f);
+            low|=Near(side,-8.f+.15f-.072f);
+        }
+        Check(low && high,"Tapered parapets did not follow the end of the road");
+    }
+
     using namespace Background;
     const float xSpan[]={.5f,2.5f,.5f,-2.5f,-.5f,-2.5f,-.5f,2.5f};
     const float ySpan[]={2.5f,.5f,-2.5f,.5f,-2.5f,-.5f,2.5f,-.5f};

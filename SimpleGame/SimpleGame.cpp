@@ -432,8 +432,9 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
     if(key==GLFW_KEY_MINUS || key==GLFW_KEY_KP_SUBTRACT) {ChangeViewZoom(-1);return;}
 	if (key == GLFW_KEY_N)
 	{
-		delete g_World;
+		auto* previous = g_World;
 		g_World = new PrototypeWorld(g_Renderer, g_ViewWidth, g_ViewHeight);
+		delete previous;
 		g_World->EnableBackgroundPrefetch();
 		g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
 		g_EquipmentText.clear();
@@ -980,6 +981,11 @@ int main(int argc, char** argv)
 			frameProfile << '\n';
 		}
 	}
+
+    // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
+    for(HWND child : {g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
+        if(child && IsWindow(child)) DestroyWindow(child);
+    g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);

@@ -235,6 +235,7 @@
     <None Include="Shaders\LivingBuilding.fs" />
   </ItemGroup>
   <ItemGroup>
+    <RuntimeAsset Include="Assets\reascend-logo.png" />
     <RuntimeAsset Include="Assets\terrain-city-photoreal-v3.png" />
     <RuntimeAsset Include="Assets\terrain-wilderness-photoreal-v3.png" />
     <RuntimeAsset Include="Assets\street-props-future-ruin.png" />
@@ -285,7 +286,7 @@ if errorlevel 1 exit /b 1
     <Exec Command="py -3 &quot;$(ProjectDir)..\tools\generate_facility_balance.py&quot;" />
   </Target>
   <Target Name="CopyGlfwRuntime" AfterTargets="Build">
-    <Copy SourceFiles="$(ProjectDir)Dependencies\GLFW\$(Platform)\glfw3.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)Dependencies\GLFW\$(Platform)\glfw3.dll;$(ProjectDir)Dependencies\$(Platform)\glew32.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="CopyRuntimeArtwork" AfterTargets="Build">
     <MakeDir Directories="$(TargetDir)Assets;$(TargetDir)Shaders" />

@@ -16,6 +16,9 @@ float Area(const Background::Triangle& t) {
 int main() {
     try {
         using namespace Background;
+        Mesh degenerate;
+        TriangleFace(degenerate,{0,0,0},{1,0,0},{2,0,0},Role::Road,0);
+        Check(degenerate.empty(),"Collinear face should not emit an invalid normal");
         auto space=CameraStudySpace();Validate(space);
         std::vector<WorldTile> worldTiles={{0,0,true,false,false,true,0,WorldContent::DevelopmentStage::Ruined},
             {1,0,false,true,false,false,4,WorldContent::DevelopmentStage::Advanced}};
@@ -27,8 +30,23 @@ int main() {
         auto restoredTiles=worldTiles;restoredTiles[0].stage=WorldContent::DevelopmentStage::Restored;
         bool restoredRoad=false;for(const auto& v:BuildWorldBackground(restoredTiles,0,0,123).vertices) restoredRoad|=v.material==17;
         Check(restoredRoad,"Restored road failed to select its own material");
-        auto distant=worldTiles;distant[1].x=30;
-        Check(BuildWorldBackground(distant,0,0,123).vertices.size()<worldMesh.vertices.size(),"Distant paving did not reduce detail");
+        // Detail is selected by the world request. Rebasing the camera origin
+        // must preserve the topology and the absolute position of each vertex.
+        for(bool detailed:{false,true}) {
+            auto tiles=worldTiles;
+            for(auto& tile:tiles) tile.detailedGround=detailed;
+            const auto nearMesh=BuildWorldBackground(tiles,0,0,123);
+            const auto farMesh=BuildWorldBackground(tiles,30,0,123);
+            Check(!nearMesh.vertices.empty() && nearMesh.vertices.size()==farMesh.vertices.size(),
+                "Camera rebase changed paving topology");
+            for(size_t i=0;i<nearMesh.vertices.size();++i) {
+                const auto& a=nearMesh.vertices[i];
+                const auto& b=farMesh.vertices[i];
+                Check(std::abs(a.position.x-b.position.x-120.f)<.001f &&
+                    std::abs(a.position.y-b.position.y)<.001f && std::abs(a.position.z-b.position.z)<.001f &&
+                    a.material==b.material,"Camera rebase changed paving position or material");
+            }
+        }
         const auto future=FutureStreetSpace();Validate(future);const auto futureMesh=BuildGroundMesh(future);
         int metal=0,joints=0;
         for(const auto& t:futureMesh) {
