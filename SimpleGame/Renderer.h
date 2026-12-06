@@ -150,6 +150,7 @@ private:
         GLuint vao=0, vertices=0, indices=0, palette=0, albedo=0, program=0;
         GLint viewport=-1,origin=-1,yaw=-1,scale=-1,depth=-1,sun=-1,tint=-1,shadow=-1,sunStrength=-1;
         unsigned boneCount=0,samples=0,indexCount=0;
+        GLenum indexType=GL_UNSIGNED_INT;
         bool attempted=false;
         std::vector<float> clips,pose;
     } m_PlayerRig;
@@ -162,6 +163,7 @@ private:
         unsigned interiorParts=0;
         bool opaque=true,exteriorOpaque=true;
         std::vector<GLsizei> exteriorCounts;
+        std::vector<GLint> exteriorFirsts;
         std::vector<const void*> exteriorOffsets;
     };
     void DrawLivingMesh(const LivingGpuModel& mesh,bool exterior);

@@ -1014,23 +1014,34 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     LivingGpuModel gpu;
     struct GpuVertex {ModularBuildings::Vertex vertex;GLuint attributes;};
     static_assert(sizeof(GpuVertex)==56,"Building vertex layout");
+    size_t drawableVertices=0,drawableCorners=0;
+    for(size_t part=0;part<model.parts.size();++part) {
+        const auto& range=model.parts[part];
+        if(range.collisionOnly || !range.count) continue;
+        const size_t end=part+1<model.parts.size()?model.FirstVertex(model.parts[part+1]):model.vertices.size();
+        drawableVertices+=end-model.FirstVertex(range);
+        drawableCorners+=range.count;
+    }
+    // Triangle soup can cost less as a direct stream than a second buffer of indices.
+    const bool direct=drawableCorners*sizeof(GpuVertex)<=drawableVertices*sizeof(GpuVertex)+drawableCorners*sizeof(GLuint);
     std::vector<GpuVertex> vertices;
-    vertices.reserve(model.vertices.size());
+    vertices.reserve(direct?drawableCorners:drawableVertices);
     std::vector<GLuint> indices;
-    indices.reserve(model.CornerCount());
+    if(!direct) indices.reserve(drawableCorners);
     const auto* door=BuildingDoors::Get(id);
     for(unsigned part=0;part<model.parts.size();part++) {
         const auto& range=model.parts[part];
         if(range.collisionOnly || !range.count) continue;
         if(range.interiorOnly) ++gpu.interiorParts;
         else {
-            const auto offset=indices.size()*sizeof(GLuint);
-            const bool adjacent=!gpu.exteriorCounts.empty() &&
-                reinterpret_cast<size_t>(gpu.exteriorOffsets.back())+size_t(gpu.exteriorCounts.back())*sizeof(GLuint)==offset;
+            const GLint first=GLint(direct?vertices.size():indices.size());
+            const bool adjacent=!gpu.exteriorFirsts.empty() &&
+                gpu.exteriorFirsts.back()+gpu.exteriorCounts.back()==first;
             if(adjacent) gpu.exteriorCounts.back()+=range.count;
             else {
                 gpu.exteriorCounts.push_back(GLsizei(range.count));
-                gpu.exteriorOffsets.push_back(reinterpret_cast<const void*>(offset));
+                gpu.exteriorFirsts.push_back(first);
+                if(!direct) gpu.exteriorOffsets.push_back(reinterpret_cast<const void*>(size_t(first)*sizeof(GLuint)));
             }
             gpu.exteriorIndices+=range.count;
         }
@@ -1042,16 +1053,19 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
         const unsigned first=model.FirstVertex(range);
         const size_t end=part+1<model.parts.size()?model.FirstVertex(model.parts[part+1]):model.vertices.size();
         const GLuint base=GLuint(vertices.size());
-        for(size_t i=first;i<end;++i) {
-            const auto& vertex=model.vertices[i];
+        const size_t count=direct?range.count:end-first;
+        for(size_t i=0;i<count;++i) {
+            const auto& vertex=model.vertices[first+(direct?model.LocalIndex(range,range.first+unsigned(i)):i)];
             vertices.push_back({vertex,attributes});
             if(vertex.a!=1.f) {
                 gpu.opaque=false;
                 if(!range.interiorOnly) gpu.exteriorOpaque=false;
             }
         }
-        for(unsigned i=range.first;i<range.first+range.count;++i)
-            indices.push_back(base+model.LocalIndex(range,i));
+        if(!direct) {
+            for(unsigned i=range.first;i<range.first+range.count;++i)
+                indices.push_back(base+model.LocalIndex(range,i));
+        }
     }
     if(hasModelTexture) {
         // The image is an explicit sibling of the LFBM, so the same asset
@@ -1100,16 +1114,18 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     glGenVertexArrays(1,&gpu.vao);glGenBuffers(1,&gpu.vbo);
     glBindVertexArray(gpu.vao);glBindBuffer(GL_ARRAY_BUFFER,gpu.vbo);
     glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(GpuVertex),vertices.data(),GL_STATIC_DRAW);
-    glGenBuffers(1,&gpu.ebo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,gpu.ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(GLuint),indices.data(),GL_STATIC_DRAW);
+    if(!direct) {
+        glGenBuffers(1,&gpu.ebo);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,gpu.ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(GLuint),indices.data(),GL_STATIC_DRAW);
+    }
     const int components[]={3,3,4,1,2,1};const size_t offsets[]={0,12,24,52,40,48};
     for(int a=0;a<6;a++) {
         glEnableVertexAttribArray(a);
         if(a==3) glVertexAttribIPointer(a,1,GL_UNSIGNED_INT,sizeof(GpuVertex),reinterpret_cast<void*>(offsets[a]));
         else glVertexAttribPointer(a,components[a],GL_FLOAT,GL_FALSE,sizeof(GpuVertex),reinterpret_cast<void*>(offsets[a]));
     }
-    gpu.indices=GLsizei(indices.size());
+    gpu.indices=GLsizei(drawableCorners);
     m_LivingGpu[id]=std::move(gpu);
 }
 
@@ -1118,12 +1134,14 @@ void Renderer::DrawLivingMesh(const LivingGpuModel& mesh,bool exterior)
     glBindVertexArray(mesh.vao);
     if(exterior) {
         if(mesh.exteriorCounts.empty()) return;
-        glMultiDrawElements(GL_TRIANGLES,mesh.exteriorCounts.data(),GL_UNSIGNED_INT,
+        if(mesh.ebo) glMultiDrawElements(GL_TRIANGLES,mesh.exteriorCounts.data(),GL_UNSIGNED_INT,
             mesh.exteriorOffsets.data(),GLsizei(mesh.exteriorCounts.size()));
+        else glMultiDrawArrays(GL_TRIANGLES,mesh.exteriorFirsts.data(),mesh.exteriorCounts.data(),GLsizei(mesh.exteriorCounts.size()));
         ++m_DrawCallsThisFrame;
         m_TriangleInstancesThisFrame+=mesh.exteriorIndices/3;
     } else {
-        glDrawElements(GL_TRIANGLES,mesh.indices,GL_UNSIGNED_INT,nullptr);
+        if(mesh.ebo) glDrawElements(GL_TRIANGLES,mesh.indices,GL_UNSIGNED_INT,nullptr);
+        else glDrawArrays(GL_TRIANGLES,0,mesh.indices);
         ++m_DrawCallsThisFrame;
         m_TriangleInstancesThisFrame+=mesh.indices/3;
     }

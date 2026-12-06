@@ -82,7 +82,13 @@ bool Renderer::LoadPlayerModel()
     glGenBuffers(1,&rig.vertices);glBindBuffer(GL_ARRAY_BUFFER,rig.vertices);
     glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(Vertex),vertices.data(),GL_STATIC_DRAW);
     glGenBuffers(1,&rig.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,rig.indices);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(uint32_t),indices.data(),GL_STATIC_DRAW);
+    if(h.vertices<=65536u) {
+        const std::vector<uint16_t> compact(indices.begin(),indices.end());
+        rig.indexType=GL_UNSIGNED_SHORT;
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,compact.size()*sizeof(uint16_t),compact.data(),GL_STATIC_DRAW);
+    } else {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(uint32_t),indices.data(),GL_STATIC_DRAW);
+    }
     for(GLuint i=0;i<5;i++) glEnableVertexAttribArray(i);
     glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
     glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,normal));
@@ -149,7 +155,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);
     auto draw=[&](bool shadow) {
         glUniform1i(rig.shadow,shadow);
-        glDrawElements(GL_TRIANGLES,rig.indexCount,GL_UNSIGNED_INT,nullptr);
+        glDrawElements(GL_TRIANGLES,rig.indexCount,rig.indexType,nullptr);
         ++m_DrawCallsThisFrame;m_TriangleInstancesThisFrame+=rig.indexCount/3;
     };
     if(outdoors && m_WorldShadows && m_WorldSun.z>.03f && m_WorldSunStrength>.01f) {
