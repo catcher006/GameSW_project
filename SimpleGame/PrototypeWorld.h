@@ -271,20 +271,26 @@ private:
     bool m_HasGatheringTool = false;
 	float m_WorldSeconds = 0.f;
 	struct MonitorEvent { unsigned id; int city; float time; std::string type, message; int district; };
-	std::vector<MonitorEvent> m_MonitorEvents;
-	unsigned m_MonitorEventId=0;
 	void RecordMonitorEvent(int city, const std::string& type, const std::string& message, int district=-1);
 	int MonitoringDistrictAt(float x, float y, int city=-1) const;
 	static int MonitoringDistrictAt(const std::array<City,10>& cities, WorldContent::LayoutVersion layout, float x, float y, int city=-1);
 	int MonitoringCityForDistrict(int district) const;
 	static int MonitoringCityForDistrict(const std::array<City,10>& cities, int district);
 	static std::string MonitoringCityName(int firstDistrict);
-	struct MonitoringMap;
-	struct MonitoringSnapshot;
-	struct MonitoringPublisher;
-	MonitoringSnapshot CaptureMonitoringSnapshot() const;
-	mutable std::shared_ptr<MonitoringMap> m_MonitorMap;
-	std::unique_ptr<MonitoringPublisher> m_MonitorPublisher;
+    struct Monitor {
+        struct Map;
+        struct Snapshot;
+        struct Publisher;
+        Monitor();
+        ~Monitor();
+        void Record(int city,int district,float time,const std::string& type,const std::string& message);
+        Snapshot Capture(const PrototypeWorld& world) const;
+        std::vector<MonitorEvent> events;
+        unsigned eventId=0;
+        mutable std::shared_ptr<Map> map;
+        std::unique_ptr<Publisher> publisher;
+    };
+    Monitor m_Monitor;
 	float m_GatherReadyAt = 0.f;
     // Facility indices retain their save IDs. Ordinary addresses follow the facility range.
     struct WorkSite {

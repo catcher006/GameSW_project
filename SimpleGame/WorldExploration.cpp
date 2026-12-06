@@ -193,7 +193,7 @@ int PrototypeWorld::UrbanZoneAt(int x,int y,int city) const
 
 void PrototypeWorld::InitializeExploration()
 {
-    m_MonitorMap.reset();
+    m_Monitor.map.reset();
     m_Facilities.clear();
     // Regional placement changes independently of physical road and asset sizes.
     for(int city=0;city<10;++city)

@@ -2004,8 +2004,19 @@ struct WorldExplorationTests
         std::ofstream("Debug/monitoring-test.json",std::ios::binary) << monitor;
         assert(w.GetMonitoringJson().find("\"monsters\":87")!=std::string::npos);
         for(int i=0;i<105;++i) w.RecordMonitorEvent(0,"test","bounded history");
-        int history=0;for(const auto& event:w.m_MonitorEvents) if(event.city==0) ++history;
-        assert(history==100);
+        const auto jsonHistory=w.GetMonitoringJson();
+        const std::string eventType="\"type\":\"test\",\"message\":\"bounded history\"";
+        size_t history=0, recent=0;
+        const std::string eventStart="{\"id\":\"event-";
+        for(auto pos=jsonHistory.find(eventStart);pos!=std::string::npos;pos=jsonHistory.find(eventStart,pos+eventStart.size())) {
+            const auto end=jsonHistory.find('}',pos);
+            assert(end!=std::string::npos);
+            const auto record=jsonHistory.substr(pos,end-pos);
+            if(record.find("\"cityId\":\"city-0\"")==std::string::npos) continue;
+            ++history;
+            if(record.find(eventType)!=std::string::npos) ++recent;
+        }
+        assert(history==100 && recent==100);
         w.ShowVillage();assert(Text(w).find(L"동력 지식 1")!=std::wstring::npos);
         CheckBuildingEntry(w);
         CheckPlacedDoorways(w);
