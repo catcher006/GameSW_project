@@ -195,6 +195,7 @@
     <ClInclude Include="Renderer.h" />
     <ClInclude Include="LivingBuildingModel.h" />
     <ClInclude Include="BuildingInterior.h" />
+    <ClInclude Include="BuildingMapMetadata.h" />
     <ClInclude Include="BuildingDoors.h" />
     <ClInclude Include="ModularBuildingModel.h" />
     <ClInclude Include="ModularBuildingData.h" />
@@ -262,6 +263,17 @@
   </ItemGroup>
   <ItemGroup>
     <BackgroundBakeInput Include="Assets\terrain-*-photoreal-v*.png;Assets\terrain-variants-natural-v2.png;Assets\Background\Materials\**\*.png;Assets\Background\JunctionPilot\**\*.png;Assets\Background\ReferenceStreet\**\basecolor.png" />
+    <BuildingMapAsset Include="Assets\Models\**\*.lfbm" />
+    <CustomBuild Include="..\tools\build_building_map_metadata.cpp">
+      <Message>Preparing building map metadata</Message>
+      <AdditionalInputs>BuildingMapMetadata.h;BuildingInterior.h;BuildingDoors.h;ModularBuildingModel.h;ModularBuildingData.h;CameraProjection.h;FacilityCatalog.h;@(BuildingMapAsset);%(AdditionalInputs)</AdditionalInputs>
+      <Outputs>$(TargetDir)Assets\Models\building-map-v1.bin</Outputs>
+      <Command>call &quot;$(VCInstallDir)Auxiliary\Build\vcvars64.bat&quot; &gt;nul
+if errorlevel 1 exit /b 1
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 &quot;%(FullPath)&quot; /Fo&quot;$(IntDir)BuildingMapIndex.obj&quot; /Fe&quot;$(IntDir)BuildingMapIndex.exe&quot;
+if errorlevel 1 exit /b 1
+&quot;$(IntDir)BuildingMapIndex.exe&quot; &quot;$(TargetDir)Assets\Models\building-map-v1.bin&quot;</Command>
+    </CustomBuild>
     <CustomBuild Include="..\tools\bake_background_materials.cpp">
       <Message>Preparing background material arrays</Message>
       <AdditionalInputs>..\tools\build-background-materials.cmd;BackgroundMaterialPack.h;BackgroundAppearance.h;BackgroundSpace.h;@(BackgroundBakeInput);%(AdditionalInputs)</AdditionalInputs>

@@ -4,6 +4,7 @@
 #include "../SimpleGame/BuildingInterior.h"
 #include "../SimpleGame/FacilityArtRules.h"
 #include <cassert>
+#include <future>
 #include <iostream>
 #include <sstream>
 
@@ -34,6 +35,21 @@ std::string TriangleFixture(unsigned version) {
         for(size_t f=0;f<stride/4;++f)Put(bytes,vertexOffset+i*stride+f*4,values[f]);
     }
     return bytes;
+}
+void CheckConcurrentFirstUse() {
+    using namespace LivingBuildings;
+    std::promise<void> start;
+    auto ready=start.get_future().share();
+    auto request=[ready](int id) {ready.wait();return Get(id);};
+    auto source=std::async(std::launch::async,request,SourceModel(NeighborhoodShop));
+    auto shop=std::async(std::launch::async,request,NeighborhoodShop);
+    auto duplicate=std::async(std::launch::async,request,NeighborhoodShop);
+    start.set_value();
+    const auto* base=source.get();
+    const auto* variant=shop.get();
+    assert(base && variant && base!=variant && duplicate.get()==variant);
+    assert(base==Get(SourceModel(NeighborhoodShop)) && variant==Get(NeighborhoodShop));
+    assert(base->parts.size()==variant->parts.size() && base->vertices.size()==variant->vertices.size());
 }
 void CheckBinaryMaterials() {
     using namespace LivingBuildings;
@@ -145,6 +161,7 @@ void CheckInteriorPartFlags() {
 
 int main() {
     using namespace LivingBuildings;
+    CheckConcurrentFirstUse();
     CheckBinaryMaterials();
     unsigned totalParts=0,totalTriangles=0,operableEntrances=0;
     for(int id=0;id<Count;id++) {

@@ -403,6 +403,7 @@ private:
     std::vector<int> m_BuildingCenters;
     std::vector<std::vector<int>> m_RenderBuildingColumns;
     std::vector<int> m_RenderBuildingCandidates;
+    void PrefetchBuildingModels(int centerX,int centerY,int viewRadius);
     const std::vector<int>& BuildingRenderCandidates(int centerX,int centerY,int radius);
     std::vector<unsigned char> m_BuildingFootprints;
     std::vector<unsigned char> m_BuildingAccess;

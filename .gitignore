@@ -55,3 +55,4 @@ __pycache__/
 /x64/Debug/glfw3.dll
 /x64/Release/glfw3.dll
 **/Assets/Background/materials-v1.pack
+**/Assets/Models/building-map-v1.bin

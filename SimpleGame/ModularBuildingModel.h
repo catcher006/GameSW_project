@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -218,36 +219,50 @@ inline bool Load(std::istream& input,Model& target,std::string* error=nullptr) {
         target=std::move(model);return true;
     } catch(const std::exception& ex) {if(error)*error=ex.what();return false;}
 }
+inline const std::array<const char*,4>& ModelRoots() {
+    static const std::array<const char*,4> roots={{"","SimpleGame/","../SimpleGame/","../../SimpleGame/"}};
+    return roots;
+}
 inline const Model* Get(int id) {
     if(id<0 || id>=ModelCount) return nullptr;
-    struct Library {
-        std::array<Model,ModelCount> models;
-        Library() {
-            const char* roots[]={"","SimpleGame/","../SimpleGame/","../../SimpleGame/"};
-            for(int i=0;i<Count;i++) for(auto root:roots) {
-                const std::string path=std::string(root)+AssetPath(i);
-                std::ifstream input(path,std::ios::binary);if(!input)continue;
-                std::string error;if(!Load(input,models[i],&error)) throw std::runtime_error(path+": "+error);
-                models[i].source=path;break;
+    static std::array<Model,ModelCount> models;
+    static std::array<std::once_flag,ModelCount> prepared;
+    std::call_once(prepared[id],[id] {
+        Model& model=models[id];
+        const int sourceId=SourceModel(id);
+        if(sourceId==id) {
+            for(const char* root:ModelRoots()) {
+                const std::string path=std::string(root)+AssetPath(id);
+                std::ifstream input(path,std::ios::binary);
+                if(!input) continue;
+                std::string error;
+                if(!Load(input,model,&error)) throw std::runtime_error(path+": "+error);
+                model.source=path;
+                break;
             }
-            for(int id=NeighborhoodShop;id<ModelCount;++id) {
-                auto& model=models[id];model=models[SourceModel(id)];
-                const auto scale=AssetScale(id);
-                model.bounds=Bounds{};
-                for(auto& part:model.parts) {
-                    part.bounds=Bounds{};
-                    for(unsigned i=part.first;i<part.first+part.count;++i) {
-                        auto& v=model.vertices[i];v.x*=scale.x;v.y*=scale.y;
-                        v.nx/=scale.x;v.ny/=scale.y;
-                        const float n=std::sqrt(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz);
-                        v.nx/=n;v.ny/=n;v.nz/=n;
-                        part.bounds.Add({v.x,v.y,v.z});model.bounds.Add({v.x,v.y,v.z});
-                    }
-                }
+            return;
+        }
+
+        // Shop variants share the authored input, but own their transformed geometry.
+        const Model* source=Get(sourceId);
+        if(!source) return;
+        model=*source;
+        const auto scale=AssetScale(id);
+        model.bounds=Bounds{};
+        for(auto& part:model.parts) {
+            part.bounds=Bounds{};
+            for(unsigned i=part.first;i<part.first+part.count;++i) {
+                auto& v=model.vertices[i];
+                v.x*=scale.x; v.y*=scale.y;
+                v.nx/=scale.x; v.ny/=scale.y;
+                const float n=std::sqrt(v.nx*v.nx+v.ny*v.ny+v.nz*v.nz);
+                v.nx/=n; v.ny/=n; v.nz/=n;
+                part.bounds.Add({v.x,v.y,v.z});
+                model.bounds.Add({v.x,v.y,v.z});
             }
         }
-    };static const Library library;
-    return library.models[id].vertices.empty()?nullptr:&library.models[id];
+    });
+    return models[id].vertices.empty()?nullptr:&models[id];
 }
 inline Point Envelope(int id) {
     // Conservative root-centred reservations are independent of file availability.

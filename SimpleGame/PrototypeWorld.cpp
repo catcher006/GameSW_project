@@ -4,6 +4,7 @@
 #include "ScreenScale.h"
 #include "BuildingDoors.h"
 #include "BuildingInterior.h"
+#include "BuildingMapMetadata.h"
 #include "BuildingModel.h"
 #include "Renderer.h"
 #include "ItemArt.h"
@@ -276,6 +277,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
 }
 
 void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
+    static const auto buildingMetadata=BuildingMapMetadata::ReadMapRecords();
     // Addresses and overview terrain are immutable within a generated world.
     std::vector<std::string> features;
     features.reserve(m_Facilities.size()+m_Buildings.size());
@@ -291,7 +293,7 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
             return item.str();
         };
         auto interior=[&](const char* kind,int model,int x,int y,int doorX,int doorY,int facingX,int facingY,unsigned seed,const std::string& templateType) {
-            const bool available=BuildingInterior::Get(model)!=nullptr;
+            const bool available=model>=0 && model<int(buildingMetadata.size()) && buildingMetadata[model].enterable;
             std::ostringstream item;
             item << ",\"entrance\":{\"x\":" << doorX << ",\"y\":" << doorY << ",\"facingX\":" << facingX << ",\"facingY\":" << facingY
                 << "},\"interior\":{\"id\":" << MonitorQuote(InteriorId(m_WorldSeed,kind,x,y))
@@ -322,7 +324,8 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
                 item << ",\"" << name << "\":{\"min\":[" << b.minimum.x << ',' << b.minimum.y << ',' << b.minimum.z
                     << "],\"max\":[" << b.maximum.x << ',' << b.maximum.y << ',' << b.maximum.z << "]}";
             };
-            if(const auto* asset=ModularBuildings::Get(model))boundsJson("outerLocalBoundsMeters",asset->bounds);
+            if(model>=0 && model<int(buildingMetadata.size()) && buildingMetadata[model].present)
+                boundsJson("outerLocalBoundsMeters",buildingMetadata[model].bounds);
             boundsJson("reservationLocalBoundsMeters",ModularBuildings::Reservation(model));
             item << ",\"approachAnchors\":[";
             bool first=true;
@@ -499,6 +502,16 @@ struct PrototypeWorld::PreparedBackground {
 };
 
 struct PrototypeWorld::BackgroundPreparer {
+    struct ModelRequest {
+        int id;
+        bool entrance;
+        float distance;
+    };
+    std::vector<ModelRequest> modelQueue;
+    std::array<bool,ModularBuildings::ModelCount> geometryRequested{},entranceRequested{};
+    std::future<void> modelJob;
+    int modelCenterX=0,modelCenterY=0,modelRadius=-1;
+
     BackgroundRequest pendingRequest{},stagedRequest{};
     std::future<PreparedBackground> future;
     std::vector<Background::GroundOccluder> stagedOccluders;
@@ -550,6 +563,68 @@ const std::vector<int>& PrototypeWorld::BuildingRenderCandidates(int centerX,int
     // Stable depth sorts rely on the original parcel order for equal-depth objects.
     std::sort(candidates.begin(),candidates.end());
     return candidates;
+}
+
+void PrototypeWorld::PrefetchBuildingModels(int centerX,int centerY,int viewRadius) {
+    if(!m_BackgroundPreparer) return;
+    auto& prep=*m_BackgroundPreparer;
+    // Reconsider the look-ahead ring after crossing four tiles or changing zoom.
+    constexpr int stride=4;
+    if(prep.modelRadius!=viewRadius || std::abs(centerX-prep.modelCenterX)>=stride ||
+       std::abs(centerY-prep.modelCenterY)>=stride) {
+        prep.modelCenterX=centerX;
+        prep.modelCenterY=centerY;
+        prep.modelRadius=viewRadius;
+        prep.modelQueue.clear();
+        const int radius=viewRadius+stride;
+        std::array<float,ModularBuildings::ModelCount> nearest;
+        nearest.fill((std::numeric_limits<float>::max)());
+        auto consider=[&](int id,int x,int y,int fx,int fy) {
+            if(id<0 || id>=ModularBuildings::ModelCount || prep.entranceRequested[id]) return;
+            const auto entry=ModularBuildings::Rotate(ModularBuildings::MainEntry(id).position,fx,fy);
+            const float dx=x+WorldContent::MetresToTiles(entry.x)-m_PlayerX;
+            const float dy=y+WorldContent::MetresToTiles(entry.y)-m_PlayerY;
+            nearest[id]=(std::min)(nearest[id],dx*dx+dy*dy);
+        };
+        for(int index:BuildingRenderCandidates(centerX,centerY,radius)) {
+            const auto& parcel=m_Buildings[index];
+            consider(parcel.model,parcel.x,parcel.y,parcel.facingX,parcel.facingY);
+        }
+        for(const auto& site:m_Facilities) {
+            if(std::abs(site.x-centerX)<=radius && std::abs(site.y-centerY)<=radius)
+                consider(ModularBuildings::ForFacility(site.type),site.x,site.y,0,-1);
+        }
+        const float entranceRadius=stride+WorldContent::MetresToTiles(kDoorApproachDepth);
+        for(int id=0;id<ModularBuildings::ModelCount;++id) {
+            if(nearest[id]==(std::numeric_limits<float>::max)()) continue;
+            const bool entrance=nearest[id]<=entranceRadius*entranceRadius;
+            if(entrance || !prep.geometryRequested[id])
+                prep.modelQueue.push_back({id,entrance,nearest[id]});
+        }
+        std::sort(prep.modelQueue.begin(),prep.modelQueue.end(),[](const auto& a,const auto& b) {
+            return a.distance>b.distance;
+        });
+    }
+    if(prep.modelQueue.empty()) return;
+    if(prep.modelJob.valid() && prep.modelJob.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+        return;
+    // Only one CPU job is in flight. OpenGL uploads remain on the render thread.
+    const auto next=prep.modelQueue.back();
+    prep.modelQueue.pop_back();
+    try {
+        prep.modelJob=std::async(std::launch::async,[next] {
+            if(next.entrance) {
+                BuildingInterior::Get(next.id);
+                BuildingDoors::Get(next.id);
+            } else {
+                ModularBuildings::Get(next.id);
+            }
+        });
+        prep.geometryRequested[next.id]=true;
+        if(next.entrance) prep.entranceRequested[next.id]=true;
+    } catch(const std::system_error&) {
+        // A required model can still be prepared by its normal caller.
+    }
 }
 
 void PrototypeWorld::PublishMonitoringSnapshot() {
@@ -1854,6 +1929,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     }
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
+    PrefetchBuildingModels(centerX,centerY,radius);
     if(profile) {
         const auto done=Clock::now();
         using Milliseconds=std::chrono::duration<double,std::milli>;
