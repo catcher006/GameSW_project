@@ -79,12 +79,6 @@ inline Appearance FutureStreetAppearance() {
     a.looks[size_t(Role::LampPole)]={-1,{.25f,.3f,.32f},4,.32f,0,.25f,.7f};
     return a;
 }
-inline Look CourtyardBasaltLook() {
-    return {27,{.35f,.38f,.39f},2.f,.78f,.46f,.21f,0.f,PavingFinish::Basalt};
-}
-inline Look CourtyardGraphiteLook() {
-    return {27,{.26f,.28f,.28f},2.f,.75f,.53f,.17f,0.f,PavingFinish::Graphite};
-}
 inline Look CourtyardGraniteLook() {
     return {27,{.58f,.55f,.50f},2.f,.83f,.53f,.23f,0.f,PavingFinish::Granite};
 }

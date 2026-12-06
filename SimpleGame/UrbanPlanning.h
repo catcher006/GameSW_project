@@ -27,9 +27,4 @@ inline int UrbanFacilityWeight(const char* category,int zone) {
     if(zone==3) return std::strcmp(category,"항만·수산 시설")==0?6:home||shop?3:2;
     return home?5:civic?4:shop?3:industry?1:2;
 }
-struct FacilityArchitecture {unsigned variant; int form;float widthScale,heightScale;};
-inline FacilityArchitecture Architecture(unsigned seed,unsigned variant) {
-    const unsigned h=UrbanHash(seed);
-    return {variant,int(h%3),.90f+float((h>>4)%101)*.001f,.88f+float((h>>12)%241)*.001f};
-}
 }

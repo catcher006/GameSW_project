@@ -645,7 +645,7 @@ struct RendererAssetTests {
         std::cout<<"PASS: "<<ids.size()<<' '<<categoryName<<" GPU models, exact triangle counts and all roof/wall filters\n";
     }
     static void CheckLivingModels(Renderer& renderer,bool sample=false) {
-        using namespace LivingBuildings;
+        using namespace ModularBuildings;
         const Point away={1000,1000,1.55f};
         auto draw=[&](int id,float x,float y,float scale,Point player,Visibility filter={}) {
             GlDiagnostics::Stage("living.draw-model",id);
@@ -1137,14 +1137,24 @@ struct RendererAssetTests {
         }
         renderer.SetViewZoom(1.f);
     }
+    static GLint PhotoSlot(const Renderer& renderer,int logicalLayer) {
+        const std::string name="u_PhotoSlots["+std::to_string(logicalLayer)+"]";
+        const GLint location=glGetUniformLocation(renderer.m_SolidShader,name.c_str());
+        assert(location>=0);
+        GLint slot=-1;
+        glGetUniformiv(renderer.m_SolidShader,location,&slot);
+        return slot;
+    }
     static void CheckSurfaces(Renderer& renderer) {
-        // Read only the two layers this test inspects, rather than a 200 MB+
-        // whole-array readback in the 32-bit process.
+        glBindTexture(GL_TEXTURE_2D_ARRAY,renderer.m_PhotoTextureArray);
+        GLint depth=0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D_ARRAY,0,GL_TEXTURE_DEPTH,&depth);
+        assert(depth==17 && PhotoSlot(renderer,50)!=PhotoSlot(renderer,51));
         GLuint surfaceReadFbo=0;glGenFramebuffers(1,&surfaceReadFbo);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,surfaceReadFbo);
         std::vector<unsigned char> groundPixels(size_t(1024)*1024*4);
         for(int layer:{50,51}) {
-            glFramebufferTextureLayer(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,renderer.m_PhotoTextureArray,0,layer);
+            glFramebufferTextureLayer(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,renderer.m_PhotoTextureArray,0,PhotoSlot(renderer,layer));
             assert(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glReadPixels(0,0,1024,1024,GL_RGBA,GL_UNSIGNED_BYTE,groundPixels.data());
@@ -1305,7 +1315,7 @@ struct RendererAssetTests {
             checkObject(pixels.data(),side,layer);
         };
         for(int layer=0;layer<Renderer::kSpriteCellCount;++layer) readObject(renderer.m_SpriteTextureArray,layer,512);
-        for(int layer:{11,12}) readObject(renderer.m_PhotoTextureArray,layer,1024);
+        for(int layer:{11,12}) readObject(renderer.m_PhotoTextureArray,PhotoSlot(renderer,layer),1024);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glDeleteFramebuffers(1,&readFbo);
         for(int layer:{2,3,4,6,9,10,14,15,18,24,25,26,27,28,29,30,31,32,33,34,37,38,39,40,41,42,43,44,45,46,47,48,49})
             for(const auto& region:renderer.m_SpriteBounds[layer])assert(!region.valid);
@@ -1941,7 +1951,7 @@ struct WorldExplorationTests {
         for(int y=-PrototypeWorld::kWorldExtent;y<=PrototypeWorld::kWorldExtent;++y)
             for(int x=-PrototypeWorld::kWorldExtent;x<=PrototypeWorld::kWorldExtent;++x) {
                 const int cell=(y+PrototypeWorld::kWorldExtent)*PrototypeWorld::kWorldSide+x+PrototypeWorld::kWorldExtent;
-                if(!world.m_StreetPropTiles[cell]) continue;
+                if(!world.HasPlacedStreetProp(cell)) continue;
                 PrototypeWorld::StreetPropSpec prop;assert(world.StreetPropAt(x,y,&prop));
                 assert(prop.futureKind>=0 && prop.futureKind<4);++counts[prop.futureKind];
                 assert(!world.m_BlockGround[cell] && !world.m_AlleyLinks[cell] &&
@@ -2541,7 +2551,7 @@ struct WorldExplorationTests {
         int routeX=0,routeY=0,routeDistance=1000000;
         int portalX=0,portalY=0,portalEdge=-1,portalDistance=1000000;
         for(size_t start=0;start<links.size();++start) {
-            if(block[start]) assert(!world.m_StreetPropTiles[start]);
+            if(block[start]) assert(!world.HasPlacedStreetProp(start));
             assert(depths[start]<=maximumDepthCm);
             if(roads[start] || sidewalks[start] || world.m_BuildingFootprints[start] ||
                 world.m_FacilityFootprints[start]) assert(depths[start]==0);
@@ -2571,7 +2581,7 @@ struct WorldExplorationTests {
                 if(!entrance && depths[cell]==maximumDepthCm && distance<routeDistance) {
                     routeX=x;routeY=y;routeDistance=distance;
                 }
-                assert(!roads[cell] && !sidewalks[cell] && !world.m_StreetPropTiles[cell] &&
+                assert(!roads[cell] && !sidewalks[cell] && !world.HasPlacedStreetProp(cell) &&
                     !world.m_BuildingFootprints[cell] && !world.m_FacilityFootprints[cell]);
                 assert(world.CanWalk(float(x),float(y)));
                 int exits=0;

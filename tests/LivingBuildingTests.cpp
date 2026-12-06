@@ -1,4 +1,4 @@
-#include "../SimpleGame/LivingBuildingModel.h"
+#include "../SimpleGame/ModularBuildingModel.h"
 #include "../SimpleGame/BuildingModel.h"
 #include "../SimpleGame/BuildingDoors.h"
 #include "../SimpleGame/BuildingInterior.h"
@@ -27,7 +27,7 @@ std::string TriangleFixture(unsigned version) {
         Put(bytes,116,std::uint32_t(2));Put(bytes,120,std::uint32_t(1));
     }
     std::memcpy(&bytes[partOffset],"test_floor",10);
-    Put(bytes,partOffset+64,std::int32_t(0));Put(bytes,partOffset+68,std::uint32_t(LivingBuildings::Floor));
+    Put(bytes,partOffset+64,std::int32_t(0));Put(bytes,partOffset+68,std::uint32_t(ModularBuildings::Floor));
     Put(bytes,partOffset+76,std::uint32_t(0));Put(bytes,partOffset+80,std::uint32_t(3));
     for(size_t i=0;i<3;++i) {
         const float values[]={i==1?1.f:0.f,i==2?1.f:0.f,0,0,0,1,.3f,.4f,.5f,1,
@@ -37,7 +37,7 @@ std::string TriangleFixture(unsigned version) {
     return bytes;
 }
 void CheckConcurrentFirstUse() {
-    using namespace LivingBuildings;
+    using namespace ModularBuildings;
     std::promise<void> start;
     auto ready=start.get_future().share();
     auto request=[ready](int id) {ready.wait();return Get(id);};
@@ -52,7 +52,7 @@ void CheckConcurrentFirstUse() {
     assert(base->parts.size()==variant->parts.size() && base->vertices.size()==variant->vertices.size());
 }
 void CheckBinaryMaterials() {
-    using namespace LivingBuildings;
+    using namespace ModularBuildings;
     for(unsigned version:{1u,2u}) {
         auto bytes=TriangleFixture(version);std::istringstream input(bytes,std::ios::binary);Model model;
         assert(Load(input,model) && model.version==version);
@@ -160,7 +160,7 @@ void CheckInteriorPartFlags() {
 }
 
 int main() {
-    using namespace LivingBuildings;
+    using namespace ModularBuildings;
     CheckConcurrentFirstUse();
     CheckBinaryMaterials();
     unsigned totalParts=0,totalTriangles=0,operableEntrances=0;

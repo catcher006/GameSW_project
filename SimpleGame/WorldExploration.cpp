@@ -19,7 +19,6 @@
 namespace
 {
 	const int kExtent=WorldContent::kMapExtent, kSide=kExtent*2+1;
-	unsigned WorldHash(unsigned value) { value ^= value >> 16; value *= 0x7feb352du; value ^= value >> 15; value *= 0x846ca68bu; return value ^ (value >> 16); }
 	using WorldContent::kSites;
 	using WorldContent::SiteInfo;
 	struct DistrictDef { const char* province; const char* city; const char* stem; int cityIndex; };
@@ -147,7 +146,7 @@ std::string PrototypeWorld::FacilityName(const Facility& site,uint32_t seed)
     const DistrictDef& place=kDistricts[site.district];
     const char* typeName=kSites[site.type].name;
     static const char* brands[]={"한빛","새길","가온","미래","서림","동원","푸른","대성","삼우","나래","한결","정원"};
-    const unsigned variant=WorldHash(seed^unsigned(site.district*701+site.number*37+site.type*109));
+    const unsigned variant=WorldContent::UrbanHash(seed^unsigned(site.district*701+site.number*37+site.type*109));
     if(site.type>=TypeId(FacilityType::CityAdministrationHall) && site.type<=TypeId(FacilityType::PeacetimeGarrison))
         return std::string(*place.city?place.city:place.province)+" "+typeName;
     std::string result=std::string(place.stem)+" "+brands[variant%12]+" "+typeName;
@@ -194,7 +193,7 @@ void PrototypeWorld::InitializeExploration()
         const auto& layout=WorldContent::CityAt(city,m_Layout);
         m_Cities[city]={layout.x,layout.y,(std::max)(layout.halfWidth,layout.halfHeight),kCityFirstDistrict[city],layout.districts};
     }
-    m_StartCity=int(WorldHash(m_WorldSeed^0x5191u)%10);
+    m_StartCity=int(WorldContent::UrbanHash(m_WorldSeed^0x5191u)%10);
     m_StartX=m_Cities[m_StartCity].x;
     m_StartY=m_Cities[m_StartCity].y;
     m_PlayerX=m_CameraX=float(m_StartX);
@@ -255,7 +254,7 @@ void PrototypeWorld::InitializeExploration()
         for(int direction:{-1,1}) {
             int position=center;
             for(int block=0;;++block) {
-                const unsigned variation=WorldHash(m_WorldSeed^unsigned(city*7919+axis*1009+block*173+direction*31));
+                const unsigned variation=WorldContent::UrbanHash(m_WorldSeed^unsigned(city*7919+axis*1009+block*173+direction*31));
                 // Shorter local blocks give interior lots more usable street frontage.
                 const bool shortAxis=axis==(city%2);
                 const int blockTiles=walkableDistricts?(shortAxis?14+int(variation%6):21+int(variation%8)):
@@ -375,7 +374,7 @@ void PrototypeWorld::InitializeExploration()
             leg(ax,ay,mx,my);leg(mx,my,bx,by);return;
         }
         const int steps=(std::max)(std::abs(bx-ax),std::abs(by-ay))*2;
-        const float bend=float(int(WorldHash(unsigned(salt))%61)-30);
+        const float bend=float(int(WorldContent::UrbanHash(unsigned(salt))%61)-30);
         const float len=hypotf(float(bx-ax),float(by-ay));
         const int bankA=ay>=RiverCenterAt(ax)?1:-1;
         const int bankB=by>=RiverCenterAt(bx)?1:-1;
@@ -678,11 +677,11 @@ void PrototypeWorld::InitializeExploration()
             site.formerMarket=phaseOne && supplyCount[district]==0;
             ++supplyCount[district];
         }
-        site.architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u)^unsigned(type*83492791u));
+        site.architectureSeed=WorldContent::UrbanHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u)^unsigned(type*83492791u));
         const unsigned signRoll=site.architectureSeed%100;
         site.signCondition=signRoll<WorldContent::kReadableSignPercent?SignCondition::Readable:
             signRoll<WorldContent::kReadableSignPercent+WorldContent::kDamagedSignPercent?SignCondition::Damaged:SignCondition::Missing;
-        site.exteriorClues=WorldHash(site.architectureSeed^0xa61c9u)%100<WorldContent::kExteriorCluePercent;
+        site.exteriorClues=WorldContent::UrbanHash(site.architectureSeed^0xa61c9u)%100<WorldContent::kExteriorCluePercent;
         ++counts[type];
         const auto box=WorldContent::FacilityReservation(type);
         for(int dy=box.y0;dy<=box.y1;++dy) for(int dx=box.x0;dx<=box.x1;++dx)
@@ -730,7 +729,7 @@ void PrototypeWorld::InitializeExploration()
     std::stable_sort(types.begin(),types.end(),[&](int a,int b){return area(a)>area(b);});
     for(int type:types) {
         if(counts[type] || !WorldContent::SiteAvailable(type,m_Layout)) continue;
-        const int offset=int(WorldHash(m_WorldSeed^unsigned(type*1009u))%m_Cities.size());
+        const int offset=int(WorldContent::UrbanHash(m_WorldSeed^unsigned(type*1009u))%m_Cities.size());
         for(bool honorAffinity:{true,false}) {
             for(int n=0;n<int(m_Cities.size()) && !counts[type];++n) {
                 const int city=(n+offset)%int(m_Cities.size());
@@ -795,7 +794,7 @@ void PrototypeWorld::InitializeExploration()
                     total+=weights[type];
                 }
                 if(!total) continue;
-                int roll=int(WorldHash(m_WorldSeed^unsigned(district*1009+slot*7919))%unsigned(total));
+                int roll=int(WorldContent::UrbanHash(m_WorldSeed^unsigned(district*1009+slot*7919))%unsigned(total));
                 for(int type:types) {
                     roll-=weights[type];
                     if(roll>=0) continue;
@@ -999,7 +998,7 @@ void PrototypeWorld::InitializeExploration()
                     choice<.76f?FacilityType::PublicWash:FacilityType::DailySupplyShop;
                 const int appearance=TypeId(type);
                 if(!WorldContent::SiteAvailable(appearance,m_Layout)) continue;
-                const unsigned architectureSeed=WorldHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u));
+                const unsigned architectureSeed=WorldContent::UrbanHash(m_WorldSeed^unsigned(x*73856093u)^unsigned(y*19349663u));
                 const int model=ModularBuildings::ForStreetParcel(appearance,walkableDistricts);
                 const auto frontage=WorldContent::OrdinaryFrontageRange(model,walkableDistricts);
                 if(!FindBuildingFrontage(x,y,&facingX,&facingY,&distance,frontage.first,frontage.second))continue;
@@ -1627,7 +1626,6 @@ void PrototypeWorld::InitializeExploration()
             break;
         }
     }
-    RefreshLocation();
 }
 
 int PrototypeWorld::FacilityAt(int x,int y) const
@@ -2085,13 +2083,6 @@ void PrototypeWorld::GatherResource()
 int PrototypeWorld::WorkshopDistrict() const
 {
     return m_LocalWorkshop>=0?m_Facilities[m_LocalWorkshop].district:m_Cities[m_StartCity].firstDistrict;
-}
-
-int PrototypeWorld::InteractionDistrict() const
-{
-    if(m_Interior.model>=0 && !m_Interior.facility) return m_Buildings[m_Interior.index].district;
-    const int site=FindNearbyFacility();
-    return site>=0?m_Facilities[site].district:MonitoringDistrictAt(m_PlayerX,m_PlayerY);
 }
 
 void PrototypeWorld::ShowResources()

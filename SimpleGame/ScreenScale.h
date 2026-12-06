@@ -34,5 +34,4 @@ inline GroundItemArt GroundItem(int art) {
 }
 static constexpr float kStreetPropDisplayScale=1.f;
 static constexpr float kBuildingHeightPixelsPerMeter=kVerticalPixelsPerMetre;
-static constexpr float kBackgroundBuildingHeightScale=1.f;
 }

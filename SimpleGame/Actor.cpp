@@ -1,19 +1,9 @@
 ﻿#include "stdafx.h"
 #include "Actor.h"
 
-Actor::Actor(ActorId id, ActorType type, float worldX, float worldY, int renderLayer)
-	: m_Id(id), m_Type(type), m_WorldX(worldX), m_WorldY(worldY), m_RenderLayer(renderLayer)
+Actor::Actor(ActorType type, float worldX, float worldY)
+	: m_Type(type), m_WorldX(worldX), m_WorldY(worldY)
 {
-}
-
-void Actor::Update(float deltaTime)
-{
-	(void)deltaTime;
-}
-
-ActorId Actor::GetId() const
-{
-	return m_Id;
 }
 
 ActorType Actor::GetType() const
@@ -29,11 +19,6 @@ float Actor::GetWorldX() const
 float Actor::GetWorldY() const
 {
 	return m_WorldY;
-}
-
-int Actor::GetRenderLayer() const
-{
-	return m_RenderLayer;
 }
 
 bool Actor::IsEnabled() const

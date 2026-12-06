@@ -164,9 +164,6 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <Text Include="ReadMe.txt" />
-  </ItemGroup>
-  <ItemGroup>
     <ClInclude Include="Actor.h" />
     <ClInclude Include="GlfwWindow.h" />
     <ClInclude Include="Win32EventProfile.h" />
@@ -193,7 +190,6 @@
     <ClInclude Include="PrototypeWorld.h" />
     <ClInclude Include="ItemArt.h" />
     <ClInclude Include="Renderer.h" />
-    <ClInclude Include="LivingBuildingModel.h" />
     <ClInclude Include="BuildingInterior.h" />
     <ClInclude Include="BuildingMapMetadata.h" />
     <ClInclude Include="BuildingDoors.h" />

@@ -31,8 +31,6 @@
 
 namespace
 {
-	const std::uint32_t kMeshCacheMagic = 0x4D534831;
-	const std::uint32_t kMeshCacheVersion = 1;
     constexpr int kCoastalGroundLayer=2052;
     constexpr int kLandCoverLayer=2053;
     constexpr GLuint kLivingPartTextureUnit=9;
@@ -42,9 +40,9 @@ namespace
     constexpr GLuint kModelBaseColorTextureUnit=15;
     constexpr int kBuildingSunSize=2048;
 
-    LivingBuildings::Bounds DoorPosedBounds(const LivingBuildings::Bounds& bounds,
+    ModularBuildings::Bounds DoorPosedBounds(const ModularBuildings::Bounds& bounds,
         const BuildingDoors::Transform& motion) {
-        LivingBuildings::Bounds posed;
+        ModularBuildings::Bounds posed;
         for(float x:{bounds.minimum.x,bounds.maximum.x})
             for(float y:{bounds.minimum.y,bounds.maximum.y})
                 for(float z:{bounds.minimum.z,bounds.maximum.z})
@@ -64,53 +62,7 @@ namespace
 		return std::chrono::duration<double, std::milli>(end - start).count();
 	}
 
-	struct MeshCacheHeader
-	{
-		std::uint32_t magic;
-		std::uint32_t version;
-		std::uint32_t floatCount;
-	};
 
-	bool LoadMeshCache(const char* filename, std::size_t expectedFloatCount, std::vector<float>* vertices)
-	{
-		std::ifstream input(filename, std::ios::binary);
-
-		if (!input) return false;
-
-		MeshCacheHeader header = {};
-
-		input.read(reinterpret_cast<char*>(&header), sizeof(header));
-
-		if (!input || header.magic != kMeshCacheMagic || header.version != kMeshCacheVersion ||
-			header.floatCount != expectedFloatCount)
-		{
-			return false;
-		}
-
-		vertices->resize(header.floatCount);
-		input.read(reinterpret_cast<char*>(vertices->data()), sizeof(float) * header.floatCount);
-		return static_cast<bool>(input);
-	}
-
-	bool SaveMeshCache(const char* filename, const std::vector<float>& vertices)
-	{
-		CreateDirectoryA("MeshCache", nullptr);
-
-		std::ofstream output(filename, std::ios::binary | std::ios::trunc);
-
-		if (!output) return false;
-
-		const MeshCacheHeader header =
-		{
-			kMeshCacheMagic,
-			kMeshCacheVersion,
-			static_cast<std::uint32_t>(vertices.size()),
-		};
-
-		output.write(reinterpret_cast<const char*>(&header), sizeof(header));
-		output.write(reinterpret_cast<const char*>(vertices.data()), sizeof(float) * vertices.size());
-		return static_cast<bool>(output);
-	}
 }
 
 struct Renderer::ProfileOutput
@@ -252,30 +204,15 @@ void Renderer::Initialize(int windowSizeX, int windowSizeY)
 	glGenBuffers(1, &m_UnitTriangleVbo);
 	glGenBuffers(1, &m_FullscreenVbo);
 
-	std::vector<float> unitTriangle;
-	const std::vector<float> defaultUnitTriangle =
+	const float unitTriangle[] =
 	{
 		0.f, 0.f,
 		1.f, 0.f,
 		0.f, 1.f,
 	};
 
-	if (!LoadMeshCache("MeshCache/unit_triangle.mesh", defaultUnitTriangle.size(), &unitTriangle))
-	{
-		unitTriangle = defaultUnitTriangle;
-
-		if (SaveMeshCache("MeshCache/unit_triangle.mesh", unitTriangle))
-		{
-			++m_MeshCacheWrites;
-		}
-	}
-	else
-	{
-		++m_MeshCacheDiskHits;
-	}
-
 	glBindBuffer(GL_ARRAY_BUFFER, m_UnitTriangleVbo);
-	glBufferData(GL_ARRAY_BUFFER, unitTriangle.size() * sizeof(float), unitTriangle.data(), GL_STATIC_DRAW);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(unitTriangle), unitTriangle, GL_STATIC_DRAW);
 
 	const float fullscreenVertices[] =
 	{
@@ -404,10 +341,10 @@ bool Renderer::LoadPhotoAssets()
     Gdiplus::GdiplusStartupInput startup;
     ULONG_PTR token=0;
     if(Gdiplus::GdiplusStartup(&token,&startup,nullptr)!=Gdiplus::Ok) return false;
-    const int side=1024,artLayers=int(sizeof(assets)/sizeof(assets[0])),totalLayers=kPhotoLayerCount;
+    const int side=1024,artLayers=int(sizeof(assets)/sizeof(assets[0])),shadowSlot=artLayers,emptySlot=artLayers+1;
     glGenTextures(1,&m_PhotoTextureArray);
     glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,side,side,totalLayers,0,
+    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,side,side,emptySlot+1,0,
         GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -421,12 +358,18 @@ bool Renderer::LoadPhotoAssets()
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
+    // Logical IDs are shared with the shader and sprite metadata. Only backed images need storage.
+    GLint photoSlots[kPhotoLayerCount];
+    std::fill_n(photoSlots,kPhotoLayerCount,emptySlot);
+    photoSlots[16]=shadowSlot;
     int spriteLayer=0;
     int cachedAssets=0;
     bool loaded=true;
-    for(const auto& asset:assets)
+    for(int slot=0;slot<artLayers;++slot)
     {
+        const auto& asset=assets[slot];
         const int layer=asset.layer;
+        photoSlots[layer]=slot;
         const bool fourCellAtlas=asset.fourCells;
         std::wstring sourcePath;
         for(const auto& root:paths) if(GetFileAttributesW((root+asset.name).c_str())!=INVALID_FILE_ATTRIBUTES) {sourcePath=root+asset.name;break;}
@@ -623,13 +566,19 @@ bool Renderer::LoadPhotoAssets()
             }
             glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
         }
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,side,side,1,
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,slot,side,side,1,
             GL_BGRA,GL_UNSIGNED_BYTE,bytes.data());
     }
     if(loaded)
     {
         // Radial alpha shadow is generated once, then uses the same batch.
         std::vector<unsigned char> shadow(size_t(side)*side*4,0);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,emptySlot,side,side,1,GL_BGRA,GL_UNSIGNED_BYTE,shadow.data());
+        GLint previousProgram=0;
+        glGetIntegerv(GL_CURRENT_PROGRAM,&previousProgram);
+        glUseProgram(m_SolidShader);
+        glUniform1iv(glGetUniformLocation(m_SolidShader,"u_PhotoSlots[0]"),kPhotoLayerCount,photoSlots);
+        glUseProgram(previousProgram);
         for(int y=0;y<side;++y) for(int x=0;x<side;++x)
         {
             const float dx=(float(x)-side*0.5f)/(side*0.5f);
@@ -639,7 +588,7 @@ bool Renderer::LoadPhotoAssets()
             shadow[offset]=shadow[offset+1]=shadow[offset+2]=255;
             shadow[offset+3]=static_cast<unsigned char>(170.f*falloff*falloff);
         }
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,16,side,side,1,
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,shadowSlot,side,side,1,
             GL_BGRA,GL_UNSIGNED_BYTE,shadow.data());
         glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
         glBindTexture(GL_TEXTURE_2D_ARRAY,m_SpriteTextureArray);
@@ -1021,7 +970,7 @@ void Renderer::PrepareBuildingMaterials()
     glActiveTexture(GL_TEXTURE0);
 }
 
-void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
+void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
 {
     auto& gpu=m_LivingGpu[id];
     if(gpu.vao) return;
@@ -1090,8 +1039,8 @@ void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
         glUniform1i(glGetUniformLocation(sun.id,"u_DoorMotion"),kDoorMotionTextureUnit);
     }
     const bool hasModelTexture=std::any_of(model.materials.begin(),model.materials.end(),
-        [](const LivingBuildings::Material& material){return material.textureLayer==9;});
-    struct GpuVertex {LivingBuildings::Vertex vertex;float part;float properties[12];};
+        [](const ModularBuildings::Material& material){return material.textureLayer==9;});
+    struct GpuVertex {ModularBuildings::Vertex vertex;float part;float properties[12];};
     std::vector<GpuVertex> vertices;
     vertices.reserve(model.vertices.size());
     std::vector<GLuint> indices;
@@ -1112,10 +1061,10 @@ void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
         sorted.resize(range.count);
         std::iota(sorted.begin(),sorted.end(),range.first);
         const auto compare=[&](unsigned a,unsigned b) {
-            return std::memcmp(&model.vertices[a],&model.vertices[b],sizeof(LivingBuildings::Vertex));
+            return std::memcmp(&model.vertices[a],&model.vertices[b],sizeof(ModularBuildings::Vertex));
         };
         std::sort(sorted.begin(),sorted.end(),[&](unsigned a,unsigned b) {return compare(a,b)<0;});
-        const LivingBuildings::Vertex* previous=nullptr;
+        const ModularBuildings::Vertex* previous=nullptr;
         // Only share bit-identical vertices within a part. The index stream
         // retains the original triangle order, winding, normals and coverage.
         for(unsigned v:sorted) {
@@ -1186,8 +1135,8 @@ void Renderer::PrepareLivingModel(int id, const LivingBuildings::Model& model)
     gpu.indices=GLsizei(indices.size());
 }
 
-const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,const LivingBuildings::Model& model,
-    int facingX,int facingY,bool usePartOpacity,float doorProgress,const LivingBuildings::Bounds& bounds)
+const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,const ModularBuildings::Model& model,
+    int facingX,int facingY,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds)
 {
     if(!m_BuildingSunShadowsEnabled || m_WorldSunStrength<=.01f || m_WorldSun.z<=.05f)return nullptr;
     // This cache is bounded independently of the number of authored parts.
@@ -1210,7 +1159,7 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
     }
     auto& entry=*std::min_element(m_BuildingShadowCache.begin(),m_BuildingShadowCache.end(),
         [](const BuildingSunShadow& a,const BuildingSunShadow& b){return a.lastUsed<b.lastUsed;});
-    const auto direction=LivingBuildings::InverseRotate(CameraProjection::Unit(
+    const auto direction=ModularBuildings::InverseRotate(CameraProjection::Unit(
         {float(sun[0]),float(sun[1]),float(sun[2])}),facingX,facingY);
     const auto light=CameraProjection::LightFrame(direction);
     const auto lo=bounds.minimum,hi=bounds.maximum;
@@ -1261,10 +1210,10 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
 }
 
 bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
-    CameraProjection::Point player,LivingBuildings::Visibility visibility)
+    CameraProjection::Point player,ModularBuildings::Visibility visibility)
 {
     if(std::abs(facingX)+std::abs(facingY)!=1) return false;
-    const auto* model=LivingBuildings::Get(id);
+    const auto* model=ModularBuildings::Get(id);
     if(!model) return false;
 
     const auto* door=visibility.doorProgress>0.f?BuildingDoors::Get(id):nullptr;
@@ -1287,7 +1236,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     static const auto frame=CameraProjection::Fixed35();
     const auto& lo=drawBounds.minimum;
     const auto& hi=drawBounds.maximum;
-    const auto center=LivingBuildings::Rotate({(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f},facingX,facingY);
+    const auto center=ModularBuildings::Rotate({(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f},facingX,facingY);
     const bool castsShadow=m_WorldShadows && m_WorldSunStrength>.01f && m_WorldSun.z>.05f;
     const float shadowReach=castsShadow?hi.z*(std::abs(m_WorldSun.x)+std::abs(m_WorldSun.y))/m_WorldSun.z:0.f;
     const float horizontalRadius=(hi.x-lo.x+hi.y-lo.y)*.5f+shadowReach;
@@ -1315,12 +1264,12 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     if(m_VertexArrayState==VertexArrayState::Preserve) glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&previousVao);
     PrepareLivingModel(id,*model);
     const auto& gpu=m_LivingGpu[id];
-    const auto eye=LivingBuildings::InverseRotate(frame.eye,facingX,facingY);
+    const auto eye=ModularBuildings::InverseRotate(frame.eye,facingX,facingY);
     m_BuildingSightlines.clear();
     auto addSightline=[&](CameraProjection::Point p) {
-        p=LivingBuildings::InverseRotate(p,facingX,facingY);
-        if(LivingBuildings::Occludes(drawBounds,p,eye) ||
-           LivingBuildings::Occludes(drawBounds,{p.x,p.y,p.z-.65f},eye)) m_BuildingSightlines.push_back(p);
+        p=ModularBuildings::InverseRotate(p,facingX,facingY);
+        if(ModularBuildings::Occludes(drawBounds,p,eye) ||
+           ModularBuildings::Occludes(drawBounds,{p.x,p.y,p.z-.65f},eye)) m_BuildingSightlines.push_back(p);
     };
     addSightline(player);
     for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
@@ -1340,7 +1289,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
                 if(useDoorMotion)m_DoorMotion[i]={{1.f,0.f,0.f,0.f,0.f,0.f,0.f,0.f}};
                 continue;
             }
-            LivingBuildings::Bounds posed;
+            ModularBuildings::Bounds posed;
             const bool moves=useDoorMotion && i<door->partLeaf.size() && door->partLeaf[i]>=0;
             if(moves) {
                 const auto motion=BuildingDoors::PartTransform(id,i,doorProgress);
@@ -1348,10 +1297,10 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
                     motion.offset.z,0.f,0.f,0.f}};
                 posed=DoorPosedBounds(part.bounds,motion);
             }
-            float alpha=LivingBuildings::PartVisible(part,visibility)?1.f:0.f;
+            float alpha=ModularBuildings::PartVisible(part,visibility)?1.f:0.f;
             for(const auto& actor:m_BuildingSightlines) {
                 if(alpha<1.f) break;
-                alpha=LivingBuildings::PartOpacity(part,visibility,actor,eye,moves?&posed:nullptr);
+                alpha=ModularBuildings::PartOpacity(part,visibility,actor,eye,moves?&posed:nullptr);
             }
             m_LivingOpacity.push_back(alpha);
             if(alpha==0.f) ++m_LivingStats.hiddenParts;
@@ -1464,7 +1413,7 @@ void Renderer::SubmitTriangle(float ax, float ay, float bx, float by, float cx, 
 	}
 }
 
-const std::vector<float>& Renderer::GetOrLoadCircleMesh(int segments)
+const std::vector<float>& Renderer::CircleMesh(int segments)
 {
 	const auto existing = m_CircleMeshCache.find(segments);
 
@@ -1475,27 +1424,13 @@ const std::vector<float>& Renderer::GetOrLoadCircleMesh(int segments)
 	}
 
 	std::vector<float> points;
-	const std::string filename = "MeshCache/circle_" + std::to_string(segments) + ".mesh";
+	points.reserve(static_cast<std::size_t>(segments) * 2);
 
-	if (!LoadMeshCache(filename.c_str(), static_cast<std::size_t>(segments) * 2, &points))
+	for (int index = 0; index < segments; ++index)
 	{
-		points.reserve(static_cast<std::size_t>(segments) * 2);
-
-		for (int index = 0; index < segments; ++index)
-		{
-			const float angle = 6.28318530718f * index / segments;
-			points.push_back(cosf(angle));
-			points.push_back(sinf(angle));
-		}
-
-		if (SaveMeshCache(filename.c_str(), points))
-		{
-			++m_MeshCacheWrites;
-		}
-	}
-	else
-	{
-		++m_MeshCacheDiskHits;
+		const float angle = 6.28318530718f * index / segments;
+		points.push_back(cosf(angle));
+		points.push_back(sinf(angle));
 	}
 
 	return m_CircleMeshCache.emplace(segments, std::move(points)).first->second;
@@ -1627,7 +1562,7 @@ void Renderer::AppendProfileSample(float framesPerSecond, float averageFrameMill
 	m_ProfileOutput->Submit({m_CurrentFrameSeconds, framesPerSecond, averageFrameMilliseconds,
 		minimumFrameMilliseconds, maximumFrameMilliseconds, averageDrawCalls, averageSceneBatches,
 		averageInstances, averageInstanceUploadKib, m_DrawCallsThisFrame, m_SceneBatchFlushesThisFrame,
-		m_TriangleInstancesThisFrame, m_MeshCacheMemoryHits, m_MeshCacheDiskHits, m_MeshCacheWrites});
+		m_TriangleInstancesThisFrame, m_MeshCacheMemoryHits, 0, 0});
 }
 
 void Renderer::DrawPolygon(const float* points, int pointCount, float r, float g, float b, float a)
@@ -1894,7 +1829,7 @@ void Renderer::DrawCircle(float x, float y, float radius, int segments, float r,
 {
 	if (!m_Initialized || segments < 3) return;
 
-	const std::vector<float>& points = GetOrLoadCircleMesh(segments);
+	const std::vector<float>& points = CircleMesh(segments);
 	const float scaleX = 2.f / ViewWidth();
 	const float scaleY = 2.f / ViewHeight();
 

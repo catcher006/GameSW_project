@@ -264,7 +264,6 @@ private:
 	int ResourceLoad() const;
 	std::array<int, 17> m_Resources = {{}};
 	std::array<std::array<int,17>,29> m_DistrictStores{};
-    int InteractionDistrict() const;
     int WorkshopDistrict() const;
 	bool KnowsCropCratePlan() const;
 	int m_CrateWorkshop=-1;
@@ -415,19 +414,21 @@ private:
     std::vector<unsigned char> m_BridgeApproachPaving;
     std::vector<BridgeSpan> m_BridgeSpans;
     std::vector<unsigned char> m_StreetPropTiles;
+    bool HasPlacedStreetProp(size_t cell) const {
+        return !m_StreetPropTiles.empty() && m_StreetPropTiles[cell]!=0;
+    }
 	std::array<int, 5> m_Knowledge = {{1, 0, 0, 0, 0}};
 	bool m_KnowsMorse = false;
 	bool m_KnowsEnglish = false;
 	int m_RadioCount = 0;
 	int m_MorseCount = 0;
 	int m_JournalIndex = 0;
-	float m_LocationTimer = 0.f;
+	float m_BagSiteCheckTimer = 0.f;
 	std::string m_LocationText;
 	bool CanWalk(float x,float y,const InteriorTarget* doorway=nullptr) const;
     bool BuildingBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
     bool FacilityBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
 	float Noise(int x, int y, int salt) const;
-	bool IsChunkActive(int tileX, int tileY) const;
 	bool CanTalkToResident(const ResidentNpc& npc,float distance) const;
 	int FindNearbyResident() const;
 	int FindNearbyItem() const;
@@ -436,7 +437,6 @@ private:
 	void AddCombatExperience(float amount);
 	void AddSurvivalExperience(float amount);
 	void InterruptGuard(int index,float power);
-	float PerspectiveScale(float worldX, float worldY) const;
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;
     float AlleyHeightOffsetAt(float worldX,float worldY) const;
@@ -542,7 +542,6 @@ private:
     float m_PreviousPlayerPhase=0.f,m_PlayerTransition=1.f;
     float m_PlayerGaitPhase=0.f;
     float m_PlayerEntryDistance=0.f;
-	float m_InteractionPulse = 0.f;
 	int m_NpcConversationCount = 0;
 	std::wstring m_DialogueText;
 	std::vector<std::wstring> m_DialoguePages;

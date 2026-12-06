@@ -393,7 +393,6 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!actor) return {};
         actor->SetEnabled(!world->m_Loot[i].collected);
     }
-    world->RefreshLocation();
     world->SetDialogue("[이어하기] 저장한 월드를 불러왔습니다.");
     return world;
 }

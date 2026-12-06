@@ -27,6 +27,7 @@ flat in int v_TerrainMask;
 flat in float v_TerrainSeed;
 layout(location=0) out vec4 FragColor;
 uniform sampler2DArray u_PhotoAssets;
+uniform int u_PhotoSlots[53];
 uniform sampler2DArray u_SpriteAssets;
 uniform sampler2DArray u_AddressAssets;
 uniform sampler2DArray u_PlayerAssets;
@@ -48,7 +49,7 @@ vec2 materialHash(vec2 p) {
     return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453);
 }
 vec4 groundSample(vec2 uv,int layer,vec2 dx,vec2 dy) {
-    if(!u_UseIsolatedGround) return textureGrad(u_PhotoAssets,vec3(uv,float(layer)),dx,dy);
+    if(!u_UseIsolatedGround) return textureGrad(u_PhotoAssets,vec3(uv,float(u_PhotoSlots[layer])),dx,dy);
     int group=layer==0?0:layer==50?1:layer==1?2:layer==51?3:-1;
     int quadrant=int(floor(uv.x*2))+2*int(floor(uv.y*2));
     int isolated=layer==17?22+quadrant:group*4+quadrant;
@@ -466,7 +467,7 @@ vec4 buildingReflection() {
     int layer=v_TextureLayer-u_ReflectionLayerOffset;
     vec4 sampleColor=layer>=u_SpriteLayerOffset ?
         textureGrad(u_SpriteAssets,vec3(warped,float(layer-u_SpriteLayerOffset)),dx*filterWidth,dy*filterWidth) :
-        textureGrad(u_PhotoAssets,vec3(warped,float(layer)),dx*filterWidth,dy*filterWidth);
+        textureGrad(u_PhotoAssets,vec3(warped,float(u_PhotoSlots[clamp(layer,0,52)])),dx*filterWidth,dy*filterWidth);
     vec3 tint=mix(vec3(.76,.85,.99),vec3(.91,.94,1.0),u_WorldSunStrength);
     vec3 color=sampleColor.rgb*v_Color.rgb*tint;
     return vec4(color,sampleColor.a*v_Color.a*distanceFade*ground.r);
@@ -526,7 +527,7 @@ void main()
             vec3 fill=mix(fabric,sqrt(max(fabric,vec3(0.0))),.32);
             FragColor=vec4(fill*max(v_Color.rgb,vec3(.45)),a*v_Color.a);
         } else
-            FragColor=(v_TextureLayer>=512?texture(u_AddressAssets,vec3(v_Uv,float(v_TextureLayer-512))):v_TextureLayer>=u_SpriteLayerOffset?texture(u_SpriteAssets,vec3(v_Uv,float(v_TextureLayer-u_SpriteLayerOffset))):texture(u_PhotoAssets,vec3(v_Uv,float(v_TextureLayer))))*v_Color;
+            FragColor=(v_TextureLayer>=512?texture(u_AddressAssets,vec3(v_Uv,float(v_TextureLayer-512))):v_TextureLayer>=u_SpriteLayerOffset?texture(u_SpriteAssets,vec3(v_Uv,float(v_TextureLayer-u_SpriteLayerOffset))):texture(u_PhotoAssets,vec3(v_Uv,float(u_PhotoSlots[clamp(v_TextureLayer,0,52)]))))*v_Color;
         if(v_TerrainMask!=0) {
             vec2 uv=fract(v_Uv*2.0);
             float distanceToEdge=1.0;

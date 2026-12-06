@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -12,7 +11,7 @@
 #include "BackgroundRenderer.h"
 #include "WorldScale.h"
 #include "WorldLayout.h"
-#include "LivingBuildingModel.h"
+#include "ModularBuildingModel.h"
 
 enum class WaterBody { River=2048, Coast=2049, World=2051 };
 
@@ -102,9 +101,9 @@ public:
     bool HasFutureProps() const {return m_FuturePropsReady;}
     void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
     void DrawAddressSprite(int number,bool available,float cx,float ground,float width,float height);
-    bool HasLivingModel(int id) const {return LivingBuildings::Get(id)!=nullptr;}
+    bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
-        CameraProjection::Point playerRelative,LivingBuildings::Visibility visibility={});
+        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={});
     bool HasBuildingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawBuildingModel(int id,float centerX,float groundY,int facingX,int facingY,
         CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={}) {
@@ -141,7 +140,7 @@ private:
         float r, float g, float b, float a,
         float ua = 0.f, float va = 0.f, float ub = 0.f, float vb = 0.f,
         float uc = 0.f, float vc = 0.f, float layer = -1.f);
-	const std::vector<float>& GetOrLoadCircleMesh(int segments);
+	const std::vector<float>& CircleMesh(int segments);
 	void FlushBatch();
 	void LogFrameProfile();
 	void InitializeProfileLog();
@@ -161,7 +160,7 @@ private:
         std::vector<float> clips,pose;
     } m_PlayerRig;
     bool LoadFutureProps();
-    void PrepareLivingModel(int id, const LivingBuildings::Model& model);
+    void PrepareLivingModel(int id, const ModularBuildings::Model& model);
     void PrepareBuildingMaterials();
     struct LivingGpuModel {GLuint vao=0,vbo=0,ebo=0,basecolor=0;GLsizei indices=0;bool opaque=true,hasInteriorOnly=false;};
     struct LivingProgram {
@@ -172,7 +171,7 @@ private:
         GLint hasGroundColor=-1;
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
-    std::array<LivingGpuModel,LivingBuildings::ModelCount> m_LivingGpu;
+    std::array<LivingGpuModel,ModularBuildings::ModelCount> m_LivingGpu;
     LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
     struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};
     BuildingShadowProgram m_BuildingShadowProgram;
@@ -192,8 +191,8 @@ private:
     bool m_BuildingSunShadowsEnabled=true,m_BuildingSurfaceEffects=true;
     struct BuildingLightingStats {unsigned shadowMapsRendered=0,shadowCacheHits=0,shadowCasterTriangles=0;};
     BuildingLightingStats m_BuildingLightingStats;
-    const BuildingSunShadow* PrepareBuildingSunShadow(int id,const LivingBuildings::Model& model,
-        int facingX,int facingY,bool usePartOpacity,float doorProgress,const LivingBuildings::Bounds& bounds);
+    const BuildingSunShadow* PrepareBuildingSunShadow(int id,const ModularBuildings::Model& model,
+        int facingX,int facingY,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds);
     void ClearBuildingShadowCache() {
         for(auto& entry:m_BuildingShadowCache) {entry.model=-1;entry.lastUsed=0;}
     }
@@ -283,8 +282,6 @@ private:
 	std::uint64_t m_SceneBatchFlushesInProfileWindow = 0;
 	std::uint32_t m_FramesInProfileWindow = 0;
 	std::uint64_t m_MeshCacheMemoryHits = 0;
-	std::uint64_t m_MeshCacheDiskHits = 0;
-	std::uint64_t m_MeshCacheWrites = 0;
 	std::uint32_t m_FrameTimeSamplesInProfileWindow = 0;
 	float m_ProfileWindowStartSeconds = -1.f;
 	float m_LastFrameStartSeconds = -1.f;

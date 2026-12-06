@@ -32,12 +32,6 @@ inline BuildingHalfExtents BuildingFootprintHalfExtents(
         BuildingHalfExtents{size.widthMetres*.5f,size.depthMetres*.5f};
 }
 
-inline bool BuildingContainsPoint(const BuildingDimensions& size,int facingX,int facingY,
-    float offsetXMetres,float offsetYMetres,float clearanceMetres=0.f) {
-    const auto half=BuildingFootprintHalfExtents(size,facingX,facingY);
-    return std::abs(offsetXMetres)<half.x+clearanceMetres &&
-        std::abs(offsetYMetres)<half.y+clearanceMetres;
-}
 inline ModularBuildings::Bounds OrdinaryBuildingReservation(int model,int facingX,int facingY) {
     const auto bounds=ModularBuildings::Reservation(model);
     return ModularBuildings::RotateBounds(bounds,facingX,facingY);

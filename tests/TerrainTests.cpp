@@ -147,7 +147,7 @@ struct WorldTerrainTests {
             assert(!world.m_RoadClasses[cell] && !world.m_RailTiles[cell] && !world.m_SidewalkTiles[cell]);
             assert(!world.m_BuildingFootprints[cell] && !world.m_FacilityFootprints[cell]);
             assert(!world.m_BuildingAccess[cell] && !world.m_FacilityAccess[cell]);
-            assert(!world.m_BlockGround[cell] && !world.m_StreetPropTiles[cell]);
+            assert(!world.m_BlockGround[cell] && !world.HasPlacedStreetProp(cell));
         };
         for(int y=int(WorldContent::kCoastNorthGate)+10;y<extent-2;++y)
             for(int x=int(WorldContent::kCoastWest)-16;x<=int(WorldContent::kCoastWest)+28;++x)
@@ -428,7 +428,10 @@ struct WorldTerrainTests {
             world.WorldToScreen(cameraX+offset,cameraY+offset,&bx,&by);
             assert(std::abs((bx-ax)+WorldContent::kTileHalfWidthPixels*.5f)<.01f);
             assert(std::abs((by-ay)+WorldContent::kTileHalfHeightPixels*.25f)<.01f);
-            assert(world.PerspectiveScale(cameraX+offset,cameraY+offset)==1.f);
+            float adjacentX,adjacentY;
+            world.WorldToScreen(cameraX+offset+1.f,cameraY+offset,&adjacentX,&adjacentY);
+            assert(std::abs(adjacentX-bx-WorldContent::kTileHalfWidthPixels)<.01f);
+            assert(std::abs(adjacentY-by-WorldContent::kTileHalfHeightPixels)<.01f);
             world.m_CameraX=cameraX;world.m_CameraY=cameraY;
         }
         assert(world.RiverHalfWidthAt(0)>3.5f && world.RiverHalfWidthAt(0)<6.5f);
@@ -848,13 +851,13 @@ struct WorldTerrainTests {
             assert(widthA>0.25f && widthB>0.25f);
         }
         assert(approaches>0);
-        assert(world.m_BlockGround.size()==world.m_StreetPropTiles.size());
+        assert(world.m_BlockGround.size()==world.m_Terrain.size() && world.m_StreetPropTiles.empty());
         for(size_t cell=0;cell<world.m_BlockGround.size();++cell)
-            if(world.m_BlockGround[cell] || world.m_AlleyLinks[cell]) assert(!world.m_StreetPropTiles[cell]);
+            if(world.m_BlockGround[cell] || world.m_AlleyLinks[cell]) assert(!world.HasPlacedStreetProp(cell));
         for(int y=-extent+3;y<extent-3;y+=3)
             for(int x=-extent+3;x<extent-3;x+=3) {
                 const int cell=index(x,y);
-                if(!world.m_StreetPropTiles[cell]) continue;
+                if(!world.HasPlacedStreetProp(cell)) continue;
                 PrototypeWorld::StreetPropSpec prop;
                 assert(world.StreetPropAt(x,y,&prop));
                 assert(!world.m_SidewalkTiles[cell]);

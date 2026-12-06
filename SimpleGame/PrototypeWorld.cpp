@@ -306,7 +306,7 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
         auto modularPlacement=[&](int model,int x,int y,int facingX,int facingY) {
             const auto& entry=ModularBuildings::MainEntry(model);
             const auto scale=ModularBuildings::AssetScale(model);
-            const auto local=LivingBuildings::Rotate(entry.position,facingX,facingY);
+            const auto local=ModularBuildings::Rotate(entry.position,facingX,facingY);
             std::ostringstream item;
             item << ",\"modularModel\":{\"id\":" << model << ",\"slug\":" << MonitorQuote(ModularBuildings::DefinitionAt(ModularBuildings::SourceModel(model)).slug);
             if(model!=ModularBuildings::SourceModel(model))
@@ -718,29 +718,29 @@ void PrototypeWorld::RebuildSceneGraph()
 	m_FacilityActors.clear();
 	m_ResidentActors.clear();
 
-	m_PlayerActor = m_SceneGraph.AddActor(ActorType::Player, m_PlayerX, m_PlayerY, 30);
-	m_EquipmentCacheActor = m_SceneGraph.AddActor(ActorType::EquipmentCache, m_StartX - 2.f, static_cast<float>(m_StartY), 20);
+	m_PlayerActor = m_SceneGraph.AddActor(ActorType::Player, m_PlayerX, m_PlayerY);
+	m_EquipmentCacheActor = m_SceneGraph.AddActor(ActorType::EquipmentCache, m_StartX - 2.f, static_cast<float>(m_StartY));
     for(auto& guard:m_Guards) {
         const auto pos=guard.Position();
-        guard.actor=m_SceneGraph.AddActor(ActorType::MachineEnemy,pos[0],pos[1],20);
+        guard.actor=m_SceneGraph.AddActor(ActorType::MachineEnemy,pos[0],pos[1]);
     }
 
 	for (const Facility& facility : m_Facilities)
 	{
 		m_FacilityActors.push_back(m_SceneGraph.AddActor(ActorType::Facility,
-			static_cast<float>(facility.x), static_cast<float>(facility.y), 10));
+			static_cast<float>(facility.x), static_cast<float>(facility.y)));
 	}
 
 	for (const ResidentNpc& resident : m_Residents)
 	{
 		m_ResidentActors.push_back(m_SceneGraph.AddActor(ActorType::Resident,
-			resident.worldX, resident.worldY, 20));
+			resident.worldX, resident.worldY));
 	}
 
 	for (int index = 0; index < static_cast<int>(m_Loot.size()); ++index)
 	{
 		const LootItem& loot = m_Loot[index];
-		m_LootActors[index] = m_SceneGraph.AddActor(ActorType::Loot, loot.worldX, loot.worldY, 22);
+		m_LootActors[index] = m_SceneGraph.AddActor(ActorType::Loot, loot.worldX, loot.worldY);
 	}
 
 	SyncSceneActors();
@@ -962,13 +962,11 @@ void PrototypeWorld::Update(float deltaTime)
         }
         npc.gaitPhase=PlayerMotion::Advance(npc.gaitPhase,moved,walking?PlayerMotion::Walk:PlayerMotion::Idle,motionDt);
     }
-    m_SceneGraph.Update(deltaTime);
 	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
-	m_InteractionPulse = fmaxf(0.f, m_InteractionPulse - deltaTime);
 	if(!m_BagOpen) m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
-	m_LocationTimer -= deltaTime;
-	if(m_LocationTimer <= 0.f) {
-        RefreshLocation();m_LocationTimer=.3f;
+	m_BagSiteCheckTimer -= deltaTime;
+	if(m_BagSiteCheckTimer <= 0.f) {
+        m_BagSiteCheckTimer=.3f;
         if(m_BagOpen && CurrentWorkSite()!=m_BagSite) ShowResources();
     }
 
@@ -1010,7 +1008,6 @@ void PrototypeWorld::Interact(bool conversationOnly)
         SetDialogue("[행동] 문이나 대화할 주민에게 가까이 가세요.");
         return;
     }
-    m_InteractionPulse=2.5f;
     m_Residents[npc].relationship=(std::min)(100,m_Residents[npc].relationship+2);
     PrintGeneratedNpcDialogue(npc);
 }
@@ -1463,12 +1460,6 @@ float PrototypeWorld::Noise(int x, int y, int salt) const
 	return static_cast<float>(value & 0x00ffffffu) / 16777215.f;
 }
 
-bool PrototypeWorld::IsChunkActive(int tileX, int tileY) const
-{
-	return SceneGraph::IsInActiveChunk(static_cast<float>(tileX), static_cast<float>(tileY),
-		m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
-}
-
 bool PrototypeWorld::CanTalkToResident(const ResidentNpc& npc,float distance) const
 {
     const bool inside=m_Interior.model>=0;
@@ -1513,20 +1504,11 @@ int PrototypeWorld::FindNearbyResident() const
     return nearest;
 }
 
-float PrototypeWorld::PerspectiveScale(float worldX, float worldY) const
-{
-    // Orthographic isometric projection: camera motion only translates the world.
-    // Ground, facades, shadows and signs must never change size while walking.
-    (void)worldX;(void)worldY;
-    return 1.f;
-}
-
 void PrototypeWorld::WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const
 {
     const float localX=worldX-m_CameraX,localY=worldY-m_CameraY;
-    const float scale=PerspectiveScale(worldX,worldY);
-    *screenX=(localX-localY)*(kTileWidth*0.5f)*scale;
-    *screenY=((localX+localY)*(kTileHeight*0.5f)-WorldContent::kCameraGroundOffsetPixels)*scale;
+    *screenX=(localX-localY)*(kTileWidth*0.5f);
+    *screenY=((localX+localY)*(kTileHeight*0.5f)-WorldContent::kCameraGroundOffsetPixels);
 }
 
 bool PrototypeWorld::IsRoadPaintVisible(const RoadPaintSegment& road) const
@@ -1771,7 +1753,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         else WorldToScreen(x,y,&sx,&sy);
         if(fabsf(sx)>m_WindowWidth*0.5f+kActorMargins[0] ||
            sy< -m_WindowHeight*0.5f-kActorMargins[1] || sy>m_WindowHeight*0.5f+kActorMargins[2]) return;
-        m_Renderer->SetObjectScale(sx,sy,PerspectiveScale(x,y));
+        m_Renderer->SetObjectScale(sx,sy,1.f);
         m_Renderer->SetDetailedGroundShadows(m_BackgroundPilotEnabled);
         draw(sx,sy);
         m_Renderer->SetDetailedGroundShadows(false);
@@ -2262,7 +2244,7 @@ bool PrototypeWorld::TryMovePlayer(float x,float y,const InteriorTarget& nearby)
     MovementLocation location={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,
         m_PlayerUsesBuildingSurface,m_Interior};
     if(!TryMoveCharacter(location,x,y,nearby)) return false;
-    if(location.interior.model!=m_Interior.model) m_LocationTimer=0.f;
+    if(location.interior.model!=m_Interior.model) m_BagSiteCheckTimer=0.f;
     m_PlayerX=location.x;
     m_PlayerY=location.y;
     m_PlayerElevation=location.elevation;
@@ -2492,7 +2474,7 @@ void PrototypeWorld::InitializeBlockAlleys() {
         if((eligible[cell]&OpenGround) || m_AlleyLinks[cell]) m_BlockGround[cell]=1;
     // Placed street decorations previously belonged to the finished blocks.
     // Clear their placement mask too, so the empty pavement is traversable.
-    std::fill(m_StreetPropTiles.begin(),m_StreetPropTiles.end(),0);
+    std::vector<unsigned char>().swap(m_StreetPropTiles);
 }
 
 void PrototypeWorld::InitializeAlleySurfaces() {
@@ -3223,10 +3205,8 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
 				WorldToScreen(float(x),float(y),&sx,&sy);
 				if(fabsf(sx)>m_WindowWidth*0.5f+45 ||
 					fabsf(sy)>m_WindowHeight*0.5f+65) continue;
-				m_Renderer->SetObjectScale(sx,sy,PerspectiveScale(float(x),float(y)));
 				m_Renderer->DrawGroundShadow(sx+5.f,sy-55.f,35.f,13.f,0.46f);
 				m_Renderer->DrawSprite(12,0,sx+3.f,sy-56.f,38.f,41.f,0.78f);
-				m_Renderer->ResetObjectScale();
 			}
 	}
 	// Surface details are a separate pass so patches can cross cell seams.
@@ -3237,11 +3217,6 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
 			float sx, sy;
 			WorldToScreen(static_cast<float>(x),static_cast<float>(y),&sx,&sy);
 			if (fabsf(sx)>m_WindowWidth*0.5f+40 || fabsf(sy)>m_WindowHeight*0.5f+24) continue;
-			struct TileScaleGuard {
-                Renderer* renderer;
-                ~TileScaleGuard() { renderer->ResetObjectScale(); }
-            } guard{m_Renderer};
-            m_Renderer->SetObjectScale(sx,sy,PerspectiveScale(float(x),float(y)));
             const Terrain terrain=GetTerrain(x,y);
             const float n=Noise(x,y,310);
             if(terrain==Terrain::Bridge)
@@ -3969,7 +3944,7 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
     if(m_Renderer->HasPhotoAssets())
     {
         if(abs(x)>kWorldExtent || abs(y)>kWorldExtent ||
-           !m_StreetPropTiles[(y+kWorldExtent)*kWorldSide+x+kWorldExtent]) return;
+           !HasPlacedStreetProp((y+kWorldExtent)*kWorldSide+x+kWorldExtent)) return;
         StreetPropSpec prop;
         if(!StreetPropAt(x,y,&prop)) return;
         if(m_Renderer->HasFutureProps() && prop.futureKind>=0) {

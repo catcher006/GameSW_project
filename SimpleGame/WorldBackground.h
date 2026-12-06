@@ -1,5 +1,4 @@
 #pragma once
-#include "BackgroundRenderer.h"
 #include "AssetDevelopment.h"
 #include "JunctionGround.h"
 #include <cstdint>

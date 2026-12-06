@@ -22,7 +22,6 @@ inline Frame LightFrame(Point direction) {
         eye.z*right.x-eye.x*right.z,eye.x*right.y-eye.y*right.x};
     return {right,up,eye};
 }
-inline Frame Sun() { return LightFrame({-.6f,.8f,1.f}); }
 inline std::array<float,16> ClipMatrix(Frame f,Point center,float halfWidth,float halfHeight,float depth) {
     // Column-major OpenGL matrix, with points nearer the eye at smaller depth.
     return {{f.right.x/halfWidth,f.up.x/halfHeight,-f.eye.x/depth,0,

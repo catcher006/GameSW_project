@@ -17,16 +17,11 @@ enum class ActorType
 class Actor
 {
 public:
-	Actor(ActorId id, ActorType type, float worldX, float worldY, int renderLayer);
-	virtual ~Actor() = default;
+	Actor(ActorType type, float worldX, float worldY);
 
-	virtual void Update(float deltaTime);
-
-	ActorId GetId() const;
 	ActorType GetType() const;
 	float GetWorldX() const;
 	float GetWorldY() const;
-	int GetRenderLayer() const;
 	bool IsEnabled() const;
 	bool IsActive() const;
 
@@ -35,11 +30,9 @@ public:
 	void SetActive(bool active);
 
 private:
-	ActorId m_Id;
 	ActorType m_Type;
 	float m_WorldX;
 	float m_WorldY;
-	int m_RenderLayer;
 	bool m_Enabled = true;
 	bool m_Active = false;
 };
