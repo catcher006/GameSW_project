@@ -187,6 +187,7 @@
     <ClInclude Include="UrbanPlanning.h" />
     <ClInclude Include="SceneGraph.h" />
     <ClInclude Include="PlayerAnimation.h" />
+    <ClInclude Include="PlayerWeapons.h" />
     <ClInclude Include="PrototypeWorld.h" />
     <ClInclude Include="ItemArt.h" />
     <ClInclude Include="Renderer.h" />

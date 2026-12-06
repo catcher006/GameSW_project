@@ -24,9 +24,9 @@ struct WorldExplorationTests
     static void CheckReload() {
         PrototypeWorld world(nullptr,1280,720,20260915u);
         // Start with a partial magazine and too few spare rounds to fill it.
-        world.m_HasGun=true;
-        world.m_Ammo=2;
-        world.m_AmmoReserve=3;
+        world.m_Weapons.hasGun=true;
+        world.m_Weapons.ammo=2;
+        world.m_Weapons.reserve=3;
         world.Reload();
         assert(world.GetEquipmentText().find(L"2 / 3")!=std::wstring::npos);
         assert(world.GetEquipmentText().find(L"장전 중")!=std::wstring::npos);
@@ -911,7 +911,7 @@ struct WorldExplorationTests
         w->BlockSupplyGuard();
         assert(remote->state==State::Recovering);
 
-        w->m_HasKnife=true;
+        w->m_Weapons.hasKnife=true;
         const float stamina=w->m_Stamina;
         w->MeleeAttack();
         assert(w->m_Stamina<stamina && remote->state==State::Recovering && remote->target==PrototypeWorld::PlayerTarget);
@@ -920,7 +920,7 @@ struct WorldExplorationTests
         w->m_PlayerX=cache->GetWorldX(); w->m_PlayerY=cache->GetWorldY();
         w->m_SceneGraph.Cull(w->m_PlayerX,w->m_PlayerY,16,1);
         w->Pickup();
-        assert(w->m_HasGun);
+        assert(w->m_Weapons.hasGun);
 
         auto visitShop=[&](int site) {
             w->m_Interior={};

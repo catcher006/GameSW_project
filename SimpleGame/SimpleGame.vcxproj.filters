@@ -39,6 +39,9 @@
     <ClInclude Include="SceneGraph.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="PlayerWeapons.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="PrototypeWorld.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>

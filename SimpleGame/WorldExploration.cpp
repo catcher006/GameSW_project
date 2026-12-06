@@ -2164,10 +2164,10 @@ void PrototypeWorld::ShowResources()
         }
         m_BagItems.push_back({i,m_Resources[i],stored,action});
     }
-    if(m_HasKnife) m_BagItems.push_back({ItemArt::Knife,1,0,L"근접 공격"});
-    if(m_HasGun) {
-        m_BagItems.push_back({ItemArt::Pistol,m_Ammo,0,L"사격"});
-        m_BagItems.push_back({ItemArt::Ammo,m_AmmoReserve,0,L"장전"});
+    if(m_Weapons.hasKnife) m_BagItems.push_back({ItemArt::Knife,1,0,L"근접 공격"});
+    if(m_Weapons.hasGun) {
+        m_BagItems.push_back({ItemArt::Pistol,m_Weapons.ammo,0,L"사격"});
+        m_BagItems.push_back({ItemArt::Ammo,m_Weapons.reserve,0,L"장전"});
     }
     if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,L"현장 채집"});
     if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,L"암반 채굴"});

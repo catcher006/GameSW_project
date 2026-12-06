@@ -49,8 +49,8 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
     bool retired=true;
     a(m_PlayerX,m_PlayerY,m_PlayerFloor,m_PlayerElevation,m_PlayerUsesBuildingSurface,m_PlayerFacing,
       m_Health,m_Stamina,m_Thirst,m_Contamination,m_ExerciseDistance,m_CombatExperience,m_SurvivalExperience,
-      m_CombatLevel,m_SurvivalLevel,m_Ammo,m_AmmoReserve,m_WeaponUpgradeLevel,m_HasKnife,m_HasGun,
-      m_Reloading,m_ReloadRemaining,unusedHealth,unusedCooldown,retired,m_NpcConversationCount,
+      m_CombatLevel,m_SurvivalLevel,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.upgradeLevel,m_Weapons.hasKnife,m_Weapons.hasGun,
+      m_Weapons.reloading,m_Weapons.reloadRemaining,unusedHealth,unusedCooldown,retired,m_NpcConversationCount,
       m_WorldSeconds,m_GatherReadyAt,m_HasGatheringTool,m_CrateWorkshop,m_PublicKnowledge,m_PlayerDiscovery,
       m_KnowsMorse,m_KnowsEnglish,m_RadioCount,m_MorseCount,m_JournalIndex);
     auto target=[&](InteriorTarget& t) {

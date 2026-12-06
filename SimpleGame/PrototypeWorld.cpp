@@ -539,20 +539,8 @@ void PrototypeWorld::Update(float deltaTime)
         if(m_BagOpen && CurrentWorkSite()!=m_BagSite) ShowResources();
     }
 
-	if (m_Reloading)
-	{
-		m_ReloadRemaining -= deltaTime;
-
-		if (m_ReloadRemaining <= 0.f)
-		{
-			const int neededAmmo = 6 - m_Ammo;
-			const int loadedAmmo = m_AmmoReserve < neededAmmo ? m_AmmoReserve : neededAmmo;
-			m_Ammo += loadedAmmo;
-			m_AmmoReserve -= loadedAmmo;
-			m_Reloading = false;
-			SetDialogue("[장전 완료] 전투 경험치가 높을수록 장전 시간이 짧아집니다.");
-		}
-	}
+	if (m_Weapons.FinishReload(deltaTime))
+		SetDialogue("[장전 완료] 전투 경험치가 높을수록 장전 시간이 짧아집니다.");
 
 }
 
@@ -748,7 +736,7 @@ void PrototypeWorld::QuickCollect()
         Pickup();
         return;
     }
-    if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_HasGun) || FindNearbyItem()>=0)) {
+    if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_Weapons.hasGun) || FindNearbyItem()>=0)) {
         Pickup();
         return;
     }
@@ -776,21 +764,21 @@ void PrototypeWorld::Pickup()
         return;
     }
 	if(m_Interior.model>=0) return;
-	if (IsNearEquipmentCache() && (!m_HasGun || FindNearbyItem()<0))
+	if (IsNearEquipmentCache() && (!m_Weapons.hasGun || FindNearbyItem()<0))
 	{
-		if (!m_HasKnife)
+		if (!m_Weapons.hasKnife)
 		{
-			m_HasKnife = true;
+			m_Weapons.hasKnife = true;
 			SetDialogue("[폐허 장비함] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
             m_FeedbackItem=ItemArt::Knife;
 			return;
 		}
 
-		if (!m_HasGun)
+		if (!m_Weapons.hasGun)
 		{
-			m_HasGun = true;
-			m_Ammo = 6;
-			m_AmmoReserve = 18;
+			m_Weapons.hasGun = true;
+			m_Weapons.ammo = PlayerWeapons::MagazineSize;
+			m_Weapons.reserve = 18;
 			SetDialogue("[폐허 장비함] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
             m_FeedbackItem=ItemArt::Pistol;
 			return;
@@ -835,7 +823,7 @@ void PrototypeWorld::Pickup()
 		SetDialogue("[파밍] 의료 키트를 사용했습니다. 체력이 회복되었습니다.");
 		break;
 	case ItemType::WeaponUpgrade:
-		++m_WeaponUpgradeLevel;
+		++m_Weapons.upgradeLevel;
 		AddCombatExperience(25.f);
 		SetDialogue("[파밍] 무기 강화 부품을 장착했습니다. 공격력이 증가했습니다.");
 		break;
@@ -850,19 +838,19 @@ void PrototypeWorld::Pickup()
 void PrototypeWorld::MeleeAttack()
 {
 	const int guard=NearestGuard(2.8f);
-	if (!m_HasKnife || m_Stamina < 14.f || guard<0)
+	if (!m_Weapons.hasKnife || m_Stamina < 14.f || guard<0)
 	{
 		SetDialogue("[전투] 칼을 준비하고 시야 안의 경비 기계에 접근하세요.");
 		return;
 	}
 
 	m_Stamina -= 14.f;
-	InterruptGuard(guard,24.f + m_WeaponUpgradeLevel * 7.f);
+	InterruptGuard(guard,24.f + m_Weapons.upgradeLevel * 7.f);
 }
 
 void PrototypeWorld::RangedAttack()
 {
-	if (!m_HasGun || m_Reloading || m_Ammo <= 0)
+	if (!m_Weapons.CanFire())
 	{
 		SetDialogue("[전투] 권총과 장전된 탄약이 필요합니다.");
 		return;
@@ -875,13 +863,13 @@ void PrototypeWorld::RangedAttack()
 		return;
 	}
 
-	--m_Ammo;
+	--m_Weapons.ammo;
 	const float accuracy = fminf(0.92f, 0.58f + m_CombatLevel * 0.07f);
-	const bool hit = Noise(static_cast<int>(m_PlayerX * 10.f), static_cast<int>(m_PlayerY * 10.f), m_Ammo + m_CombatLevel * 31) < accuracy;
+	const bool hit = Noise(static_cast<int>(m_PlayerX * 10.f), static_cast<int>(m_PlayerY * 10.f), m_Weapons.ammo + m_CombatLevel * 31) < accuracy;
 
 	if (hit)
 	{
-		InterruptGuard(guard,18.f + m_CombatLevel * 4.f + m_WeaponUpgradeLevel * 6.f);
+		InterruptGuard(guard,18.f + m_CombatLevel * 4.f + m_Weapons.upgradeLevel * 6.f);
 	}
 	else
 	{
@@ -891,14 +879,12 @@ void PrototypeWorld::RangedAttack()
 
 void PrototypeWorld::Reload()
 {
-	if (!m_HasGun || m_Reloading || m_AmmoReserve <= 0 || m_Ammo >= 6)
+	if (!m_Weapons.StartReload(m_CombatLevel))
 	{
 		SetDialogue("[장전] 장전할 수 없습니다.");
 		return;
 	}
 
-	m_Reloading = true;
-	m_ReloadRemaining = fmaxf(0.45f, 1.65f - (m_CombatLevel - 1) * 0.16f);
 	SetDialogue("[장전] 탄창을 교체합니다.");
 }
 
@@ -1014,7 +1000,7 @@ void PrototypeWorld::DrawLevelObject(int kind, int index, float elapsedSeconds)
         const auto& rgb=colors[int(m_Loot[index].type)];
         m_Renderer->DrawRect(sx,sy+size*.28f,size*.60f,size*.52f,rgb[0],rgb[1],rgb[2]);
     }
-    if(!cache || !m_HasGun) {
+    if(!cache || !m_Weapons.hasGun) {
         const float x=sx,y=sy+size+6.f+std::sin(elapsedSeconds*2.f)*.7f;
         m_Renderer->DrawDiamond(x,y,7.f,9.f,.08f,.06f,.03f);
         m_Renderer->DrawDiamond(x,y,4.f,6.f,1.f,.82f,.36f);
@@ -3672,14 +3658,14 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
         strike=strike || guard.state==GuardState::Windup;
     }
     const auto prompt=GetInteractionPrompt();
-    const std::array<int,8> state={{m_HasGun,m_HasKnife,m_Ammo,m_AmmoReserve,m_Reloading,
+    const std::array<int,8> state={{m_Weapons.hasGun,m_Weapons.hasKnife,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.reloading,
         strike?2:warning?1:0,m_Interior.model>=0,m_PlayerFloor}};
     if(!m_EquipmentLabel.empty() && state==m_EquipmentState && prompt==m_EquipmentPrompt)
         return m_EquipmentLabel;
     m_EquipmentState=state;
     m_EquipmentPrompt=prompt;
-	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
-	if(m_Reloading) text+=L" · 장전 중";
+	std::wstring text=m_Weapons.hasGun?L"권총  "+std::to_wstring(m_Weapons.ammo)+L" / "+std::to_wstring(m_Weapons.reserve):(m_Weapons.hasKnife?L"전투 칼":L"맨손");
+	if(m_Weapons.reloading) text+=L" · 장전 중";
     if(strike) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
     else if(warning) text+=L"\n경비 구역 · 거리를 벌리세요";
 	if(m_Interior.model>=0) {

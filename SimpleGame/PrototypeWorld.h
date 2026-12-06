@@ -2,6 +2,7 @@
 #include "WorldLayout.h"
 #include "DayLighting.h"
 #include "PlayerAnimation.h"
+#include "PlayerWeapons.h"
 
 #include <array>
 #include <cstdint>
@@ -544,13 +545,7 @@ private:
 	float m_SurvivalExperience = 0.f;
 	int m_CombatLevel = 1;
 	int m_SurvivalLevel = 1;
-	int m_Ammo = 0;
-	int m_AmmoReserve = 0;
-	int m_WeaponUpgradeLevel = 0;
-	bool m_HasKnife = false;
-	bool m_HasGun = false;
-	bool m_Reloading = false;
-	float m_ReloadRemaining = 0.f;
+	PlayerWeapons m_Weapons;
 	bool m_MoveLeft = false;
 	bool m_MoveRight = false;
 	bool m_MoveUp = false;
