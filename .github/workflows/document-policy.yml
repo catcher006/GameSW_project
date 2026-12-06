@@ -10,3 +10,11 @@ jobs:
           python-version: '3.12'
       - run: python tools/validate_docs.py --staged
       - run: python tests/test_document_policy.py
+      - run: python tests/test_validation.py
+      - name: Check headless geometry and material rules
+        shell: bash
+        run: |
+          for test in BackgroundDataTests JunctionGroundTests; do
+            c++ -std=c++14 -O2 "tests/$test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done

@@ -177,6 +177,16 @@ struct RendererAssetTests {
         glDeleteTextures(1,&color);glDeleteFramebuffers(1,&target);assert(glGetError()==GL_NO_ERROR);
         return pixels;
     }
+    static bool LoadHouseCandidate(const char* path) {
+        ModularBuildings::Model candidate;std::string error;
+        std::ifstream source(path,std::ios::binary);
+        if(!ModularBuildings::Load(source,candidate,&error)) {
+            std::cerr<<"House candidate: "<<error<<std::endl;return false;
+        }
+        candidate.source=path;
+        *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
+        return true;
+    }
     static void LoadCandidateLibrary(const char* directory) {
         unsigned triangles=0;
         for(int id=0;id<ModularBuildings::Count;++id) {
@@ -1369,20 +1379,24 @@ struct WorldExplorationTests {
             if(dx*dx+dy*dy<best) {best=dx*dx+dy*dy;nearest=&lot;}
         }
         assert(nearest);
-        world.m_PlayerX=world.m_CameraX=float(nearest->x+nearest->facingX*(nearest->roadDistance-1));
-        world.m_PlayerY=world.m_CameraY=float(nearest->y+nearest->facingY*(nearest->roadDistance-1));
-        world.SyncSceneActors();world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+        Position(world,float(nearest->x+nearest->facingX*(nearest->roadDistance-1)),float(nearest->y+nearest->facingY*(nearest->roadDistance-1)),1);
     }
 
-    static void CheckInteriorFrame(PrototypeWorld& world,Renderer& renderer,const char* capturePrefix,int level) {
+    static void CheckInteriorFrame(PrototypeWorld& world,Renderer& renderer,const char* capturePrefix,int level,bool profile=false) {
         using namespace ModularBuildings;
         const float zoom=WorldContent::SceneZoom(captureWidth,captureHeight,level);
         renderer.SetViewZoom(zoom);
         world.Resize(int(std::lround(renderer.ViewWidth())),int(std::lround(renderer.ViewHeight())));
-        auto draw=[&]() {
+        auto draw=[&](const char* stage,int model) {
+            const double start=profile?glfwGetTime():0.;
             world.Render(2.f);
             glFinish();
             assert(GlDiagnostics::Error("world-interior.frame")==GL_NO_ERROR);
+            if(profile) {
+                const auto pos=world.GetFrameProfilePositions();
+                std::cout<<"SCENE "<<stage<<" "<<model<<" "<<(glfwGetTime()-start)*1000.
+                         <<" "<<pos[2]<<" "<<pos[3]<<std::endl;
+            }
             return ReadFramePixels();
         };
         auto check=[&](int x,int y,int facingX,int facingY,int model,int index,bool facility) {
@@ -1397,7 +1411,15 @@ struct WorldExplorationTests {
             if(target.model!=model || target.index!=index || target.facility!=facility) return false;
             world.SyncSceneActors();
             world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,world.ActiveChunkRadius());
-            const auto outdoor=draw();
+            const auto outdoor=draw("first-view",model);
+            if(profile) {
+                const auto pos=world.GetFrameProfilePositions();
+                Position(world,int(world.m_Cities.size())-1);
+                world.Render(2.f);glFinish();
+                // The doorway fixture places the camera at the player's position.
+                Position(world,pos[0],pos[1],world.ActiveChunkRadius());
+                draw("return-view",model);
+            }
             const auto outsideStats=renderer.ModelStats();
             const auto positions=world.GetFrameProfilePositions();
             world.Interact();
@@ -1407,11 +1429,11 @@ struct WorldExplorationTests {
             world.AdvanceDoors(.10f);
             const float progress=world.DoorProgress(facility,index);
             assert(progress>0.f && progress<1.f);
-            const auto moving=draw();
+            const auto moving=draw("door-moving",model);
             const auto movingStats=renderer.ModelStats();
             for(int i=0;i<40;++i) world.AdvanceDoors(.05f);
             assert(world.DoorProgress(facility,index)==1.f);
-            const auto opened=draw();
+            const auto opened=draw("door-open",model);
             const auto openedStats=renderer.ModelStats();
             const auto& asset=*Get(model);
             assert(moving!=outdoor && moving!=opened && opened!=outdoor);
@@ -1439,7 +1461,7 @@ struct WorldExplorationTests {
             };
             auto captureFloor=[&](int floor) {
                 assert(world.m_Interior.model==model && world.m_PlayerFloor==floor);
-                const auto frame=draw();
+                const auto frame=draw("interior-floor",model);
                 Visibility visibility;
                 visibility.activeFloor=floor;
                 visibility.hideRoof=true;
@@ -1493,7 +1515,7 @@ struct WorldExplorationTests {
             assert(!world.IsInteriorDoorOpen(facility,index));
             for(int i=0;i<40;++i) world.AdvanceDoors(.05f);
             assert(world.DoorProgress(facility,index)==0.f);
-            draw();
+            draw("exit",model);
             assert(renderer.ModelStats().models>0 && renderer.ModelStats().hiddenParts>=HiddenRenderedParts(asset,{}));
             return true;
         };
@@ -1513,9 +1535,26 @@ struct WorldExplorationTests {
         }
         assert(residence && shop && workshop);
         std::cout<<"PASS: hinge, sliding and shutter frames preserve geometry during motion; outdoor map and floor-specific cutaways persist\n";
+        if(profile) {
+            int most=0;
+            float centerX=0.f,centerY=0.f;
+            for(const auto& center:world.m_Residents) {
+                int count=0;
+                for(const auto& npc:world.m_Residents)
+                    if(std::hypot(npc.worldX-center.worldX,npc.worldY-center.worldY)<=8.f) ++count;
+                if(count<=most) continue;
+                most=count;
+                centerX=center.worldX;
+                centerY=center.worldY;
+            }
+            assert(most>1 && world.m_Interior.model<0);
+            Position(world,centerX,centerY,world.ActiveChunkRadius());
+            std::cout<<"DENSE_RESIDENTS "<<most<<std::endl;
+            for(int i=0;i<61;++i) draw(i?"dense-steady":"dense-first",-1);
+        }
     }
     static void CaptureBuildingLightingMaps(PrototypeWorld& world,Renderer& renderer,const char* prefix,bool effects=true) {
-        assert(world.m_WorldSeed==20260915u);
+        assert(world.GetWorldSeed()==20260915u);
         RendererAssetTests::SetBuildingLighting(renderer,effects,effects);
         for(int id:{0,7,35,36,34}) {
             bool found=false;
@@ -1547,7 +1586,7 @@ struct WorldExplorationTests {
                     const std::string path=std::string(prefix)+"-"+ModularBuildings::DefinitionAt(id).slug+
                         (hour<18.f?"-day.bmp":"-night.bmp");
                     assert(SaveFrameBitmap(path.c_str(),pixels));
-                    std::cout<<"LIGHTING_MAP seed="<<world.m_WorldSeed<<" model="<<id<<" site="<<site.x<<','<<site.y
+                    std::cout<<"LIGHTING_MAP seed="<<world.GetWorldSeed()<<" model="<<id<<" site="<<site.x<<','<<site.y
                         <<" camera="<<world.m_CameraX<<','<<world.m_CameraY<<" player="<<world.m_PlayerX<<','<<world.m_PlayerY
                         <<" hour="<<hour<<" render_time=2 effects="<<effects<<" pixels_per_metre="<<WorldContent::kPixelsPerMetre
                         <<" framebuffer="<<captureWidth<<'x'<<captureHeight<<'\n';
@@ -1600,7 +1639,7 @@ struct WorldExplorationTests {
         unsigned facilities[ModularBuildings::Count]={},ordinary[ModularBuildings::Count]={};
         for(const auto& site:world.m_Facilities) {const int id=ModularBuildings::ForFacility(site.type);if(id>=0)++facilities[id];}
         for(const auto& site:world.m_Buildings) {const int id=site.model;if(id>=0)++ordinary[ModularBuildings::SourceModel(id)];}
-        std::cout<<"MODEL_COUNTS seed "<<world.m_WorldSeed<<" (facility,ordinary):";
+        std::cout<<"MODEL_COUNTS seed "<<world.GetWorldSeed()<<" (facility,ordinary):";
         for(int type=0;type<WorldContent::kSiteTypeCount;++type) {
             const int id=ModularBuildings::ForFacility(type);
             assert((facilities[id]>0)==WorldContent::SiteAvailable(type,world.m_Layout));
@@ -1936,9 +1975,7 @@ struct WorldExplorationTests {
         CheckMetricScale(world,renderer,true,provinceMode?"province-world":nullptr);
         assert(boundaryCell>=0);
         const float x=float(boundaryCell%side-extent),y=float(boundaryCell/side-extent);
-        world.m_CameraX=world.m_PlayerX=x;
-        world.m_CameraY=world.m_PlayerY=y;
-        world.SyncSceneActors();world.m_SceneGraph.Cull(x,y,16,world.ActiveChunkRadius());
+        Position(world,x,y,world.ActiveChunkRadius());
         world.Render(2.f);glFinish();
         assert(glGetError()==GL_NO_ERROR && world.CanWalk(x,y));
         assert(SaveFrameBitmap((prefix+"-city-link.bmp").c_str(),ReadFramePixels()));
@@ -2376,7 +2413,7 @@ struct WorldExplorationTests {
                 a.architectureSeed==b.architectureSeed && a.developmentStage==b.developmentStage);
         }
         std::ofstream metrics("../Release/junction-pilot-metrics.json");
-        metrics<<"{\"seed\":"<<world.m_WorldSeed<<",\"x\":"<<place[0]<<",\"y\":"<<place[1]
+        metrics<<"{\"seed\":"<<world.GetWorldSeed()<<",\"x\":"<<place[0]<<",\"y\":"<<place[1]
             <<",\"halfTilesX\":"<<world.m_BackgroundPilotHalfX<<",\"halfTilesY\":"<<world.m_BackgroundPilotHalfY
             <<",\"triangles\":"<<referenceStats.triangles<<",\"pilotVertices\":"<<pilotVertices
             <<",\"changedPixels\":"<<changes<<",\"meanRenderMs\":"<<ms<<"}";
@@ -2386,10 +2423,7 @@ struct WorldExplorationTests {
     static void CheckDistrictBlock(PrototypeWorld& world,Renderer& renderer) {
         using Terrain=PrototypeWorld::Terrain;
         auto capture=[&](float x,float y,const char* path) {
-            world.m_PlayerX=world.m_CameraX=x;
-            world.m_PlayerY=world.m_CameraY=y;
-            world.SyncSceneActors();
-            world.m_SceneGraph.Cull(x,y,16,1);
+            Position(world,x,y,1);
             world.Render(1.f);glFinish();
             assert(glGetError()==GL_NO_ERROR);
             assert(renderer.WorldBackgroundStats().triangles>0);
@@ -2785,12 +2819,15 @@ struct WorldExplorationTests {
             <<fasciaTriangles<<" side triangles; deepest tread "<<flatTread-lowestTread
             <<"m, deepest visible side "<<deepestFascia<<"m, open recess and flush entrance\n";
     }
+    static void Position(PrototypeWorld& world,float x,float y,int activeRadius) {
+        world.m_PlayerX=world.m_CameraX=x;
+        world.m_PlayerY=world.m_CameraY=y;
+        world.SyncSceneActors();
+        world.m_SceneGraph.Cull(x,y,16,activeRadius);
+    }
     static void Position(PrototypeWorld& world,int city) {
         const auto& center=world.m_Cities[city];
-        world.m_PlayerX=world.m_CameraX=float(center.x);
-        world.m_PlayerY=world.m_CameraY=float(center.y);
-        world.SyncSceneActors();
-        world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+        Position(world,float(center.x),float(center.y),1);
     }
     static void PositionSite(PrototypeWorld& world,int type) {
         for(const auto& site:world.m_Facilities) {
@@ -2835,10 +2872,7 @@ struct WorldExplorationTests {
             <<" shape "<<selected->appearance<<std::endl;
     }
     static void PositionCoast(PrototypeWorld& world) {
-        world.m_PlayerX=world.m_CameraX=WorldContent::kCoastWest+6.f;
-        world.m_PlayerY=world.m_CameraY=225.f;
-        world.SyncSceneActors();
-        world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+        Position(world,WorldContent::kCoastWest+6.f,225.f,1);
     }
     static void PositionBridge(PrototypeWorld& world) {
         const auto& capital=world.m_Cities[0];
@@ -2871,10 +2905,7 @@ struct WorldExplorationTests {
             }
         std::cout<<"Bridge preview at "<<bestX<<","<<bestY
             <<" front "<<frontTiles<<" supports "<<supports<<std::endl;
-        world.m_PlayerX=world.m_CameraX=float(bestX);
-        world.m_PlayerY=world.m_CameraY=float(bestY);
-        world.SyncSceneActors();
-        world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+        Position(world,float(bestX),float(bestY),1);
     }
     static void PositionVehicleBridge(PrototypeWorld& world) {
         // The general preview can show a footbridge. These checks exercise carriageway paint and dry approaches.
@@ -2891,10 +2922,7 @@ struct WorldExplorationTests {
             if(d<distance) {distance=d;closest=&road;}
         }
         assert(closest);
-        world.m_PlayerX=world.m_CameraX=closest->x;
-        world.m_PlayerY=world.m_CameraY=closest->y;
-        world.SyncSceneActors();
-        world.m_SceneGraph.Cull(world.m_CameraX,world.m_CameraY,16,1);
+        Position(world,closest->x,closest->y,1);
     }
     static void CheckWorldBridgeFinish(PrototypeWorld& world,Renderer& renderer,bool rebuild=false) {
         using Terrain=PrototypeWorld::Terrain;
@@ -3537,9 +3565,9 @@ int main(int argc, char** argv) {
     if(buildingLighting) {captureWidth=1920;captureHeight=1440;}
     GlfwWindow context(captureWidth,captureHeight,"Render benchmark",false);
     GLFWwindow* window=context.Get();
-    if(!window) return 1;
+    if(!window) {std::cerr<<"Failed to create GLFW window"<<std::endl;return 1;}
     glewExperimental=GL_TRUE;
-    if(glewInit()!=GLEW_OK) return 1;
+    if(glewInit()!=GLEW_OK) {std::cerr<<"OpenGL loader unavailable"<<std::endl;return 1;}
     GlDiagnostics::Install();
     std::cout<<"OpenGL GPU: "<<glGetString(GL_RENDERER)<<std::endl;
     const auto startup=std::chrono::steady_clock::now();
@@ -3560,20 +3588,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     const bool closeDoorway=argc>=2 && std::strcmp(argv[1],"world-interior-close")==0;
-    if(closeDoorway || (argc>=2 && std::strcmp(argv[1],"world-interior")==0)) {
+    const bool profileInterior=argc==2 && std::strcmp(argv[1],"profile-interior")==0;
+    if(profileInterior || closeDoorway || (argc>=2 && std::strcmp(argv[1],"world-interior")==0)) {
         assert(argc<=4);
-        if(argc==4) {
-            ModularBuildings::Model candidate;std::string error;
-            std::ifstream source(argv[3],std::ios::binary);
-            if(!ModularBuildings::Load(source,candidate,&error)) {
-                std::cerr<<"House candidate: "<<error<<std::endl;return 3;
-            }
-            candidate.source=argv[3];
-            *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
-        }
+        if(argc==4 && !RendererAssetTests::LoadHouseCandidate(argv[3])) return 3;
         PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
         WorldExplorationTests::CheckInteriorFrame(world,renderer,argc>=3?argv[2]:nullptr,
-            closeDoorway?WorldContent::kClosestZoomLevel:WorldContent::kStreetZoomLevel);
+            closeDoorway?WorldContent::kClosestZoomLevel:WorldContent::kStreetZoomLevel,profileInterior);
         return 0;
     }
     if(argc>=3 && std::strcmp(argv[1],"street-view")==0) {
@@ -3605,15 +3626,7 @@ int main(int argc, char** argv) {
         WorldExplorationTests::CheckIndustrialMap(world,renderer);return 0;
     }
     if(argc>=2 && argc<=3 && std::strcmp(argv[1],"house-world")==0) {
-        if(argc==3) {
-            ModularBuildings::Model candidate;std::string error;
-            std::ifstream source(argv[2],std::ios::binary);
-            if(!ModularBuildings::Load(source,candidate,&error)) {
-                std::cerr<<"House candidate: "<<error<<std::endl;return 3;
-            }
-            candidate.source=argv[2];
-            *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
-        }
+        if(argc==3 && !RendererAssetTests::LoadHouseCandidate(argv[2])) return 3;
         PrototypeWorld world(&renderer,1280,720,20260915u);
         WorldExplorationTests::CheckLivingMap(world,renderer,60);return 0;
     }

@@ -5,6 +5,7 @@
 #include "../SimpleGame/FacilityArtRules.h"
 #include <cassert>
 #include <future>
+#include <process.h>
 #include <iostream>
 #include <sstream>
 
@@ -118,11 +119,10 @@ void CheckBinaryMaterials() {
     {auto bad=valid;bad.push_back('\0');rejected(bad);}
 }
 
-// Run last: BuildingInterior::Get caches layouts for the life of the process.
+// Run in its own process: model geometry and derived interior layouts share process lifetime.
 // This temporary model isolates the role flags from any authored house data.
 void CheckInteriorPartFlags() {
     using namespace ModularBuildings;
-    auto& target=*const_cast<Model*>(Get(0));Model original=std::move(target);
     Model fixture;fixture.version=2;fixture.materials.push_back(Material{});
     auto quad=[&](const char* name,unsigned role,bool collisionOnly,bool visualOnly,
                   Point a,Point b,Point c,Point d,Point normal) {
@@ -143,7 +143,7 @@ void CheckInteriorPartFlags() {
         {1,1,2.3f},{1,-1,2.3f},{1,0,0});
     quad("visual_floor",Floor,false,true,{-3,-1,2},{-2,-1,2},
         {-2,1,2},{-3,1,2},{0,0,1});
-    target=std::move(fixture);
+    *const_cast<Model*>(Get(0))=std::move(fixture);
     const auto* layout=BuildingInterior::Get(0);assert(layout);
     float height=.3f;
     assert(layout->TryMove(-1,0,.3f,height,1.f));
@@ -154,12 +154,16 @@ void CheckInteriorPartFlags() {
     Part fakeDoor;fakeDoor.floor=0;fakeDoor.role=Door;fakeDoor.visualOnly=true;
     fakeDoor.bounds.minimum={2,-5,.3f};fakeDoor.bounds.maximum={3,-4.6f,2.7f};
     assert(!IsOperableMainDoorPart(0,fakeDoor));
-    target=std::move(original);
 }
 
 }
 
-int main() {
+int main(int argc,char** argv) {
+    if(argc==2 && std::strcmp(argv[1],"--interior-flags")==0) {
+        CheckInteriorPartFlags();
+        return 0;
+    }
+    if(argc!=1) return 2;
     using namespace ModularBuildings;
     CheckConcurrentFirstUse();
     CheckBinaryMaterials();
@@ -309,7 +313,8 @@ int main() {
     std::cout<<"PASS: 40 authored models, "<<totalParts<<" named parts, "<<totalTriangles
         <<" triangles; bounds, rotations, role/floor cutaway, selective occlusion, "
         <<operableEntrances<<" operable main entrances and corrupt-file rejection\n";
-    CheckInteriorPartFlags();
+    const std::string program=std::string("\"")+argv[0]+"\"";
+    if(_spawnl(_P_WAIT,argv[0],program.c_str(),"--interior-flags",static_cast<char*>(nullptr))!=0) return 1;
     std::cout<<"PASS: visual-only parts do not create floor or obstacles; collision-only parts block movement\n";
 }
 

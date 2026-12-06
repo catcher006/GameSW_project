@@ -20,7 +20,8 @@ cl /nologo /EHsc /MD /O2 /std:c++14 /utf-8 /c SimpleGame\BackgroundRenderer.cpp 
 if errorlevel 1 exit /b 1
 cl /nologo /EHsc /MD /O2 /std:c++14 /utf-8 tools\camera-preview\CameraPreview.cpp Release\BackgroundRenderer-preview.obj /FoRelease\CameraPreview.obj /FeRelease\%cameraPreviewFile% /link /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
-if not exist Release\glew32.dll if exist Debug\glew32.dll copy /y Debug\glew32.dll Release\glew32.dll >nul
+copy /y SimpleGame\Dependencies\Win32\glew32.dll Release\glew32.dll >nul
+if errorlevel 1 exit /b 1
 copy /y SimpleGame\Dependencies\GLFW\Win32\glfw3.dll Release\glfw3.dll >nul
 if errorlevel 1 exit /b 1
 if not exist Release\glew32.dll exit /b 1

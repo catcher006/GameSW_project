@@ -21,6 +21,24 @@ using WorldContent::TypeId;
 
 struct WorldExplorationTests
 {
+    static void CheckReload() {
+        PrototypeWorld world(nullptr,1280,720,20260915u);
+        // Start with a partial magazine and too few spare rounds to fill it.
+        world.m_HasGun=true;
+        world.m_Ammo=2;
+        world.m_AmmoReserve=3;
+        world.Reload();
+        assert(world.GetEquipmentText().find(L"2 / 3")!=std::wstring::npos);
+        assert(world.GetEquipmentText().find(L"장전 중")!=std::wstring::npos);
+        world.RangedAttack();
+        assert(world.GetEquipmentText().find(L"2 / 3")!=std::wstring::npos);
+        for(int i=0;i<120;++i) world.Update(1.f/60.f);
+        assert(world.GetEquipmentText().find(L"5 / 0")!=std::wstring::npos);
+        assert(world.GetEquipmentText().find(L"장전 중")==std::wstring::npos);
+        world.Reload();
+        assert(world.GetEquipmentText().find(L"장전 중")==std::wstring::npos);
+        std::cout<<"PASS: partial reload completes, firing is blocked during reload, empty reserve stays empty\n";
+    }
     static void RemovePopulationFlag(std::string& data) {
         const auto start=data.find(' ',data.find(' ')+1)+1;
         assert(data.at(start)=='0' || data.at(start)=='1');
@@ -1996,6 +2014,9 @@ int main(int argc,char** argv) {
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    if(argc==2 && std::strcmp(argv[1],"--combat-reload")==0) {
+        WorldExplorationTests::CheckReload();return 0;
+    }
     if((argc==2 || argc==3) && std::strcmp(argv[1],"--resident-day")==0) {
         WorldExplorationTests::CheckAutonomousLife(argc==3?std::stoi(argv[2]):600);
         return 0;
