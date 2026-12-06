@@ -525,6 +525,9 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
         map->terrainJson=terrain.str();
     }
     map->featureMetadata=std::move(features);
+    // The immutable address and terrain summaries now own everything used by later publications.
+    std::vector<Terrain>().swap(map->terrain);
+    std::vector<unsigned char>().swap(map->roads);
 }
 
 struct PrototypeWorld::MonitoringPublisher {

@@ -10,4 +10,6 @@ if errorlevel 1 exit /b 1
 rem Satisfy MSBuild's output timestamp when changed inputs yield identical pixels.
 set "bundle=%~3\Assets\Background\materials-v1.pack"
 copy /b "%bundle%"+,, "%bundle%" >nul
+if errorlevel 1 exit /b 1
+if /i "%~4"=="--buildings" "%~2\BackgroundMaterialBaker.exe" "%~1" "%~3\Assets\Models\Materials\building-pbr-v1.pack" --buildings
 exit /b %errorlevel%

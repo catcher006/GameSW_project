@@ -4,6 +4,7 @@
 #include "ScreenScale.h"
 #include "PlayerAnimation.h"
 #include "AssetCache.h"
+#include "BackgroundMaterialPack.h"
 #include "BuildingDoors.h"
 #include "WorldLayout.h"
 
@@ -23,7 +24,6 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -537,13 +537,7 @@ bool Renderer::LoadPhotoAssets()
             m_AddressBase.resize(256*256*4);
             for(int y=0;y<256;++y) for(int x=0;x<256;++x)
                 std::memcpy(&m_AddressBase[(y*256+x)*4],&bytes[(size_t(y*4)*side+x*4)*4],4);
-            glGenTextures(1,&m_AddressTextureArray);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressTextureArray);
-            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,256,256,256,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-            glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
+
         }
         if(fourCellAtlas)
         {
@@ -600,7 +594,6 @@ bool Renderer::LoadPhotoAssets()
     if(loaded) {m_PlayerAnimationReady=LoadPlayerAnimation();m_FuturePropsReady=LoadFutureProps();}
     if(!loaded)
     {
-        glDeleteTextures(1,&m_AddressTextureArray); m_AddressTextureArray=0;
         glDeleteTextures(1,&m_PhotoTextureArray);
         m_PhotoTextureArray=0;
         glDeleteTextures(1,&m_SpriteTextureArray); m_SpriteTextureArray=0;
@@ -667,7 +660,7 @@ void Renderer::DeleteGraphicsResources()
 
     if(m_PlayerTextureArray!=0) glDeleteTextures(1,&m_PlayerTextureArray);
     if(m_FuturePropTextureArray!=0) glDeleteTextures(1,&m_FuturePropTextureArray);
-    if(m_AddressTextureArray!=0) glDeleteTextures(1,&m_AddressTextureArray);
+    glDeleteTextures(GLsizei(m_AddressPages.size()),m_AddressPages.data());
     if(m_PhotoTextureArray!=0) glDeleteTextures(1,&m_PhotoTextureArray);
     if(m_LandCoverTexture!=0) glDeleteTextures(1,&m_LandCoverTexture);
     if(m_SpriteTextureArray!=0) glDeleteTextures(1,&m_SpriteTextureArray);
@@ -722,11 +715,6 @@ void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,f
             GetModuleFileNameW(nullptr,module,MAX_PATH);
             const std::wstring path(module);
             config.assetRoot=path.substr(0,path.find_last_of(L"\\\\/"));
-            const std::wstring shaderDir=config.assetRoot+L"/Shaders";
-            // Windows file streams open narrow paths in the active ANSI code page.
-            char narrow[MAX_PATH]={};
-            if(WideCharToMultiByte(CP_ACP,0,shaderDir.c_str(),-1,narrow,MAX_PATH,nullptr,nullptr))
-                config.shaderDirectory=narrow;
         }
         m_WorldBackground.reset(new Background::BackgroundRenderer());
         m_WorldBackground->Initialize(m_WindowSizeX,m_WindowSizeY,config);
@@ -887,78 +875,43 @@ void Renderer::EndFrame()
 void Renderer::PrepareBuildingMaterials()
 {
     if(m_BuildingAlbedoTexture) return;
-    struct ImageRuntime {
-        ULONG_PTR token=0;
-        ImageRuntime() {Gdiplus::GdiplusStartupInput input;
-            if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)
-                throw std::runtime_error("Building material image decoder unavailable");}
-        ~ImageRuntime() {if(token)Gdiplus::GdiplusShutdown(token);}
-    } imageRuntime;
-    const wchar_t* families[]={L"",L"concrete",L"painted_metal",L"brick",L"wood",L"roof",L"stone",L"bare_metal",L"gravel"};
-    wchar_t executable[MAX_PATH]={};GetModuleFileNameW(nullptr,executable,MAX_PATH);
-    std::wstring executableDir=executable;const auto slash=executableDir.find_last_of(L"\\/");
-    if(slash!=std::wstring::npos)executableDir.resize(slash+1);
-    const std::wstring roots[]={executableDir+L"Assets/Models/Materials/",L"Assets/Models/Materials/",
-        L"SimpleGame/Assets/Models/Materials/",executableDir+L"../SimpleGame/Assets/Models/Materials/"};
-    constexpr int side=1024,layers=9;
-    std::array<float,256> linear={};
-    for(int value=0;value<256;++value) {
-        const float x=value/255.f;linear[value]=x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);
-    }
-    // Decode all layers before allocating GPU resources, so a damaged asset
-    // cannot leave a partially initialized texture array marked as ready.
-    std::array<std::vector<unsigned char>,layers> albedo,surface;
-    for(int layer=0;layer<layers;++layer) {
-        for(int map=0;map<2;++map) {
-            auto& pixels=map?surface[layer]:albedo[layer];pixels.resize(side*side*4);
-            if(layer==0) {
-                for(size_t i=0;i<pixels.size();i+=4) {
-                    pixels[i]=map?128:255;pixels[i+1]=map?128:255;
-                    pixels[i+2]=map?128:255;pixels[i+3]=255;
-                }
-                continue;
-            }
-            std::unique_ptr<Gdiplus::Bitmap> bitmap;
-            for(const auto& root:roots) {
-                auto candidate=std::make_unique<Gdiplus::Bitmap>((root+families[layer]+(map?L"/normal_roughness.png":L"/basecolor.png")).c_str());
-                if(candidate->GetLastStatus()==Gdiplus::Ok) {bitmap=std::move(candidate);break;}
-            }
-            if(!bitmap || bitmap->GetWidth()!=side || bitmap->GetHeight()!=side)
-                throw std::runtime_error("Building PBR material missing or not 1024 square: layer "+std::to_string(layer));
-            Gdiplus::BitmapData data={};Gdiplus::Rect rect(0,0,side,side);
-            if(bitmap->LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&data)!=Gdiplus::Ok)
-                throw std::runtime_error("Building PBR material decode failed");
-            for(int y=0;y<side;++y) {
-                const auto* source=static_cast<unsigned char*>(data.Scan0)+y*data.Stride;
-                // LFBM v2 UV0 uses the same top-left image convention as GLB.
-                auto* destination=pixels.data()+y*side*4;
-                for(int x=0;x<side;++x) {
-                    destination[4*x]=source[4*x+2];destination[4*x+1]=source[4*x+1];
-                    destination[4*x+2]=source[4*x];destination[4*x+3]=source[4*x+3];
-                }
-            }
-            bitmap->UnlockBits(&data);
-        }
-        double means[4]={};
-        for(size_t p=0;p<albedo[layer].size();p+=4) {
-            for(int c=0;c<3;++c)means[c]+=linear[albedo[layer][p+c]];
-            means[3]+=surface[layer][p+2]/255.0;
-        }
-        for(int c=0;c<4;++c)m_BuildingTextureMeans[layer*4+c]=float(means[c]/(side*side));
-    }
+    namespace Pack=BuildingMaterialPack;
+    std::wstring exe(32768,L'\0');
+    const auto n=GetModuleFileNameW(nullptr,&exe[0],DWORD(exe.size()));
+    if(!n || n>=exe.size()) throw std::runtime_error("Cannot locate building materials");
+    exe.resize(n);exe.resize(exe.find_last_of(L"\\/")+1);
+    std::ifstream pack(exe+Pack::FileName,std::ios::binary|std::ios::ate);
+    Pack::Header header={};
+    if(pack.tellg()!=Pack::FileSize || !pack.seekg(0).read(reinterpret_cast<char*>(&header),sizeof(header)) ||
+       header.magic!=Pack::Magic || header.version!=1 || header.checksum!=Pack::Checksum(&header,offsetof(Pack::Header,checksum)))
+        throw std::runtime_error("Invalid building material pack header");
+    std::vector<unsigned char> pixels(Pack::LayerBytes);
+    GLuint textures[2]={};
+    glGenTextures(2,textures);
     for(int map=0;map<2;++map) {
-        GLuint& texture=map?m_BuildingSurfaceTexture:m_BuildingAlbedoTexture;
-        glGenTextures(1,&texture);glActiveTexture(GL_TEXTURE0+(map?kBuildingSurfaceTextureUnit:kBuildingAlbedoTextureUnit));
-        glBindTexture(GL_TEXTURE_2D_ARRAY,texture);
-        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,map?GL_RGBA8:GL_SRGB8_ALPHA8,side,side,layers,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
-        for(int layer=0;layer<layers;++layer)
-            glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,side,side,1,GL_RGBA,GL_UNSIGNED_BYTE,(map?surface[layer]:albedo[layer]).data());
+        glActiveTexture(GL_TEXTURE0+(map?kBuildingSurfaceTextureUnit:kBuildingAlbedoTextureUnit));
+        glBindTexture(GL_TEXTURE_2D_ARRAY,textures[map]);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,map?GL_RGBA8:GL_SRGB8_ALPHA8,Pack::Side,Pack::Side,Pack::Layers,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        for(int layer=0;layer<Pack::Layers;++layer) {
+            if(layer==0) {
+                std::fill(pixels.begin(),pixels.end(),map?128:255);
+                if(map) for(size_t i=3;i<pixels.size();i+=4) pixels[i]=255;
+            } else if(!pack.read(reinterpret_cast<char*>(pixels.data()),pixels.size()) ||
+                      Pack::Checksum(pixels.data(),pixels.size())!=header.pixels[map][layer-1]) {
+                glDeleteTextures(2,textures);
+                glActiveTexture(GL_TEXTURE0);
+                throw std::runtime_error("Invalid building material pixels");
+            }
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,Pack::Side,Pack::Side,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        }
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
         glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
     }
+    std::copy_n(header.means,m_BuildingTextureMeans.size(),m_BuildingTextureMeans.begin());
+    m_BuildingAlbedoTexture=textures[0];m_BuildingSurfaceTexture=textures[1];
     // Keep the model-specific sampler complete for models that use only the
     // shared material array; some OpenGL drivers inspect inactive branches.
     const unsigned char white[]={255,255,255,255};
@@ -1044,41 +997,30 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     std::vector<GpuVertex> vertices;
     vertices.reserve(model.vertices.size());
     std::vector<GLuint> indices;
-    indices.reserve(model.vertices.size());
-    std::vector<unsigned> sorted;
+    indices.reserve(model.CornerCount());
     const auto* door=BuildingDoors::Get(id);
     for(unsigned part=0;part<model.parts.size();part++) {
         const auto& range=model.parts[part];
-        if(range.collisionOnly) continue;
+        if(range.collisionOnly || !range.count) continue;
         gpu.hasInteriorOnly=gpu.hasInteriorOnly || range.interiorOnly;
         const auto& material=model.materials[range.material];
         // A negative attribute marks a possible moving part while keeping its
         // original index available to each shader's coverage lookup.
         const bool movingPart=door && part<door->partLeaf.size() && door->partLeaf[part]>=0;
         const float partAttribute=movingPart?-float(part+1):float(part);
-        const size_t indexOffset=indices.size();
-        indices.resize(indexOffset+range.count);
-        sorted.resize(range.count);
-        std::iota(sorted.begin(),sorted.end(),range.first);
-        const auto compare=[&](unsigned a,unsigned b) {
-            return std::memcmp(&model.vertices[a],&model.vertices[b],sizeof(ModularBuildings::Vertex));
-        };
-        std::sort(sorted.begin(),sorted.end(),[&](unsigned a,unsigned b) {return compare(a,b)<0;});
-        const ModularBuildings::Vertex* previous=nullptr;
-        // Only share bit-identical vertices within a part. The index stream
-        // retains the original triangle order, winding, normals and coverage.
-        for(unsigned v:sorted) {
-            const auto& vertex=model.vertices[v];
-            if(!previous || std::memcmp(previous,&vertex,sizeof(vertex))!=0) {
-                vertices.push_back({vertex,partAttribute,{material.roughness,material.metallic,material.normalStrength,material.textureScale,
-                    material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
-                    float(material.textureLayer),float(material.mappingMode),float(material.flags),
-                    material.name=="INFRASTRUCTURE_water"?1.f:0.f}});
-                gpu.opaque=gpu.opaque && vertex.a==1.f;
-                previous=&vertex;
-            }
-            indices[indexOffset+v-range.first]=GLuint(vertices.size()-1);
+        const unsigned first=model.FirstVertex(range);
+        const size_t end=part+1<model.parts.size()?model.FirstVertex(model.parts[part+1]):model.vertices.size();
+        const GLuint base=GLuint(vertices.size());
+        for(size_t i=first;i<end;++i) {
+            const auto& vertex=model.vertices[i];
+            vertices.push_back({vertex,partAttribute,{material.roughness,material.metallic,material.normalStrength,material.textureScale,
+                material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
+                float(material.textureLayer),float(material.mappingMode),float(material.flags),
+                material.name=="INFRASTRUCTURE_water"?1.f:0.f}});
+            gpu.opaque=gpu.opaque && vertex.a==1.f;
         }
+        for(unsigned i=range.first;i<range.first+range.count;++i)
+            indices.push_back(base+model.LocalIndex(range,i));
     }
     if(hasModelTexture) {
         // The image is an explicit sibling of the LFBM, so the same asset
@@ -1086,7 +1028,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
         if(model.source.size()<5 || model.source.substr(model.source.size()-5)!=".lfbm")
             throw std::runtime_error("Model-specific building texture has no LFBM source");
         const auto path=model.source.substr(0,model.source.size()-5)+".basecolor.png";
-        const std::wstring wide(path.begin(),path.end());
+        const std::wstring wide=ModularBuildings::NativeModelPath(path);
         struct ImageRuntime {
             ULONG_PTR token=0;
             ImageRuntime() {Gdiplus::GdiplusStartupInput input;
@@ -1147,7 +1089,7 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
     unsigned casterTriangles=0;
     for(size_t i=0;i<model.parts.size();++i) {
         const auto& part=model.parts[i];const auto& material=model.materials[part.material];
-        const bool caster=!part.collisionOnly && !(material.flags&1u) && model.vertices[part.first].a>=.5f &&
+        const bool caster=!part.collisionOnly && !(material.flags&1u) && model.Corner(part,part.first).a>=.5f &&
             (!usePartOpacity || m_LivingOpacity[i]>=.5f);
         mask=(mask^std::uint64_t(caster))*1099511628211ull;
         if(caster)casterTriangles+=part.count/3;
@@ -1478,7 +1420,7 @@ void Renderer::FlushBatch()
     glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D_ARRAY,m_PlayerTextureArray);
     glUniform1i(m_SceneUniforms.playerNextFrame,m_PlayerNextFrame);
     glUniform1f(m_SceneUniforms.playerFrameBlend,m_PlayerBlend);
-    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressTextureArray);
+    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressPages[m_AddressPage]);
     glActiveTexture(GL_TEXTURE0);
 
 	const bool preserveVao = m_VertexArrayState == VertexArrayState::Preserve;
@@ -1653,6 +1595,11 @@ void Renderer::DrawTexturedQuad(const float* points,const float* uv,int layer,
         (layer!=kCoastalGroundLayer && layer!=kLandCoverLayer && layer!=4096 && (layer<8192 || layer>=8204) && (layer<3072 || layer>=3072+kPlayerLayerCount) && layer>=kSpriteLayerOffset+kSpriteCellCount && (layer<512 || layer>=768) &&
             (layer<1024 || layer>=1024+kPlayerLayerCount) &&
             (layer<kReflectionLayerOffset || layer>=kReflectionLayerOffset+kSpriteLayerOffset+kSpriteCellCount))) return;
+    if(layer>=512 && layer<768) {
+        const int slot=layer-512,page=slot/AddressPageLayers;
+        if(page!=m_AddressPage) {FlushBatch();m_AddressPage=page;}
+        layer=512+slot%AddressPageLayers;
+    }
     const float scaleX=2.f/ViewWidth(),scaleY=2.f/ViewHeight();
     for(int index=1;index<3;++index)
         SubmitTriangle(points[0]*scaleX,points[1]*scaleY,
@@ -1844,19 +1791,19 @@ void Renderer::DrawCircle(float x, float y, float radius, int segments, float r,
 }
 bool Renderer::ReadFile(const char* filename, std::string* target) const
 {
-    char modulePath[MAX_PATH]={};
-    GetModuleFileNameA(nullptr,modulePath,MAX_PATH);
-    std::string executableDir(modulePath);
-    const size_t slash=executableDir.find_last_of("\\\\/");
-    if(slash!=std::string::npos) executableDir.resize(slash+1);
-    const std::string candidates[]={filename,executableDir+filename,
-        executableDir+"..\\SimpleGame\\"+filename};
-    std::ifstream file;
-    for(const std::string& candidate:candidates)
+    std::ifstream file(filename);
+    if(!file)
     {
-        file.open(candidate);
-        if(file) break;
-        file.clear();
+        std::wstring dir(32768,L'\0');
+        const DWORD n=GetModuleFileNameW(nullptr,&dir[0],static_cast<DWORD>(dir.size()));
+        if(n && n<dir.size()) {
+            dir.resize(n);
+            dir.resize(dir.find_last_of(L"/\\")+1);
+            // Shader filenames are ASCII literals; the installation directory is native UTF-16.
+            const std::wstring relative(filename,filename+std::strlen(filename));
+            file.open(dir+relative);
+            if(!file) file.open(dir+L"..\\SimpleGame\\"+relative);
+        }
     }
     if(!file)
     {
@@ -1960,11 +1907,24 @@ bool Renderer::SpriteCoversPlayer(int layer,int q,float cx,float ground,float w,
 }
 void Renderer::DrawAddressSprite(int number,bool available,float cx,float ground,float w,float h)
 {
-    if(!m_PhotoAssetsReady || !m_AddressTextureArray) return;
+    if(!m_PhotoAssetsReady || m_AddressBase.empty()) return;
     int key=number*2+int(available),slot;auto found=m_AddressSlots.find(key);
     if(found==m_AddressSlots.end()) {
-        FlushBatch();if(m_AddressSlots.size()>=256) m_AddressSlots.clear();
-        slot=int(m_AddressSlots.size());m_AddressSlots[key]=slot;auto bytes=m_AddressBase;
+        FlushBatch();
+        if(m_AddressSlots.size()>=256) m_AddressSlots.clear();
+        slot=int(m_AddressSlots.size());
+        auto& texture=m_AddressPages[slot/AddressPageLayers];
+        if(!texture) {
+            glActiveTexture(GL_TEXTURE2);
+            glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D_ARRAY,texture);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,256,256,AddressPageLayers,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+            glActiveTexture(GL_TEXTURE0);
+        }
+        m_AddressSlots[key]=slot;auto bytes=m_AddressBase;
         Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;Gdiplus::GdiplusStartup(&token,&input,nullptr);
         {
             Gdiplus::Bitmap bitmap(256,256,1024,PixelFormat32bppARGB,bytes.data());
@@ -1977,8 +1937,8 @@ void Renderer::DrawAddressSprite(int number,bool available,float cx,float ground
             Gdiplus::RectF face(b.u0*256+bw*.10f,b.v0*256+bh*.13f,bw*.80f,bh*.42f);
             Gdiplus::SolidBrush paint(Gdiplus::Color(255,235,231,204));g.DrawString(text.c_str(),-1,&font,face,&fmt,&paint);
         }
-        Gdiplus::GdiplusShutdown(token);glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressTextureArray);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,slot,256,256,1,GL_BGRA,GL_UNSIGNED_BYTE,bytes.data());glActiveTexture(GL_TEXTURE0);
+        Gdiplus::GdiplusShutdown(token);glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,texture);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,slot%AddressPageLayers,256,256,1,GL_BGRA,GL_UNSIGNED_BYTE,bytes.data());glActiveTexture(GL_TEXTURE0);
     } else slot=found->second;
     const auto& b=m_SpriteBounds[11][0];float ratio=(b.u1-b.u0)/(b.v1-b.v0);
     if(w>h*ratio) w=h*ratio;else h=w/ratio;
@@ -2076,18 +2036,11 @@ bool Renderer::LoadPlayerAnimation()
         }
         return L"";
     };
-    auto decodeCell=[&](Gdiplus::Bitmap& sheet,int col,int row,int index) {
-        constexpr int columns=16,rows=8;
-        const float cw=sheet.GetWidth()/float(columns),ch=sheet.GetHeight()/float(rows);
-        Gdiplus::Bitmap cell(side,side,PixelFormat32bppARGB);
-        { Gdiplus::Graphics g(&cell);g.Clear(Gdiplus::Color(0,0,0,0));
-          g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-          g.DrawImage(&sheet,Gdiplus::RectF(0,0,float(side),float(side)),col*cw,row*ch,cw,ch,Gdiplus::UnitPixel); }
-        Gdiplus::BitmapData data={};Gdiplus::Rect rect(0,0,side,side);
-        if(cell.LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&data)!=Gdiplus::Ok) {ok=false;return;}
+    auto decodeCell=[&](const unsigned char* sheet,int col,int row,int index) {
         auto dst=frames.data()+size_t(index)*side*side*4;
-        for(int y=0;y<side;++y) std::memcpy(dst+size_t(y)*side*4,static_cast<unsigned char*>(data.Scan0)+y*data.Stride,size_t(side)*4);
-        cell.UnlockBits(&data);
+        const size_t stride=size_t(16)*side*4;
+        for(int y=0;y<side;++y)
+            std::memcpy(dst+size_t(y)*side*4,sheet+size_t(row*side+y)*stride+col*side*4,side*4);
         int count=0;
         for(int y=0;y<side;++y) for(int x=0;x<side;++x) if(dst[(y*side+x)*4+3]>48) {
             ++count;left=(std::min)(left,x);right=(std::max)(right,x);top=(std::min)(top,y);
@@ -2117,10 +2070,19 @@ bool Renderer::LoadPlayerAnimation()
         const int oldLeft=left,oldRight=right,oldTop=top;
         left=side-1;right=0;top=side-1;
         std::cout<<"Player rig state "<<state<<" decoding"<<std::endl;
+        // Composite once at the source resolution. The existing per-state cache scratch fits the entire sheet.
+        const int width=16*side,height=8*side;
+        {
+            Gdiplus::Bitmap target(width,height,width*4,PixelFormat32bppARGB,cachedFrames.data());
+            Gdiplus::Graphics g(&target);
+            g.Clear(Gdiplus::Color(0,0,0,0));g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            if(g.DrawImage(sheet.get(),Gdiplus::RectF(0,0,float(width),float(height)),0,0,float(width),float(height),
+                           Gdiplus::UnitPixel)!=Gdiplus::Ok) {ok=false;break;}
+        }
         for(int direction=0;direction<8;++direction) for(int frame=0;frame<16;++frame) {
             const int index=state*8*kPlayerFramesPerDirection+
                 direction*kPlayerFramesPerDirection+frame+(state==0?0:1);
-            decodeCell(*sheet,frame,direction,index);
+            decodeCell(cachedFrames.data(),frame,direction,index);
         }
         if(ok) {
             bounds[0]=left;bounds[1]=right;bounds[2]=top;

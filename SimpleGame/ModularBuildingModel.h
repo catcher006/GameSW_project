@@ -4,15 +4,25 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#pragma push_macro("NOMINMAX")
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#pragma pop_macro("NOMINMAX")
+#endif
 
 namespace ModularBuildings {
 using Point=CameraProjection::Point;
@@ -136,8 +146,21 @@ struct Bounds {Point minimum={1e30f,1e30f,1e30f},maximum={-1e30f,-1e30f,-1e30f};
         maximum={(std::max)(maximum.x,p.x),(std::max)(maximum.y,p.y),(std::max)(maximum.z,p.z)};}
 };
 struct Part {std::string name;int floor;unsigned role,side,first,count;Bounds bounds;bool roofAttached=false;unsigned material=0;
-    bool collisionOnly=false,visualOnly=false,interiorOnly=false,exteriorOnly=false;};
-struct Model {std::vector<Part> parts;std::vector<Vertex> vertices;Bounds bounds;std::string source;std::vector<Material> materials;unsigned version=1;};
+    bool collisionOnly=false,visualOnly=false,interiorOnly=false,exteriorOnly=false;
+    unsigned firstVertex=0,firstIndex=UINT32_MAX;};
+struct PartIndices {std::vector<std::uint16_t> shortIndices;std::vector<unsigned> wideIndices;};
+struct Model {std::vector<Part> parts;std::vector<Vertex> vertices;Bounds bounds;std::string source;std::vector<Material> materials;unsigned version=1;
+    // LFBM part offsets address triangle corners. Scaled variants share this topology.
+    std::shared_ptr<const PartIndices> indices;
+    size_t CornerCount() const {return parts.empty()?0:size_t(parts.back().first)+parts.back().count;}
+    unsigned FirstVertex(const Part& p) const {return indices?p.firstVertex:p.first;}
+    unsigned LocalIndex(const Part& p,unsigned corner) const {
+        const unsigned local=corner-p.first;
+        if(p.firstIndex==UINT32_MAX) return local;
+        return p.count<=UINT16_MAX?indices->shortIndices[p.firstIndex+local]:indices->wideIndices[p.firstIndex+local];
+    }
+    const Vertex& Corner(const Part& p,unsigned corner) const {return vertices[FirstVertex(p)+LocalIndex(p,corner)];}
+};
 struct Anchor {const char* name;unsigned side;Point position;float width,height,clearance;const char* kind="passage";};
 const std::vector<Bounds>& GroundRectangles(int id);
 const std::vector<Anchor>& ApproachAnchors(int id);
@@ -206,21 +229,88 @@ inline bool Load(std::istream& input,Model& target,std::string* error=nullptr) {
             for(unsigned i=0;i<header.vertices;++i) {const auto& v=old[i];model.vertices[i]={v.x,v.y,v.z,v.nx,v.ny,v.nz,v.r,v.g,v.b,v.a,0,0,1};}
         }
         if(!input || input.peek()!=std::char_traits<char>::eof()) throw std::runtime_error("LFBM length mismatch");
-        for(auto& part:model.parts) for(unsigned i=part.first;i<part.first+part.count;i++) {
-            const auto& v=model.vertices[i];const float* values=&v.x;
-            for(int f=0;f<13;f++) if(!std::isfinite(values[f])) throw std::runtime_error("Non-finite LFBM vertex");
-            if(std::abs(v.x)>1000 || std::abs(v.y)>1000 || v.z<-.05f || v.z>1000 ||
-                v.r<0 || v.r>1 || v.g<0 || v.g>1 || v.b<0 || v.b>1 || v.a<0 || v.a>1 ||
-                std::abs(v.u)>1e6f || std::abs(v.v)>1e6f || v.ao<0 || v.ao>1 ||
-                v.nx*v.nx+v.ny*v.ny+v.nz*v.nz<.8f || v.nx*v.nx+v.ny*v.ny+v.nz*v.nz>1.2f)
-                throw std::runtime_error("Invalid LFBM coordinates, normal, color or AO");
-            part.bounds.Add({v.x,v.y,v.z});model.bounds.Add({v.x,v.y,v.z});
+        // Compact the expanded triangle list in place. Compare all 52 bytes, so
+        // split normals, UV seams, signed zeros and material/part boundaries survive.
+        auto indices=std::make_shared<PartIndices>();
+        std::vector<unsigned> localIndices;
+        std::vector<unsigned> slots;
+        unsigned unique=0;
+        for(auto& part:model.parts) {
+            part.firstVertex=unique;
+            localIndices.resize(part.count);
+            size_t capacity=1;
+            while(capacity<part.count*2u) capacity*=2;
+            slots.assign(capacity,UINT32_MAX);
+            for(unsigned i=part.first;i<part.first+part.count;++i) {
+                const auto& v=model.vertices[i];
+                std::uint32_t words[13];
+                std::memcpy(words,&v,sizeof(v));
+                std::uint32_t hash=2166136261u;
+                for(auto word:words) hash=(hash^word)*16777619u;
+                size_t slot=(hash^(hash>>16))&(capacity-1);
+                while(slots[slot]!=UINT32_MAX && std::memcmp(&model.vertices[slots[slot]],&v,sizeof(v)))
+                    slot=(slot+1)&(capacity-1);
+                if(slots[slot]!=UINT32_MAX) {
+                    localIndices[i-part.first]=slots[slot]-part.firstVertex;
+                    continue;
+                }
+                for(auto word:words) if((word&0x7f800000u)==0x7f800000u)
+                    throw std::runtime_error("Non-finite LFBM vertex");
+                if(std::abs(v.x)>1000 || std::abs(v.y)>1000 || v.z<-.05f || v.z>1000 ||
+                    v.r<0 || v.r>1 || v.g<0 || v.g>1 || v.b<0 || v.b>1 || v.a<0 || v.a>1 ||
+                    std::abs(v.u)>1e6f || std::abs(v.v)>1e6f || v.ao<0 || v.ao>1 ||
+                    v.nx*v.nx+v.ny*v.ny+v.nz*v.nz<.8f || v.nx*v.nx+v.ny*v.ny+v.nz*v.nz>1.2f)
+                    throw std::runtime_error("Invalid LFBM coordinates, normal, color or AO");
+                part.bounds.Add({v.x,v.y,v.z});model.bounds.Add({v.x,v.y,v.z});
+                if(i!=unique) model.vertices[unique]=v;
+                slots[slot]=unique++;
+                localIndices[i-part.first]=slots[slot]-part.firstVertex;
+            }
+            if(unique-part.firstVertex<part.count) {
+                if(part.count<=UINT16_MAX) {
+                    part.firstIndex=unsigned(indices->shortIndices.size());
+                    indices->shortIndices.insert(indices->shortIndices.end(),localIndices.begin(),localIndices.end());
+                } else {
+                    part.firstIndex=unsigned(indices->wideIndices.size());
+                    indices->wideIndices.insert(indices->wideIndices.end(),localIndices.begin(),localIndices.end());
+                }
+            }
         }
+        indices->shortIndices.shrink_to_fit();
+        indices->wideIndices.shrink_to_fit();
+        model.indices=std::move(indices);
+        model.vertices.resize(unique);
+        // Avoid a second near-full allocation for meshes with few shared vertices.
+        if(unique<header.vertices-header.vertices/16) model.vertices.shrink_to_fit();
         target=std::move(model);return true;
     } catch(const std::exception& ex) {if(error)*error=ex.what();return false;}
 }
-inline const std::array<const char*,4>& ModelRoots() {
-    static const std::array<const char*,4> roots={{"","SimpleGame/","../SimpleGame/","../../SimpleGame/"}};
+#ifdef _WIN32
+inline std::wstring NativeModelPath(const std::string& path) {
+    const int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.data(),int(path.size()),nullptr,0);
+    std::wstring native(length,L'\0');
+    if(length) MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path.data(),int(path.size()),&native[0],length);
+    return native;
+}
+#else
+inline const std::string& NativeModelPath(const std::string& path) {return path;}
+#endif
+inline const std::array<std::string,5>& ModelRoots() {
+    static const auto roots=[] {
+        std::string directory;
+#ifdef _WIN32
+        std::wstring path(32768,L'\0');
+        const auto length=GetModuleFileNameW(nullptr,&path[0],static_cast<DWORD>(path.size()));
+        if(length && length<path.size()) {
+            path.resize(length);
+            path.resize(path.find_last_of(L"/\\")+1);
+            const int bytes=WideCharToMultiByte(CP_UTF8,0,path.data(),int(path.size()),nullptr,0,nullptr,nullptr);
+            directory.resize(bytes);
+            if(bytes) WideCharToMultiByte(CP_UTF8,0,path.data(),int(path.size()),&directory[0],bytes,nullptr,nullptr);
+        }
+#endif
+        return std::array<std::string,5>{{directory,"","SimpleGame/","../SimpleGame/","../../SimpleGame/"}};
+    }();
     return roots;
 }
 inline const Model* Get(int id) {
@@ -231,12 +321,15 @@ inline const Model* Get(int id) {
         Model& model=models[id];
         const int sourceId=SourceModel(id);
         if(sourceId==id) {
-            for(const char* root:ModelRoots()) {
-                const std::string path=std::string(root)+AssetPath(id);
-                std::ifstream input(path,std::ios::binary);
+            for(const auto& root:ModelRoots()) {
+                const std::string path=root+AssetPath(id);
+                std::ifstream input(NativeModelPath(path).c_str(),std::ios::binary);
                 if(!input) continue;
                 std::string error;
-                if(!Load(input,model,&error)) throw std::runtime_error(path+": "+error);
+                if(!Load(input,model,&error)) {
+                    std::fprintf(stderr,"Building model unavailable: %s: %s\n",path.c_str(),error.c_str());
+                    return;
+                }
                 model.source=path;
                 break;
             }
@@ -249,9 +342,11 @@ inline const Model* Get(int id) {
         model=*source;
         const auto scale=AssetScale(id);
         model.bounds=Bounds{};
-        for(auto& part:model.parts) {
+        for(size_t p=0;p<model.parts.size();++p) {
+            auto& part=model.parts[p];
             part.bounds=Bounds{};
-            for(unsigned i=part.first;i<part.first+part.count;++i) {
+            const size_t end=p+1<model.parts.size()?model.FirstVertex(model.parts[p+1]):model.vertices.size();
+            for(size_t i=model.FirstVertex(part);i<end;++i) {
                 auto& v=model.vertices[i];
                 v.x*=scale.x; v.y*=scale.y;
                 v.nx/=scale.x; v.ny/=scale.y;

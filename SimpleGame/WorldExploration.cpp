@@ -954,6 +954,9 @@ void PrototypeWorld::InitializeExploration()
     // facility access routes and reserved facility footprints are final.
     m_Buildings.clear();
     m_BuildingCenters.assign(kSide*kSide,-1);
+    // Entrance routing is complete. Reuse its two full-map allocations for the parcel masks.
+    m_BuildingFootprints=std::move(blocked);
+    m_BuildingAccess=std::move(connected);
     m_BuildingFootprints.assign(kSide*kSide,0);
     m_BuildingAccess.assign(kSide*kSide,0);
     m_UrbanZones.assign(kSide*kSide,255);
@@ -1108,6 +1111,7 @@ void PrototypeWorld::InitializeExploration()
     }
     // Pedestrian paving is generated from the completed streets and parcels.
     // It never crosses building/facility footprints or the river.
+    m_SidewalkTiles=std::move(occupied);
     m_SidewalkTiles.assign(kSide*kSide,0);
     m_CrosswalkTiles.assign(kSide*kSide,0);
     const int dirX[]={1,-1,0,0},dirY[]={0,0,1,-1};

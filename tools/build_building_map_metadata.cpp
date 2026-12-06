@@ -8,21 +8,36 @@ int wmain(int argc,wchar_t** argv) {
     namespace fs=std::filesystem;
     using namespace BuildingMapMetadata;
     const fs::path output=argv[1];
-    const fs::path temp=output.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     try {
         Records records{};
-        for(int id=0;id<ModularBuildings::ModelCount;++id) records[id]=Inspect(id);
+        for(int id=0;id<ModularBuildings::ModelCount;++id) {
+            auto& r=records[id];
+            r=Inspect(id);
+            if(!r.present) {
+                for(const auto& root:ModularBuildings::ModelRoots()) {
+                    const auto path=root+ModularBuildings::AssetPath(id);
+                    if(GetFileAttributesW(ModularBuildings::NativeModelPath(path).c_str())!=INVALID_FILE_ATTRIBUTES)
+                        throw std::runtime_error("Cannot index invalid building model: "+path);
+                }
+                continue;
+            }
+            const int source=ModularBuildings::SourceModel(id);
+            if(source!=id) {
+                r.content=records[source].content;
+                r.bytes=records[source].bytes;
+                continue;
+            }
+            HANDLE file=OpenSource(id);
+            if(file==INVALID_HANDLE_VALUE) throw std::runtime_error("Missing building model");
+            r.bytes=Identity(file).bytes;
+            const bool hashed=HashModel(file,r.content);
+            CloseHandle(file);
+            if(!hashed || !r.bytes) throw std::runtime_error("Cannot fingerprint building model");
+        }
         fs::create_directories(output.parent_path());
-        std::ofstream file(temp,std::ios::binary);
-        file.exceptions(std::ios::failbit|std::ios::badbit);
-        file.write(reinterpret_cast<const char*>(&Magic),sizeof(Magic));
-        file.write(reinterpret_cast<const char*>(records.data()),sizeof(records));
-        file.close();
-        if(!MoveFileExW(temp.c_str(),output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-            throw std::runtime_error("Cannot publish building map metadata");
+        if(!WriteTable(output.wstring(),Magic,records)) throw std::runtime_error("Cannot publish building map metadata");
         return 0;
     } catch(const std::exception& error) {
-        DeleteFileW(temp.c_str());
         std::cerr<<error.what()<<'\n';
         return 1;
     }

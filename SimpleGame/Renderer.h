@@ -236,7 +236,9 @@ private:
     unsigned m_LandCoverSeed=0;
     WorldContent::LayoutVersion m_WorldLayout=WorldContent::LayoutVersion::Rebuild;
     GLuint m_SpriteTextureArray = 0;
-    GLuint m_AddressTextureArray = 0;
+    static constexpr int AddressPageLayers=16;
+    std::array<GLuint,256/AddressPageLayers> m_AddressPages={};
+    int m_AddressPage=0;
     GLuint m_PlayerTextureArray=0;
     GLuint m_FuturePropTextureArray=0;
     bool m_FuturePropsReady=false;

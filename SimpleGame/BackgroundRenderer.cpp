@@ -101,7 +101,12 @@ struct BackgroundRenderer::Impl {
     Space space;Appearance appearance;
     void CheckContext() const {Require(initialized && owner==wglGetCurrentContext(),"Background renderer requires its initialized current OpenGL context");}
 std::string Read(const std::string& file) {
-    std::ifstream input(file);Require(bool(input),file.c_str());
+    std::ifstream input(file);
+    if(!input && config.shaderDirectory=="./Shaders" && config.assetRoot!=L".") {
+        // Packaged shaders have ASCII relative names and a Unicode installation path.
+        input.open(config.assetRoot+L"/"+std::wstring(file.begin(),file.end()));
+    }
+    Require(bool(input),file.c_str());
     return std::string(std::istreambuf_iterator<char>(input),{});
 }
 GLuint Compile(GLenum type,const std::string& source) {

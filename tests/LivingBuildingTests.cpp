@@ -50,7 +50,8 @@ void CheckConcurrentFirstUse() {
     const auto* variant=shop.get();
     assert(base && variant && base!=variant && duplicate.get()==variant);
     assert(base==Get(SourceModel(NeighborhoodShop)) && variant==Get(NeighborhoodShop));
-    assert(base->parts.size()==variant->parts.size() && base->vertices.size()==variant->vertices.size());
+    assert(base->parts.size()==variant->parts.size() && base->CornerCount()==variant->CornerCount() &&
+        base->indices==variant->indices && base->vertices.size()==variant->vertices.size());
 }
 void CheckBinaryMaterials() {
     using namespace ModularBuildings;
@@ -68,6 +69,18 @@ void CheckBinaryMaterials() {
         }
     }
     const auto valid=TriangleFixture(2);
+    {
+        auto doubled=valid;
+        const size_t vertexOffset=valid.size()-3*sizeof(Vertex);
+        doubled.append(valid,vertexOffset,3*sizeof(Vertex));
+        Put(doubled,12,std::uint32_t(6));Put(doubled,132+80,std::uint32_t(6));
+        // Same position with a different UV must remain a distinct vertex.
+        Put(doubled,vertexOffset+3*sizeof(Vertex)+offsetof(Vertex,u),.25f);
+        std::istringstream input(doubled,std::ios::binary);Model model;
+        assert(Load(input,model) && model.CornerCount()==6 && model.vertices.size()==4);
+        for(unsigned i=0;i<6;++i)
+            assert(!std::memcmp(&model.Corner(model.parts[0],i),doubled.data()+vertexOffset+i*sizeof(Vertex),sizeof(Vertex)));
+    }
     {
         auto customTexture=valid;Put(customTexture,116,std::uint32_t(9));
         std::istringstream input(customTexture,std::ios::binary);Model model;
@@ -228,8 +241,8 @@ int main(int argc,char** argv) {
         assert(hasDoor==(std::strcmp(DefinitionAt(id).slug,"trade_market")!=0));
         operableEntrances+=hasDoor;
         if(id==13)assert(attached>0);
-        totalParts+=unsigned(model->parts.size());totalTriangles+=unsigned(model->vertices.size()/3);
-        Model invalid;std::ifstream original(model->source,std::ios::binary);
+        totalParts+=unsigned(model->parts.size());totalTriangles+=unsigned(model->CornerCount()/3);
+        Model invalid;std::ifstream original(NativeModelPath(model->source),std::ios::binary);
         std::string bytes((std::istreambuf_iterator<char>(original)),{});
         bytes[0]='X';std::istringstream badMagic(bytes,std::ios::binary);assert(!Load(badMagic,invalid));
         bytes[0]='L';bytes.resize(bytes.size()-1);

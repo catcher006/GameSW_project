@@ -246,9 +246,9 @@ private:
             if (part.roofAttached || (part.role != ModularBuildings::Floor && !tread)) continue;
             const int16_t floor = int16_t((std::max)(part.floor, 0));
             for (unsigned i = part.first; i < part.first + part.count; i += 3) {
-                const auto& v = model.vertices[i];
-                const auto& w = model.vertices[i + 1];
-                const auto& u = model.vertices[i + 2];
+                const auto& v = model.Corner(part,i);
+                const auto& w = model.Corner(part,i + 1);
+                const auto& u = model.Corner(part,i + 2);
                 if (v.nz < .70f || w.nz < .70f || u.nz < .70f) continue;
                 const Point a{v.x, v.y, v.z}, b{w.x, w.y, w.z}, c{u.x, u.y, u.z};
                 const float area = Detail::Edge(a, b, c);
@@ -314,9 +314,9 @@ private:
                     part.name.find("foundation_cassette") != std::string::npos));
             const bool fixedDoorTrim = ModularBuildings::IsOperableMainDoorPart(id,part);
             for (unsigned i = part.first; i < part.first + part.count; i += 3) {
-                const auto& v = model.vertices[i];
-                const auto& w = model.vertices[i + 1];
-                const auto& u = model.vertices[i + 2];
+                const auto& v = model.Corner(part,i);
+                const auto& w = model.Corner(part,i + 1);
+                const auto& u = model.Corner(part,i + 2);
                 const Point triangle[] = {{v.x, v.y, v.z}, {w.x, w.y, w.z}, {u.x, u.y, u.z}};
                 const float minZ = (std::min)({v.z, w.z, u.z}), maxZ = (std::max)({v.z, w.z, u.z});
                 const bool sill = (foundationEdge && maxZ <= m_Door.position.z + .04f) ||

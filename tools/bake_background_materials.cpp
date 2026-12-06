@@ -3,6 +3,7 @@
 #include <gdiplus.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -108,12 +109,69 @@ std::vector<unsigned char> DecodeMaterial(const fs::path& path,int legacyCell) {
     return pixels;
 }
 
+void BakeBuildingMaterials(const fs::path& root,const fs::path& output,const fs::path& temporary) {
+    namespace P=BuildingMaterialPack;
+    const wchar_t* families[]={L"concrete",L"painted_metal",L"brick",L"wood",L"roof",L"stone",L"bare_metal",L"gravel"};
+    std::vector<Layer> sources;
+    for(int map=0;map<2;++map) for(const auto* family:families)
+        sources.push_back({std::wstring(L"Assets/Models/Materials/")+family+(map?L"/normal_roughness.png":L"/basecolor.png")});
+    P::Header header={P::Magic,1,Fingerprint(root,sources)};
+    std::array<float,256> linear={};
+    for(int value=0;value<256;++value) {
+        const float x=value/255.f;
+        linear[value]=x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);
+    }
+    header.means[0]=header.means[1]=header.means[2]=1.f;
+    header.means[3]=128.f/255.f;
+    std::vector<unsigned char> pixels(P::LayerBytes);
+    fs::create_directories(output.parent_path());
+    std::ofstream pack(temporary,std::ios::binary);
+    pack.exceptions(std::ios::badbit|std::ios::failbit);
+    pack.write(reinterpret_cast<const char*>(&header),sizeof(header));
+    for(int map=0;map<2;++map) for(int layer=1;layer<P::Layers;++layer) {
+        const auto path=root/sources[map*(P::Layers-1)+layer-1].path;
+        Gdiplus::Bitmap bitmap(path.c_str());
+        Require(bitmap.GetLastStatus()==Gdiplus::Ok && bitmap.GetWidth()==P::Side && bitmap.GetHeight()==P::Side,
+                "Building material missing or not 1024 square");
+        Gdiplus::Rect rect(0,0,P::Side,P::Side);Gdiplus::BitmapData data={};
+        Require(bitmap.LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&data)==Gdiplus::Ok,
+                "Building material decode failed");
+        double means[4]={};
+        for(int y=0;y<P::Side;++y) {
+            const auto* src=static_cast<const unsigned char*>(data.Scan0)+ptrdiff_t(y)*data.Stride;
+            auto* dst=pixels.data()+y*P::Side*4;
+            for(int x=0;x<P::Side;++x,src+=4,dst+=4) {
+                dst[0]=src[2];dst[1]=src[1];dst[2]=src[0];dst[3]=src[3];
+                if(map) means[3]+=dst[2]/255.0;
+                else for(int c=0;c<3;++c) means[c]+=linear[dst[c]];
+            }
+        }
+        Require(bitmap.UnlockBits(&data)==Gdiplus::Ok,"Building material unlock failed");
+        for(int c=map?3:0;c<(map?4:3);++c) header.means[layer*4+c]=float(means[c]/(P::Side*P::Side));
+        header.pixels[map][layer-1]=P::Checksum(pixels.data(),pixels.size());
+        pack.write(reinterpret_cast<const char*>(pixels.data()),pixels.size());
+    }
+    Require(pack.tellp()==P::FileSize,"Unexpected building material array size");
+    header.checksum=P::Checksum(&header,offsetof(P::Header,checksum));
+    pack.seekp(0).write(reinterpret_cast<const char*>(&header),sizeof(header));pack.close();
+    Require(MoveFileExW(temporary.c_str(),output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0,
+            "Cannot publish building material pack");
+}
+
 int wmain(int argc,wchar_t** argv) {
-    if(argc!=3) return 2;
+    const bool buildings=argc==4 && std::wstring(argv[3])==L"--buildings";
+    if(argc!=3 && !buildings) return 2;
     const fs::path root=argv[1],output=argv[2];
     const fs::path temporary=output.wstring()+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     ULONG_PTR token=0;
     try {
+        if(buildings) {
+            Gdiplus::GdiplusStartupInput startup;
+            Require(Gdiplus::GdiplusStartup(&token,&startup,nullptr)==Gdiplus::Ok,"GDI+ initialization failed");
+            BakeBuildingMaterials(root,output,temporary);
+            Gdiplus::GdiplusShutdown(token);
+            return 0;
+        }
         const auto layers=MaterialLayers();
         const Pack::Header header={Pack::Magic,Pack::Version,Fingerprint(root,layers)};
         Pack::Header old={};

@@ -193,7 +193,7 @@ struct RendererAssetTests {
             const std::string path=std::string(directory)+"/"+ModularBuildings::DefinitionAt(id).slug+".lfbm";
             std::ifstream input(path,std::ios::binary);ModularBuildings::Model model;std::string error;
             if(!ModularBuildings::Load(input,model,&error)) {std::cerr<<path<<": "<<error<<std::endl;assert(false);}
-            assert(model.version==2);model.source=path;triangles+=unsigned(model.vertices.size()/3);
+            assert(model.version==2);model.source=path;triangles+=unsigned(model.CornerCount()/3);
             *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(id))=std::move(model);
         }
         std::cout<<"PBR candidate library: 40 models, "<<triangles<<" triangles (source assets unchanged)\n";
@@ -519,7 +519,7 @@ struct RendererAssetTests {
         const auto expectedCasters=[&](int id,Visibility filter,Point player) {
             unsigned count=0;const auto& model=*Get(id);const auto eye=CameraProjection::Fixed35().eye;
             for(const auto& part:model.parts) {
-                if(part.collisionOnly || (model.materials[part.material].flags&1u) || model.vertices[part.first].a<.5f ||
+                if(part.collisionOnly || (model.materials[part.material].flags&1u) || model.Corner(part,part.first).a<.5f ||
                     PartOpacity(part,filter,player,eye)<.5f)continue;
                 count+=part.count/3;
             }
@@ -674,7 +674,7 @@ struct RendererAssetTests {
             GlDiagnostics::Stage("living.full.begin",id);
             if(GlDiagnostics::enabled) {
                 std::fprintf(stderr,"GL_MODEL_BEGIN id=%d slug=%s version=%u parts=%zu vertices=%zu triangles=%zu materials=%zu vertex_bytes=%zu source=%s\n",
-                    id,DefinitionAt(id).slug,model->version,model->parts.size(),model->vertices.size(),model->vertices.size()/3,
+                    id,DefinitionAt(id).slug,model->version,model->parts.size(),model->vertices.size(),model->CornerCount()/3,
                     model->materials.size(),model->vertices.size()*sizeof(Vertex),model->source.c_str());
                 std::fflush(stderr);
             }

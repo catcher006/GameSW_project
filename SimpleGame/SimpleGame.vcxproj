@@ -259,7 +259,7 @@
     <RuntimeAsset Include="Shaders\\*.fs;Shaders\\*.vs" />
   </ItemGroup>
   <ItemGroup>
-    <BackgroundBakeInput Include="Assets\terrain-*-photoreal-v*.png;Assets\terrain-variants-natural-v2.png;Assets\Background\Materials\**\*.png;Assets\Background\JunctionPilot\**\*.png;Assets\Background\ReferenceStreet\**\basecolor.png" />
+    <BackgroundBakeInput Include="Assets\terrain-*-photoreal-v*.png;Assets\terrain-variants-natural-v2.png;Assets\Background\Materials\**\*.png;Assets\Background\JunctionPilot\**\*.png;Assets\Background\ReferenceStreet\**\basecolor.png;Assets\Models\Materials\**\*.png" />
     <BuildingMapAsset Include="Assets\Models\**\*.lfbm" />
     <CustomBuild Include="..\tools\build_building_map_metadata.cpp">
       <Message>Preparing building map metadata</Message>
@@ -274,8 +274,8 @@ if errorlevel 1 exit /b 1
     <CustomBuild Include="..\tools\bake_background_materials.cpp">
       <Message>Preparing background material arrays</Message>
       <AdditionalInputs>..\tools\build-background-materials.cmd;BackgroundMaterialPack.h;BackgroundAppearance.h;BackgroundSpace.h;@(BackgroundBakeInput);%(AdditionalInputs)</AdditionalInputs>
-      <Outputs>$(TargetDir)Assets\Background\materials-v1.pack</Outputs>
-      <Command>call &quot;$(VCInstallDir)Auxiliary\Build\vcvars32.bat&quot; &gt;nul &amp;&amp; call &quot;$(ProjectDir)..\tools\build-background-materials.cmd&quot; &quot;$(ProjectDir).&quot; &quot;$(IntDir).&quot; &quot;$(TargetDir).&quot;</Command>
+      <Outputs>$(TargetDir)Assets\Background\materials-v1.pack;$(TargetDir)Assets\Models\Materials\building-pbr-v1.pack</Outputs>
+      <Command>call &quot;$(VCInstallDir)Auxiliary\Build\vcvars32.bat&quot; &gt;nul &amp;&amp; call &quot;$(ProjectDir)..\tools\build-background-materials.cmd&quot; &quot;$(ProjectDir).&quot; &quot;$(IntDir).&quot; &quot;$(TargetDir).&quot; --buildings</Command>
     </CustomBuild>
   </ItemGroup>
   <Target Name="CompileFacilityRules" BeforeTargets="ClCompile">
