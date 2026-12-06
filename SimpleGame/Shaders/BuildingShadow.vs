@@ -1,8 +1,7 @@
 #version 330
 layout(location=0) in vec3 a_Position;
 layout(location=2) in vec4 a_Color;
-layout(location=3) in float a_Part;
-layout(location=8) in vec4 a_Mapping;
+layout(location=3) in uint a_Attributes;
 uniform vec2 u_Viewport;
 uniform vec2 u_Origin;
 uniform vec2 u_Facing;
@@ -13,9 +12,9 @@ uniform bool u_UseDoorMotion;
 flat out int v_Part;
 out float v_Alpha;
 void main() {
-    v_Part=a_Part<0.0?-int(a_Part)-1:int(a_Part);
+    v_Part=int(a_Attributes&65535u);
     vec3 posed=a_Position;
-    if(u_UseDoorMotion && a_Part<0.0) {
+    if(u_UseDoorMotion && (a_Attributes&(1u<<24))!=0u) {
         vec4 motion=texelFetch(u_DoorMotion,v_Part*2);
         posed.xy=mat2(motion.x,motion.y,-motion.y,motion.x)*posed.xy+motion.zw;
         posed.z+=texelFetch(u_DoorMotion,v_Part*2+1).x;
@@ -27,5 +26,5 @@ void main() {
         dot(p,vec3(.40557978767,.40557978767,.81915204429)))*u_PixelsPerMetre;
     gl_Position=vec4(screen*2.0/u_Viewport,0,1);
     // Closed opaque walls cast; transmissive glazing is not an opaque caster.
-    v_Alpha=a_Mapping.z>.5?0.0:a_Color.a;
+    v_Alpha=(a_Attributes&(1u<<25))!=0u?0.0:a_Color.a;
 }

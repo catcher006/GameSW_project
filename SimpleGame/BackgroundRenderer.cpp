@@ -93,6 +93,8 @@ struct BackgroundRenderer::Impl {
     GLuint screenVbo=0,painterEbo=0,stagingVbo=0;
     std::vector<float> projected;std::vector<GLuint> painterIndices;
     double lastPreparationMs=0;
+    // A valid orthographic transform always has a nonzero homogeneous component.
+    std::array<float,16> sunShadowMatrix{};
     bool painterCacheReady=false,lampShadowsReady=false,initialized=false,hasSpace=false;
     unsigned painterCacheBuilds=0,lampShadowPasses=0,sceneRevision=0,geometryRevision=0,appearanceRevision=0;
     int width=1,height=1;
@@ -281,10 +283,14 @@ void Draw(const CameraProjection::Camera& camera,const DayLighting::State& state
         config.sunShadowHalfExtent,config.sunShadowHalfExtent,config.sunShadowDepth);
     glBindVertexArray(vao);glDisableVertexAttribArray(4);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
     if(shadows && state.strength>0) {
-        glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo);glViewport(0,0,config.sunShadowSize,config.sunShadowSize);glClearDepth(1);glClear(GL_DEPTH_BUFFER_BIT);
-        glUseProgram(shadowShader);glUniformMatrix4fv(uniforms.shadowClip,1,GL_FALSE,light.data());
-        glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(2.f,4.f);
-        glDrawArrays(GL_TRIANGLES,0,GLsizei(scene.size()));
+        glClearDepth(1);glPolygonOffset(2.f,4.f);
+        if(sunShadowMatrix!=light) {
+            glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo);glViewport(0,0,config.sunShadowSize,config.sunShadowSize);glClear(GL_DEPTH_BUFFER_BIT);
+            glUseProgram(shadowShader);glUniformMatrix4fv(uniforms.shadowClip,1,GL_FALSE,light.data());
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glDrawArrays(GL_TRIANGLES,0,GLsizei(scene.size()));
+            sunShadowMatrix=light;
+        }
         glDisable(GL_POLYGON_OFFSET_FILL);
         if(checkStages) CheckGL("Shadow pass");
     }
@@ -438,7 +444,7 @@ void Release() {
     shader=shadowShader=vbo=vao=materials=materialNormals=materialRoughness=sceneFbo=sceneColor=sceneDepth=shadowFbo=shadowDepth=lampFbo=lampDepth=screenVbo=painterEbo=0;
     aaFbo=aaColor=aaDepth=0;
     reflectionMask=aaReflectionMask=groundLight=groundPathLamps=0;
-    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
+    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;sunShadowMatrix={};
 }
 void ResetCPU() {
     sceneData=RenderMesh{};space=Space{};appearance=Appearance{};projected.clear();painterIndices.clear();
@@ -448,7 +454,7 @@ void ResetCPU() {
     shader=shadowShader=vbo=vao=materials=materialNormals=materialRoughness=sceneFbo=sceneColor=sceneDepth=shadowFbo=shadowDepth=lampFbo=lampDepth=screenVbo=painterEbo=0;
     aaFbo=aaColor=aaDepth=0;
     reflectionMask=aaReflectionMask=groundLight=groundPathLamps=0;
-    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
+    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;sunShadowMatrix={};
 }
 };
 BackgroundRenderer::BackgroundRenderer():impl(new Impl) {}
@@ -510,7 +516,7 @@ void BackgroundRenderer::SetMesh(RenderMesh mesh) {
     glBindVertexArray(impl->vao);glBindBuffer(GL_ARRAY_BUFFER,impl->vbo);
     impl->sceneBufferCapacity=impl->scene.size()*sizeof(RenderVertex);
     glBufferData(GL_ARRAY_BUFFER,impl->sceneBufferCapacity,impl->scene.data(),GL_STATIC_DRAW);
-    if(geometryChanged) {impl->painterCacheReady=false;impl->lampShadowsReady=false;impl->geometryRevision++;}
+    if(geometryChanged) {impl->painterCacheReady=false;InvalidateShadows();impl->geometryRevision++;}
     impl->sceneRevision++;impl->appearanceRevision++;CheckGL("Background scene upload");
 }
 
@@ -570,7 +576,7 @@ void BackgroundRenderer::CommitStagedMesh() {
     impl->hasSpace=false;
     impl->UploadGroundLight(impl->sceneData.groundLight);
     impl->painterCacheReady=false;
-    impl->lampShadowsReady=false;
+    InvalidateShadows();
     ++impl->geometryRevision;
     ++impl->sceneRevision;
     ++impl->appearanceRevision;
@@ -583,7 +589,7 @@ void BackgroundRenderer::SetAppearance(const Appearance& appearance) {
     impl->CheckContext();Require(impl->hasSpace,"SetAppearance requires a scene supplied by SetScene");
     const auto space=impl->space;SetScene(space,appearance);
 }
-void BackgroundRenderer::InvalidateShadows() {impl->CheckContext();impl->lampShadowsReady=false;}
+void BackgroundRenderer::InvalidateShadows() {impl->CheckContext();impl->lampShadowsReady=false;impl->sunShadowMatrix={};}
 void BackgroundRenderer::Render(const CameraProjection::Camera& camera,const DayLighting::State& lighting,const FrameOptions& options) {
     impl->CheckContext();
     GLState state;

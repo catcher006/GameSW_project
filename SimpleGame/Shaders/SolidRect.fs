@@ -48,10 +48,11 @@ vec2 surfaceWorld() {
 vec2 materialHash(vec2 p) {
     return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453);
 }
-vec4 groundSample(vec2 uv,int layer,vec2 dx,vec2 dy) {
+vec4 groundSample(vec2 uv,int layer,vec2 dx,vec2 dy,vec2 origin) {
     if(!u_UseIsolatedGround) return textureGrad(u_PhotoAssets,vec3(uv,float(u_PhotoSlots[layer])),dx,dy);
     int group=layer==0?0:layer==50?1:layer==1?2:layer==51?3:-1;
-    int quadrant=int(floor(uv.x*2))+2*int(floor(uv.y*2));
+    // The half-tile origin selects the cell for every tap, including its inset gutter.
+    int quadrant=int(origin.x*2)+2*int(origin.y*2);
     int isolated=layer==17?22+quadrant:group*4+quadrant;
     vec4 sampleColor=textureGrad(u_IsolatedGround,vec3(fract(uv*2),float(isolated)),dx*2,dy*2);
     // The legacy scenery pass uses display-encoded colors; the PBR overlay lights in linear space separately.
@@ -67,10 +68,10 @@ vec4 scannedMaterialGrad(vec2 p,vec2 origin,int layer,vec2 dpdx,vec2 dpdy) {
     // Derivatives are taken before wrapping so seams never select the wrong mip.
     vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
     vec2 dx=dpdx*0.484,dy=dpdy*0.484;
-    vec4 a=groundSample(origin+0.008+fract(p+materialHash(i))*0.484,layer,dx,dy);
-    vec4 b=groundSample(origin+0.008+fract(p+materialHash(i+vec2(1,0)))*0.484,layer,dx,dy);
-    vec4 c=groundSample(origin+0.008+fract(p+materialHash(i+vec2(0,1)))*0.484,layer,dx,dy);
-    vec4 d=groundSample(origin+0.008+fract(p+materialHash(i+vec2(1)))*0.484,layer,dx,dy);
+    vec4 a=groundSample(origin+0.008+fract(p+materialHash(i))*0.484,layer,dx,dy,origin);
+    vec4 b=groundSample(origin+0.008+fract(p+materialHash(i+vec2(1,0)))*0.484,layer,dx,dy,origin);
+    vec4 c=groundSample(origin+0.008+fract(p+materialHash(i+vec2(0,1)))*0.484,layer,dx,dy,origin);
+    vec4 d=groundSample(origin+0.008+fract(p+materialHash(i+vec2(1)))*0.484,layer,dx,dy,origin);
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
 vec4 scannedMaterial(vec2 p,vec2 origin,int layer) {
@@ -490,7 +491,7 @@ void main()
                 // randomly shifted photos would turn their joints into ghosts.
                 vec2 mirrored=1.0-abs(fract(materialCoord*.5)*2.0-1.0);
                 material=groundSample(v_MaterialOrigin+.008+mirrored*.484,v_TextureLayer,
-                    dFdx(materialCoord)*.484,dFdy(materialCoord)*.484);
+                    dFdx(materialCoord)*.484,dFdy(materialCoord)*.484,v_MaterialOrigin);
             } else material=scannedMaterial(materialCoord,v_MaterialOrigin,v_TextureLayer);
             float broad=surfaceNoise(world/19.0)*0.08+surfaceNoise(world/6.0)*0.035;
             material.rgb*=0.96+broad;

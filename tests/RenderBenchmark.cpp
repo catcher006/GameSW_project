@@ -23,9 +23,10 @@
 #include "../SimpleGame/GlfwWindow.h"
 namespace {
 int captureWidth=1280,captureHeight=720;
-unsigned RenderedTriangles(const ModularBuildings::Model& model) {
+unsigned RenderedTriangles(const ModularBuildings::Model& model,ModularBuildings::Visibility visibility={}) {
     unsigned count=0;
-    for(const auto& part:model.parts)if(!part.collisionOnly)count+=part.count/3;
+    for(const auto& part:model.parts)
+        if(!part.collisionOnly && !(visibility.activeFloor<0 && part.interiorOnly)) count+=part.count/3;
     return count;
 }
 unsigned HiddenRenderedParts(const ModularBuildings::Model& model,const ModularBuildings::Visibility& visibility) {
@@ -232,6 +233,7 @@ struct RendererAssetTests {
             if(gpu.vao)glDeleteVertexArrays(1,&gpu.vao);
             if(gpu.vbo)glDeleteBuffers(1,&gpu.vbo);
             if(gpu.ebo)glDeleteBuffers(1,&gpu.ebo);
+            if(gpu.materialBuffer)glDeleteBuffers(1,&gpu.materialBuffer);
             if(gpu.basecolor)glDeleteTextures(1,&gpu.basecolor);
             gpu={};
         };
@@ -259,7 +261,7 @@ struct RendererAssetTests {
             renderer.SetObjectScale(0,ground,scale);
             assert(renderer.DrawBuildingModel(id,0,ground,facingX,facingY,player,filter));
             renderer.ResetObjectScale();renderer.EndFrame();glFinish();
-            assert(glGetError()==GL_NO_ERROR && renderer.ModelStats().triangles==RenderedTriangles(model));
+            assert(glGetError()==GL_NO_ERROR && renderer.ModelStats().triangles==RenderedTriangles(model,filter));
             auto pixels=ReadFramePixels();assert(SaveFrameBitmap((prefix+suffix+".bmp").c_str(),pixels));return pixels;
         };
         const auto full=draw("-full");draw("-rear",{},0,1);
@@ -428,6 +430,7 @@ struct RendererAssetTests {
             if(gpu.vao)glDeleteVertexArrays(1,&gpu.vao);
             if(gpu.vbo)glDeleteBuffers(1,&gpu.vbo);
             if(gpu.ebo)glDeleteBuffers(1,&gpu.ebo);
+            if(gpu.materialBuffer)glDeleteBuffers(1,&gpu.materialBuffer);
             gpu={};
         };
         const float originY=-CameraProjection::Dot(center,frame.up)*WorldContent::kPixelsPerMetre;
@@ -539,7 +542,7 @@ struct RendererAssetTests {
             renderer.ResetObjectScale();renderer.EndFrame();glFinish();
             assert(glGetError()==GL_NO_ERROR);
             const auto& model=*Get(id);const auto stats=renderer.ModelStats();
-            assert(stats.models==1 && stats.parts==model.parts.size() && stats.triangles==RenderedTriangles(model));
+            assert(stats.models==1 && stats.parts==model.parts.size() && stats.triangles==RenderedTriangles(model,filter));
             const unsigned hidden=HiddenRenderedParts(model,filter);
             assert(stats.hiddenParts==hidden);
             const auto lighting=renderer.m_BuildingLightingStats;
@@ -1231,6 +1234,25 @@ struct RendererAssetTests {
         renderer.Resize(0,0);assert(renderer.m_WindowSizeX==1280 && renderer.m_WindowSizeY==720);
     }
     static void Check(Renderer& renderer) {
+        // A queued sprite keeps its blend when the next actor changes animation.
+        // Compare with an explicit submission at each boundary, including a mixed batch.
+        const auto actorBatch=[&](bool separate,bool drawActors) {
+            const float left[]={-130,-70,-10,-70,-10,70,-130,70},right[]={-30,-70,90,-70,90,70,-30,70};
+            const float uv[]={0,1,1,1,1,0,0,0};
+            renderer.BeginFrame(2.f);
+            renderer.DrawRect(0,0,320,200,.25f,.3f,.4f);
+            if(separate) renderer.FlushBatch();
+            renderer.SetPlayerAnimation(PlayerMotion::Walk,3,.17f);
+            if(drawActors) renderer.DrawTexturedQuad(left,uv,1024+renderer.m_PlayerFrame);
+            if(separate) renderer.FlushBatch();
+            renderer.SetPlayerAnimation(PlayerMotion::Walk,5,.71f);
+            if(drawActors) renderer.DrawTexturedQuad(right,uv,1024+renderer.m_PlayerFrame);
+            renderer.EndFrame();
+            return ReadFramePixels();
+        };
+        const auto split=actorBatch(true,true);
+        assert(split!=actorBatch(false,false));
+        assert(split==actorBatch(false,true));
         renderer.BeginActorDepth(0.f,0.f,1.f);
         glUseProgram(renderer.m_PostProcessShader);
         renderer.EndActorDepth();

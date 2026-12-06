@@ -34,6 +34,7 @@ namespace
     constexpr int kCoastalGroundLayer=2052;
     constexpr int kLandCoverLayer=2053;
     constexpr GLuint kLivingPartTextureUnit=9;
+    constexpr GLuint kBuildingMaterialBlockBinding=1; // The player bone palette uses binding 0.
     constexpr GLuint kBuildingAlbedoTextureUnit=10,kBuildingSurfaceTextureUnit=11,kBuildingGroundTextureUnit=12;
     constexpr GLuint kBuildingSunTextureUnit=13;
     constexpr GLuint kDoorMotionTextureUnit=14;
@@ -259,6 +260,7 @@ void Renderer::InitializeUniforms()
 		location("u_Viewport"), location("u_SurfaceTime"), location("u_LandCoverMapping"),
 		location("u_HasLandLight"), location("u_LandLightMapping"),
 		location("u_PlayerNextFrame"), location("u_PlayerFrameBlend"),
+		location("u_ActorDepth"), location("u_ActorProjection"),
 	};
 	glUseProgram(m_PostProcessShader);
 	glUniform1i(glGetUniformLocation(m_PostProcessShader, "u_Scene"), 0);
@@ -641,6 +643,7 @@ void Renderer::DeleteGraphicsResources()
         if(model.vao)glDeleteVertexArrays(1,&model.vao);
         if(model.vbo)glDeleteBuffers(1,&model.vbo);
         if(model.ebo)glDeleteBuffers(1,&model.ebo);
+        if(model.materialBuffer)glDeleteBuffers(1,&model.materialBuffer);
         if(model.basecolor)glDeleteTextures(1,&model.basecolor);
     }
     if(m_LivingOpaqueProgram.id)glDeleteProgram(m_LivingOpaqueProgram.id);
@@ -698,6 +701,7 @@ void Renderer::Resize(int width,int height)
     if(width<=0 || height<=0 || (m_WindowSizeX==unsigned(width) && m_WindowSizeY==unsigned(height))) return;
     m_WindowSizeX=unsigned(width);m_WindowSizeY=unsigned(height);
     m_Instances.clear();
+    m_BatchUsesSceneTextures=m_BatchUsesPlayerFrames=false;
     glBindTexture(GL_TEXTURE_2D,m_SceneTexture);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);
     glBindRenderbuffer(GL_RENDERBUFFER,m_DepthBuffer);
@@ -830,6 +834,7 @@ void Renderer::BeginFrame(float elapsedSeconds)
 	}
 
 	m_Instances.clear();
+    m_BatchUsesSceneTextures=m_BatchUsesPlayerFrames=false;
 	glBindFramebuffer(GL_FRAMEBUFFER, m_SceneFrameBuffer);
 	glViewport(0, 0, m_WindowSizeX, m_WindowSizeY);
 	glDisable(GL_DEPTH_TEST);
@@ -925,8 +930,7 @@ void Renderer::PrepareBuildingMaterials()
 
 void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
 {
-    auto& gpu=m_LivingGpu[id];
-    if(gpu.vao) return;
+    if(m_LivingGpu[id].vao) return;
     if(!m_LivingOpaqueProgram.id) {
         PrepareBuildingMaterials();
         // Two RGBA texels per part store the XY yaw and XYZ translation.
@@ -944,6 +948,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.id=CompileShaders("./Shaders/LivingBuilding.vs","./Shaders/LivingBuilding.fs",fragmentDefine);
             if(!program.id) throw std::runtime_error("Living building shader unavailable; restore Shaders/LivingBuilding.vs and .fs");
             const auto uniform=[&](const char* name) {return glGetUniformLocation(program.id,name);};
+            glUniformBlockBinding(program.id,glGetUniformBlockIndex(program.id,"BuildingMaterials"),kBuildingMaterialBlockBinding);
             program.viewport=uniform("u_Viewport");
             program.origin=uniform("u_Origin");
             program.facing=uniform("u_Facing");
@@ -993,7 +998,19 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     }
     const bool hasModelTexture=std::any_of(model.materials.begin(),model.materials.end(),
         [](const ModularBuildings::Material& material){return material.textureLayer==9;});
-    struct GpuVertex {ModularBuildings::Vertex vertex;float part;float properties[12];};
+    // The LFBM format caps the table at 256 materials. Its std140 array fits
+    // within the minimum 16 KiB uniform block guaranteed by OpenGL 3.3.
+    std::array<std::array<float,12>,256> materials={};
+    for(size_t i=0;i<model.materials.size();++i) {
+        const auto& material=model.materials[i];
+        materials[i]={{material.roughness,material.metallic,material.normalStrength,material.textureScale,
+            material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
+            float(material.textureLayer),float(material.mappingMode),float(material.flags),
+            material.name=="INFRASTRUCTURE_water"?1.f:0.f}};
+    }
+    LivingGpuModel gpu;
+    struct GpuVertex {ModularBuildings::Vertex vertex;GLuint attributes;};
+    static_assert(sizeof(GpuVertex)==56,"Building vertex layout");
     std::vector<GpuVertex> vertices;
     vertices.reserve(model.vertices.size());
     std::vector<GLuint> indices;
@@ -1002,22 +1019,33 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     for(unsigned part=0;part<model.parts.size();part++) {
         const auto& range=model.parts[part];
         if(range.collisionOnly || !range.count) continue;
-        gpu.hasInteriorOnly=gpu.hasInteriorOnly || range.interiorOnly;
-        const auto& material=model.materials[range.material];
-        // A negative attribute marks a possible moving part while keeping its
-        // original index available to each shader's coverage lookup.
+        if(range.interiorOnly) ++gpu.interiorParts;
+        else {
+            const auto offset=indices.size()*sizeof(GLuint);
+            const bool adjacent=!gpu.exteriorCounts.empty() &&
+                reinterpret_cast<size_t>(gpu.exteriorOffsets.back())+size_t(gpu.exteriorCounts.back())*sizeof(GLuint)==offset;
+            if(adjacent) gpu.exteriorCounts.back()+=range.count;
+            else {
+                gpu.exteriorCounts.push_back(GLsizei(range.count));
+                gpu.exteriorOffsets.push_back(reinterpret_cast<const void*>(offset));
+            }
+            gpu.exteriorIndices+=range.count;
+        }
+        // LFBM permits at most 20,000 parts and 256 materials. The two shadow
+        // programs need only the door and transmissive flags, not the material table.
         const bool movingPart=door && part<door->partLeaf.size() && door->partLeaf[part]>=0;
-        const float partAttribute=movingPart?-float(part+1):float(part);
+        const GLuint attributes=part | (range.material<<16) | (movingPart?1u<<24:0u) |
+            ((model.materials[range.material].flags&1u)<<25);
         const unsigned first=model.FirstVertex(range);
         const size_t end=part+1<model.parts.size()?model.FirstVertex(model.parts[part+1]):model.vertices.size();
         const GLuint base=GLuint(vertices.size());
         for(size_t i=first;i<end;++i) {
             const auto& vertex=model.vertices[i];
-            vertices.push_back({vertex,partAttribute,{material.roughness,material.metallic,material.normalStrength,material.textureScale,
-                material.detailStrength,material.weathering,material.aoStrength,material.specularLevel,
-                float(material.textureLayer),float(material.mappingMode),float(material.flags),
-                material.name=="INFRASTRUCTURE_water"?1.f:0.f}});
-            gpu.opaque=gpu.opaque && vertex.a==1.f;
+            vertices.push_back({vertex,attributes});
+            if(vertex.a!=1.f) {
+                gpu.opaque=false;
+                if(!range.interiorOnly) gpu.exteriorOpaque=false;
+            }
         }
         for(unsigned i=range.first;i<range.first+range.count;++i)
             indices.push_back(base+model.LocalIndex(range,i));
@@ -1063,22 +1091,43 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
         glGenerateMipmap(GL_TEXTURE_2D);
         glActiveTexture(GL_TEXTURE0);
     }
+    glGenBuffers(1,&gpu.materialBuffer);
+    glBindBuffer(GL_UNIFORM_BUFFER,gpu.materialBuffer);
+    glBufferData(GL_UNIFORM_BUFFER,sizeof(materials),materials.data(),GL_STATIC_DRAW);
     glGenVertexArrays(1,&gpu.vao);glGenBuffers(1,&gpu.vbo);
     glBindVertexArray(gpu.vao);glBindBuffer(GL_ARRAY_BUFFER,gpu.vbo);
     glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(GpuVertex),vertices.data(),GL_STATIC_DRAW);
     glGenBuffers(1,&gpu.ebo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,gpu.ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,indices.size()*sizeof(GLuint),indices.data(),GL_STATIC_DRAW);
-    const int components[]={3,3,4,1,2,1,4,4,4};const size_t offsets[]={0,12,24,52,40,48,56,72,88};
-    for(int a=0;a<9;a++) {
+    const int components[]={3,3,4,1,2,1};const size_t offsets[]={0,12,24,52,40,48};
+    for(int a=0;a<6;a++) {
         glEnableVertexAttribArray(a);
-        glVertexAttribPointer(a,components[a],GL_FLOAT,GL_FALSE,sizeof(GpuVertex),reinterpret_cast<void*>(offsets[a]));
+        if(a==3) glVertexAttribIPointer(a,1,GL_UNSIGNED_INT,sizeof(GpuVertex),reinterpret_cast<void*>(offsets[a]));
+        else glVertexAttribPointer(a,components[a],GL_FLOAT,GL_FALSE,sizeof(GpuVertex),reinterpret_cast<void*>(offsets[a]));
     }
     gpu.indices=GLsizei(indices.size());
+    m_LivingGpu[id]=std::move(gpu);
+}
+
+void Renderer::DrawLivingMesh(const LivingGpuModel& mesh,bool exterior)
+{
+    glBindVertexArray(mesh.vao);
+    if(exterior) {
+        if(mesh.exteriorCounts.empty()) return;
+        glMultiDrawElements(GL_TRIANGLES,mesh.exteriorCounts.data(),GL_UNSIGNED_INT,
+            mesh.exteriorOffsets.data(),GLsizei(mesh.exteriorCounts.size()));
+        ++m_DrawCallsThisFrame;
+        m_TriangleInstancesThisFrame+=mesh.exteriorIndices/3;
+    } else {
+        glDrawElements(GL_TRIANGLES,mesh.indices,GL_UNSIGNED_INT,nullptr);
+        ++m_DrawCallsThisFrame;
+        m_TriangleInstancesThisFrame+=mesh.indices/3;
+    }
 }
 
 const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,const ModularBuildings::Model& model,
-    int facingX,int facingY,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds)
+    int facingX,int facingY,bool exterior,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds)
 {
     if(!m_BuildingSunShadowsEnabled || m_WorldSunStrength<=.01f || m_WorldSun.z<=.05f)return nullptr;
     // This cache is bounded independently of the number of authored parts.
@@ -1089,7 +1138,7 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
     unsigned casterTriangles=0;
     for(size_t i=0;i<model.parts.size();++i) {
         const auto& part=model.parts[i];const auto& material=model.materials[part.material];
-        const bool caster=!part.collisionOnly && !(material.flags&1u) && model.Corner(part,part.first).a>=.5f &&
+        const bool caster=part.count && !part.collisionOnly && !(exterior && part.interiorOnly) && !(material.flags&1u) && model.Corner(part,part.first).a>=.5f &&
             (!usePartOpacity || m_LivingOpacity[i]>=.5f);
         mask=(mask^std::uint64_t(caster))*1099511628211ull;
         if(caster)casterTriangles+=part.count/3;
@@ -1139,15 +1188,13 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
     glUniform1i(m_BuildingSunProgram.skipPartOpacity,!usePartOpacity);
     glUniform1i(m_BuildingSunProgram.useDoorMotion,doorProgress>0.f);
     glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,2.f);
-    glBindVertexArray(m_LivingGpu[id].vao);
-    glDrawElements(GL_TRIANGLES,m_LivingGpu[id].indices,GL_UNSIGNED_INT,nullptr);
+    DrawLivingMesh(m_LivingGpu[id],exterior);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER,oldDraw);glBindFramebuffer(GL_READ_FRAMEBUFFER,oldRead);
     glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
     entry.model=id;entry.facingX=facingX;entry.facingY=facingY;entry.sun=sun;entry.casterMask=mask;entry.lastUsed=m_BuildingShadowClock;
     entry.doorProgress=doorProgress;
     ++m_BuildingLightingStats.shadowMapsRendered;m_BuildingLightingStats.shadowCasterTriangles+=casterTriangles;
-    ++m_DrawCallsThisFrame;m_TriangleInstancesThisFrame+=m_LivingGpu[id].indices/3;
     return &entry;
 }
 
@@ -1215,7 +1262,8 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     };
     addSightline(player);
     for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
-    const bool hasVisibilityFilter=gpu.hasInteriorOnly || visibility.activeFloor>=0 || visibility.hideRoof || visibility.hiddenRoles!=0;
+    const bool exterior=gpu.interiorParts && visibility.activeFloor<0;
+    const bool hasVisibilityFilter=visibility.activeFloor>=0 || visibility.hideRoof || visibility.hiddenRoles!=0;
     bool usePartOpacity=false;
     m_LivingStats.parts+=unsigned(model->parts.size());
     if(useDoorMotion) m_DoorMotion.resize(model->parts.size());
@@ -1247,16 +1295,16 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
             m_LivingOpacity.push_back(alpha);
             if(alpha==0.f) ++m_LivingStats.hiddenParts;
             else if(alpha<1.f) ++m_LivingStats.fadedParts;
-            usePartOpacity=usePartOpacity || alpha<1.f;
+            usePartOpacity=usePartOpacity || (alpha<1.f && !(exterior && part.interiorOnly));
         }
-    }
+    } else if(exterior) m_LivingStats.hiddenParts+=gpu.interiorParts;
     if(useDoorMotion) {
         glBindBuffer(GL_TEXTURE_BUFFER,m_DoorMotionBuffer);
         glBufferData(GL_TEXTURE_BUFFER,m_DoorMotion.size()*sizeof(m_DoorMotion.front()),m_DoorMotion.data(),GL_STREAM_DRAW);
         glActiveTexture(GL_TEXTURE0+kDoorMotionTextureUnit);
         glBindTexture(GL_TEXTURE_BUFFER,m_DoorMotionTexture);
     }
-    const auto& program=gpu.opaque && !usePartOpacity?m_LivingOpaqueProgram:m_LivingCoverageProgram;
+    const auto& program=(exterior?gpu.exteriorOpaque:gpu.opaque) && !usePartOpacity?m_LivingOpaqueProgram:m_LivingCoverageProgram;
     if(usePartOpacity) {
         const bool initialize=m_LivingPartTexture==0;
         if(initialize) {
@@ -1269,7 +1317,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glBindTexture(GL_TEXTURE_BUFFER,m_LivingPartTexture);
         if(initialize) glTexBuffer(GL_TEXTURE_BUFFER,GL_R32F,m_LivingPartBuffer);
     }
-    const auto* sunShadow=PrepareBuildingSunShadow(id,*model,facingX,facingY,usePartOpacity,doorProgress,drawBounds);
+    const auto* sunShadow=PrepareBuildingSunShadow(id,*model,facingX,facingY,exterior,usePartOpacity,doorProgress,drawBounds);
     if(m_VertexArrayState==VertexArrayState::Preserve) glBindFramebuffer(GL_FRAMEBUFFER,m_SceneFrameBuffer);
     if(castsShadow) {
         const auto& shadow=m_BuildingShadowProgram;
@@ -1285,8 +1333,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glUniform1i(shadow.useDoorMotion,useDoorMotion);
         glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);
         glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        glBindVertexArray(gpu.vao);glDrawElements(GL_TRIANGLES,gpu.indices,GL_UNSIGNED_INT,nullptr);
-        ++m_DrawCallsThisFrame;m_TriangleInstancesThisFrame+=gpu.indices/3;
+        DrawLivingMesh(gpu,exterior);
     }
     glUseProgram(program.id);
     if(program.skipPartOpacity>=0) glUniform1i(program.skipPartOpacity,!usePartOpacity);
@@ -1322,11 +1369,10 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     // Existing photo sprites still use their original diagonal painter order.
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
-    glBindVertexArray(gpu.vao);
-    glDrawElements(GL_TRIANGLES,gpu.indices,GL_UNSIGNED_INT,nullptr);
-    ++m_DrawCallsThisFrame;++m_LivingStats.models;
-    m_LivingStats.triangles+=gpu.indices/3;
-    m_TriangleInstancesThisFrame+=gpu.indices/3;
+    glBindBufferBase(GL_UNIFORM_BUFFER,kBuildingMaterialBlockBinding,gpu.materialBuffer);
+    DrawLivingMesh(gpu,exterior);
+    ++m_LivingStats.models;
+    m_LivingStats.triangles+=(exterior?gpu.exteriorIndices:gpu.indices)/3;
     glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(previousVao);glBindBuffer(GL_ARRAY_BUFFER,0);glActiveTexture(GL_TEXTURE0);
     return true;
@@ -1346,6 +1392,12 @@ void Renderer::SubmitTriangle(float ax, float ay, float bx, float by, float cx, 
         cy=m_ObjectPivotY+(cy-m_ObjectPivotY)*m_ObjectScale;
     }
     if(layer!=4096) {r*=m_WorldTint.x;g*=m_WorldTint.y;b*=m_WorldTint.z;}
+    // Solid shapes sample nothing. Only animated sprites and their shadows read the frame blend.
+    if(layer>=0.f) {
+        if((layer>=1024 && layer<1024+kPlayerLayerCount) || (layer>=3072 && layer<3072+kPlayerLayerCount))
+            m_BatchUsesPlayerFrames=true;
+        else m_BatchUsesSceneTextures=true;
+    }
 	m_Instances.push_back({ ax, ay, bx, by, cx, cy, ua,va,ub,vb,uc,vc,r,g,b,a,layer });
 	++m_TriangleInstancesThisFrame;
 
@@ -1388,39 +1440,43 @@ void Renderer::FlushBatch()
 	++m_SceneBatchFlushesThisFrame;
 
 	glUseProgram(m_SolidShader);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D_ARRAY,m_SpriteTextureArray);
-    glUniform2f(m_SceneUniforms.terrainCamera,m_TerrainCameraX,m_TerrainCameraY);
-    glUniform1f(m_SceneUniforms.terrainHalfHeight,m_TerrainHalfHeight);
-    glUniform2f(m_SceneUniforms.terrainProjection,m_TerrainHalfWidth,m_TerrainGroundOffset);
-    glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,m_WorldBackground?m_WorldBackground->ColorTexture():0);
-    glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D_ARRAY,m_WorldBackground?m_WorldBackground->MaterialTexture():0);
-    glUniform1i(m_SceneUniforms.useIsolatedGround,m_WorldBackground!=nullptr);
-    glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,m_FuturePropTextureArray);
-    glActiveTexture(GL_TEXTURE7);
-    glBindTexture(GL_TEXTURE_2D,m_GroundReflectionReady?m_WorldBackground->ReflectionTexture():0);
-    glUniform3f(m_SceneUniforms.worldSun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
-    glUniform1f(m_SceneUniforms.worldSunStrength,m_WorldSunStrength);
-    glUniform3f(m_SceneUniforms.waterAmbient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
-    glUniform3f(m_SceneUniforms.waterSunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
-    glUniform2f(m_SceneUniforms.viewport,ViewWidth(),ViewHeight());
-    glUniform1f(m_SceneUniforms.surfaceTime,m_CurrentFrameSeconds);
-    glActiveTexture(GL_TEXTURE8);
-    glBindTexture(GL_TEXTURE_2D,m_LandCoverTexture);
-    const float landStep=1.f/(std::max)(1,m_LandCoverSide);
-    glUniform4f(m_SceneUniforms.landCoverMapping,
-        float(m_LandCoverX),float(m_LandCoverY),landStep,landStep);
-    const GLuint groundLight=m_LandLighting && m_WorldBackground?m_WorldBackground->GroundLightTexture():0;
-    glActiveTexture(GL_TEXTURE9);
-    glBindTexture(GL_TEXTURE_2D,groundLight);
-    glUniform1i(m_SceneUniforms.hasLandLight,groundLight!=0);
-    glUniform4fv(m_SceneUniforms.landLightMapping,1,m_LandLightBounds);
-    glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D_ARRAY,m_PlayerTextureArray);
-    glUniform1i(m_SceneUniforms.playerNextFrame,m_PlayerNextFrame);
-    glUniform1f(m_SceneUniforms.playerFrameBlend,m_PlayerBlend);
-    glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressPages[m_AddressPage]);
+    if(m_BatchUsesSceneTextures) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,m_SpriteTextureArray);
+        glUniform2f(m_SceneUniforms.terrainCamera,m_TerrainCameraX,m_TerrainCameraY);
+        glUniform1f(m_SceneUniforms.terrainHalfHeight,m_TerrainHalfHeight);
+        glUniform2f(m_SceneUniforms.terrainProjection,m_TerrainHalfWidth,m_TerrainGroundOffset);
+        glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,m_WorldBackground?m_WorldBackground->ColorTexture():0);
+        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D_ARRAY,m_WorldBackground?m_WorldBackground->MaterialTexture():0);
+        glUniform1i(m_SceneUniforms.useIsolatedGround,m_WorldBackground!=nullptr);
+        glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,m_FuturePropTextureArray);
+        glActiveTexture(GL_TEXTURE7);
+        glBindTexture(GL_TEXTURE_2D,m_GroundReflectionReady?m_WorldBackground->ReflectionTexture():0);
+        glUniform3f(m_SceneUniforms.worldSun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
+        glUniform1f(m_SceneUniforms.worldSunStrength,m_WorldSunStrength);
+        glUniform3f(m_SceneUniforms.waterAmbient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
+        glUniform3f(m_SceneUniforms.waterSunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
+        glUniform2f(m_SceneUniforms.viewport,ViewWidth(),ViewHeight());
+        glUniform1f(m_SceneUniforms.surfaceTime,m_CurrentFrameSeconds);
+        glActiveTexture(GL_TEXTURE8);
+        glBindTexture(GL_TEXTURE_2D,m_LandCoverTexture);
+        const float landStep=1.f/(std::max)(1,m_LandCoverSide);
+        glUniform4f(m_SceneUniforms.landCoverMapping,
+            float(m_LandCoverX),float(m_LandCoverY),landStep,landStep);
+        const GLuint groundLight=m_LandLighting && m_WorldBackground?m_WorldBackground->GroundLightTexture():0;
+        glActiveTexture(GL_TEXTURE9);
+        glBindTexture(GL_TEXTURE_2D,groundLight);
+        glUniform1i(m_SceneUniforms.hasLandLight,groundLight!=0);
+        glUniform4fv(m_SceneUniforms.landLightMapping,1,m_LandLightBounds);
+        glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D_ARRAY,m_AddressPages[m_AddressPage]);
+    }
+    if(m_BatchUsesPlayerFrames) {
+        glActiveTexture(GL_TEXTURE3);glBindTexture(GL_TEXTURE_2D_ARRAY,m_PlayerTextureArray);
+        glUniform1i(m_SceneUniforms.playerNextFrame,m_PlayerNextFrame);
+        glUniform1f(m_SceneUniforms.playerFrameBlend,m_PlayerBlend);
+    }
     glActiveTexture(GL_TEXTURE0);
 
 	const bool preserveVao = m_VertexArrayState == VertexArrayState::Preserve;
@@ -1431,7 +1487,9 @@ void Renderer::FlushBatch()
 	glBindVertexArray(m_SceneVao);
 	glBindBuffer(GL_ARRAY_BUFFER, m_InstanceVbo);
 	const auto uploadStart = SubmissionStamp(profiling);
-	glBufferData(GL_ARRAY_BUFFER, m_Instances.size() * sizeof(TriangleInstance), m_Instances.data(), GL_STREAM_DRAW);
+	const auto uploadBytes = m_Instances.size() * sizeof(TriangleInstance);
+	glBufferData(GL_ARRAY_BUFFER, uploadBytes, m_Instances.data(), GL_STREAM_DRAW);
+	m_InstanceUploadBytesInProfileWindow += uploadBytes;
 	const auto drawStart = SubmissionStamp(profiling);
 	glDrawArraysInstanced(GL_TRIANGLES, 0, 3, static_cast<GLsizei>(m_Instances.size()));
 	const auto drawEnd = SubmissionStamp(profiling);
@@ -1439,6 +1497,7 @@ void Renderer::FlushBatch()
 	glBindVertexArray(previousVao);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	m_Instances.clear();
+    m_BatchUsesSceneTextures=m_BatchUsesPlayerFrames=false;
 	if (profile)
 	{
 		const auto batchEnd = SubmissionClock::now();
@@ -1481,6 +1540,7 @@ void Renderer::LogFrameProfile()
 	m_ProfileWindowStartSeconds = m_CurrentFrameSeconds;
 	m_DrawCallsInProfileWindow = 0;
 	m_TriangleInstancesInProfileWindow = 0;
+	m_InstanceUploadBytesInProfileWindow = 0;
 	m_SceneBatchFlushesInProfileWindow = 0;
 	m_FramesInProfileWindow = 0;
 	m_FrameTimeSamplesInProfileWindow = 0;
@@ -1499,8 +1559,8 @@ void Renderer::AppendProfileSample(float framesPerSecond, float averageFrameMill
 {
 	if (!m_ProfileOutput) return;
 
-	const float averageInstanceUploadKib = averageInstances *
-		static_cast<float>(sizeof(TriangleInstance)) / 1024.f;
+	const float averageInstanceUploadKib = static_cast<float>(m_InstanceUploadBytesInProfileWindow) /
+		(1024.f * static_cast<float>(m_FramesInProfileWindow));
 	m_ProfileOutput->Submit({m_CurrentFrameSeconds, framesPerSecond, averageFrameMilliseconds,
 		minimumFrameMilliseconds, maximumFrameMilliseconds, averageDrawCalls, averageSceneBatches,
 		averageInstances, averageInstanceUploadKib, m_DrawCallsThisFrame, m_SceneBatchFlushesThisFrame,
@@ -2145,7 +2205,7 @@ bool Renderer::LoadPlayerAnimation()
 void Renderer::SetPlayerAnimation(int state,int direction,int frame)
 {
     // Queued player quads still use the previous frame blend.
-    FlushBatch();
+    if(m_BatchUsesPlayerFrames) FlushBatch();
     const int base=(state*8+direction)*kPlayerFramesPerDirection;
     m_PlayerFrame=base+frame;
     m_PlayerNextFrame=base+(state==PlayerMotion::Idle?(frame+1)%16:
@@ -2154,7 +2214,7 @@ void Renderer::SetPlayerAnimation(int state,int direction,int frame)
 }
 void Renderer::SetPlayerAnimation(int state,int direction,float phase,float entryBlend)
 {
-    FlushBatch();
+    if(m_BatchUsesPlayerFrames) FlushBatch();
     const int base=(state*8+direction)*kPlayerFramesPerDirection;
     const auto motion=static_cast<PlayerMotion::State>(state);
     if(state!=PlayerMotion::Idle && entryBlend<1.f) {
@@ -2203,9 +2263,9 @@ void Renderer::BeginActorDepth(float ground,float groundHeightMetres,float displ
         groundHeightMetres/frame.eye.z;
     const float py=m_ObjectPivotY*ViewHeight()*.5f;
     const float scaledFoot=py+(ground-py)*m_ObjectScale;
-    glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),1);
+    glUniform1i(m_SceneUniforms.actorDepth,1);
     const float depthScale=displayHeight>0.f?WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres)/displayHeight:1.f;
-    glUniform3f(glGetUniformLocation(m_SolidShader,"u_ActorProjection"),rootDepth,
+    glUniform3f(m_SceneUniforms.actorProjection,rootDepth,
         scaledFoot*2.f/ViewHeight(),
         depthScale*frame.eye.z*ViewHeight()*.5f/(frame.up.z*WorldContent::kPixelsPerMetre*m_ObjectScale));
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);
@@ -2215,7 +2275,7 @@ void Renderer::EndActorDepth()
 {
     FlushBatch();glDisable(GL_DEPTH_TEST);
     glUseProgram(m_SolidShader);
-    glUniform1i(glGetUniformLocation(m_SolidShader,"u_ActorDepth"),0);
+    glUniform1i(m_SceneUniforms.actorDepth,0);
 }
 
 void Renderer::DrawPlayerSprite(float cx,float ground,float height,float groundHeightMetres,float red,float green,float blue)

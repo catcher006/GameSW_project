@@ -7,11 +7,11 @@ in vec3 v_LocalNormal;
 in vec3 v_PosedLocalPosition;
 in vec2 v_Uv;
 in float v_Ao;
-flat in vec4 v_Properties;
-flat in vec4 v_Detail;
-flat in vec4 v_Mapping;
+flat in int v_PartMaterial;
+layout(std140) uniform BuildingMaterials {
+    vec4 u_Material[256*3];
+};
 #ifndef OPAQUE_LIVING_BUILDING
-flat in int v_Part;
 uniform samplerBuffer u_PartOpacity;
 uniform bool u_SkipPartOpacity;
 #endif
@@ -55,23 +55,23 @@ mat3 uvFrame(vec3 normal) {
     float scale=inversesqrt(max(max(dot(tangent,tangent),dot(bitangent,bitangent)),1e-12));
     return mat3(tangent*scale,bitangent*scale,normal);
 }
-void sampleMaterial(int layer,inout vec3 normal,out vec3 color,out vec2 roughAo) {
-    if(v_Mapping.y>.5) {
+void sampleMaterial(int layer,vec4 properties,bool uvMapped,inout vec3 normal,out vec3 color,out vec2 roughAo) {
+    if(uvMapped) {
         // UV0 is already scaled by the author to match the GLB material.
         color=texture(u_BaseColor,vec3(v_Uv,layer)).rgb;
         vec4 surface=texture(u_Surface,vec3(v_Uv,layer));
         roughAo=surface.ba;
-        normal=normalize(uvFrame(normal)*decodeNormal(surface.rg,v_Properties.z));
+        normal=normalize(uvFrame(normal)*decodeNormal(surface.rg,properties.z));
     } else {
         vec3 n=normalize(gl_FrontFacing?v_LocalNormal:-v_LocalNormal);
         vec3 weights=pow(abs(n),vec3(4));weights/=max(dot(weights,vec3(1)),.0001);
-        vec3 p=v_LocalPosition*v_Properties.w;
+        vec3 p=v_LocalPosition*properties.w;
         vec3 signs=sign(n);
         vec3 cx=vec3(p.y*signs.x,p.z,layer),cy=vec3(-p.x*signs.y,p.z,layer),cz=vec3(p.x*signs.z,p.y,layer);
         color=texture(u_BaseColor,cx).rgb*weights.x+texture(u_BaseColor,cy).rgb*weights.y+texture(u_BaseColor,cz).rgb*weights.z;
         vec4 sx=texture(u_Surface,cx),sy=texture(u_Surface,cy),sz=texture(u_Surface,cz);
         roughAo=(sx*weights.x+sy*weights.y+sz*weights.z).ba;
-        vec3 nx=decodeNormal(sx.rg,v_Properties.z),ny=decodeNormal(sy.rg,v_Properties.z),nz=decodeNormal(sz.rg,v_Properties.z);
+        vec3 nx=decodeNormal(sx.rg,properties.z),ny=decodeNormal(sy.rg,properties.z),nz=decodeNormal(sz.rg,properties.z);
         vec3 mapped=vec3(nx.z*signs.x,nx.x*signs.x,nx.y)*weights.x+
             vec3(-ny.x*signs.y,ny.z*signs.y,ny.y)*weights.y+vec3(nz.x*signs.z,nz.y,nz.z*signs.z)*weights.z;
         normal=normalize(rotateModel(mapped));
@@ -136,9 +136,11 @@ vec3 skyRadiance(vec3 direction,float roughness) {
     return environment*clamp(u_Ambient/vec3(.30,.34,.39),vec3(.05),vec3(2));
 }
 void main() {
+    int m=(v_PartMaterial>>16)*3;
+    vec4 properties=u_Material[m],detail=u_Material[m+1],mapping=u_Material[m+2];
 #ifndef OPAQUE_LIVING_BUILDING
     float opacity=v_Color.a;
-    if(!u_SkipPartOpacity) opacity*=texelFetch(u_PartOpacity,v_Part).r;
+    if(!u_SkipPartOpacity) opacity*=texelFetch(u_PartOpacity,v_PartMaterial&65535).r;
     // Coverage retains shared mesh/player depth for individually hidden parts.
     if(opacity<=31.0/32.0) {
         const int pattern[16]=int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5);
@@ -146,7 +148,7 @@ void main() {
         float threshold=(float(pattern[cell.y*4+cell.x])+.5)/16.0;
         // Very clear authored glazing uses a fixed dispersed sample pattern;
         // the repeated 4x4 cutaway grid would otherwise resemble wire mesh.
-        if(v_Mapping.z>.5 && v_Color.a<.5)
+        if(mapping.z>.5 && v_Color.a<.5)
             threshold=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
         if(opacity<=threshold) discard;
     }
@@ -155,8 +157,8 @@ void main() {
     vec3 geometricNormal=normal;
     // The renderer derives w only from the exact authored water material name.
     // Source flags, vertex colors, alpha and part identities remain unchanged.
-    bool water=v_Mapping.w>.5 && u_SurfaceEffects;
-    bool glass=v_Mapping.z>.5 && !water;
+    bool water=mapping.w>.5 && u_SurfaceEffects;
+    bool glass=mapping.z>.5 && !water;
     if(water)normal=waterNormal(normal);
     else if(glass && u_SurfaceEffects) {
         // Millimetre-scale plate-glass bowing changes reflections smoothly;
@@ -167,23 +169,23 @@ void main() {
         normal=normalize(normal+(warp-normal*dot(warp,normal))*.006);
     }
     vec3 albedo=v_Color.rgb;
-    float roughness=v_Properties.x,metallic=v_Properties.y;
+    float roughness=properties.x,metallic=properties.y;
     float ao=clamp(v_Ao,0.0,1.0);
-    int layer=int(v_Mapping.x+.5);
+    int layer=int(mapping.x+.5);
     if(layer==9) {
         // Model-specific UV texture contains the authored color, unlike the
         // shared material families that modulate a mean vertex color.
         albedo*=texture(u_ModelBaseColor,v_Uv).rgb;
     } else if(layer>0) {
-        vec3 textureColor;vec2 surface;sampleMaterial(layer,normal,textureColor,surface);
+        vec3 textureColor;vec2 surface;sampleMaterial(layer,properties,mapping.y>.5,normal,textureColor,surface);
         // Vertex color is the target mean linear albedo, preserving the PDF
         // palette while importing photographed variation at physical scale.
-        albedo*=mix(vec3(1),textureColor/max(u_TextureMean[layer].rgb,vec3(.015)),v_Detail.x);
-        roughness+=(surface.x-u_TextureMean[layer].a)*v_Detail.x;
-        ao*=mix(1.0,surface.y,v_Detail.z);
+        albedo*=mix(vec3(1),textureColor/max(u_TextureMean[layer].rgb,vec3(.015)),detail.x);
+        roughness+=(surface.x-u_TextureMean[layer].a)*detail.x;
+        ao*=mix(1.0,surface.y,detail.z);
     }
     albedo=clamp(albedo,vec3(.001),vec3(.98));
-    float baseDirt=exp(-max(v_LocalPosition.z,0.0)*1.5)*(1.0-normal.z*.5)*v_Detail.y;
+    float baseDirt=exp(-max(v_LocalPosition.z,0.0)*1.5)*(1.0-normal.z*.5)*detail.y;
     albedo*=1.0-baseDirt*.18;
     roughness=clamp(roughness+baseDirt*.08,.045,1.0);
     // Suppress shimmering highlights on subpixel bevels and normal detail.
@@ -198,7 +200,7 @@ void main() {
         albedo*=exp(-vec3(.32,.075,.035)/max(nv,.25));
         metallic=0.0;
     }
-    vec3 f0=mix(vec3(.08*v_Detail.w),albedo,metallic);
+    vec3 f0=mix(vec3(.08*detail.w),albedo,metallic);
     if(water)f0=vec3(.02037); // IOR 1.333, separate from plate glass and metal.
     vec3 f=fresnel(vh,f0);
     float alpha=roughness*roughness,alpha2=alpha*alpha;

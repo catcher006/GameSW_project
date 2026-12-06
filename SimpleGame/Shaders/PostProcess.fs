@@ -11,11 +11,19 @@ vec3 BrightPass(vec3 color)
 	return color * contribution;
 }
 
-vec3 ReadLinear(vec2 uv)
+vec3 DecodeLinear(vec3 color)
 {
 	// World passes already apply their own highlight shoulder and gamma.
 	// Decode only for the light addition; ordinary scene colours round-trip.
-	return pow(max(texture(u_Scene, uv).rgb, vec3(0.0)), vec3(2.2));
+	return pow(max(color, vec3(0.0)), vec3(2.2));
+}
+
+vec3 SampleBright(vec2 uv)
+{
+    vec3 sampleColor = texture(u_Scene, uv).rgb;
+    // Linear luminance cannot exceed the bloom threshold when every channel is at most one.
+    if (all(lessThanEqual(sampleColor, vec3(1.0)))) return vec3(0.0);
+    return BrightPass(DecodeLinear(sampleColor));
 }
 
 vec3 SampleBloom(vec2 uv, vec3 center)
@@ -24,20 +32,20 @@ vec3 SampleBloom(vec2 uv, vec3 center)
 	// A normalized, compact kernel affects highlights without blurring the
 	// scene or spreading isolated bright samples into distant ghost images.
 	vec3 bloom = BrightPass(center) * 0.25;
-	bloom += BrightPass(ReadLinear(uv + vec2( texel.x, 0.0))) * 0.125;
-	bloom += BrightPass(ReadLinear(uv + vec2(-texel.x, 0.0))) * 0.125;
-	bloom += BrightPass(ReadLinear(uv + vec2(0.0,  texel.y))) * 0.125;
-	bloom += BrightPass(ReadLinear(uv + vec2(0.0, -texel.y))) * 0.125;
-	bloom += BrightPass(ReadLinear(uv + vec2( texel.x,  texel.y))) * 0.0625;
-	bloom += BrightPass(ReadLinear(uv + vec2(-texel.x,  texel.y))) * 0.0625;
-	bloom += BrightPass(ReadLinear(uv + vec2( texel.x, -texel.y))) * 0.0625;
-	bloom += BrightPass(ReadLinear(uv + vec2(-texel.x, -texel.y))) * 0.0625;
+	bloom += SampleBright(uv + vec2( texel.x, 0.0)) * 0.125;
+	bloom += SampleBright(uv + vec2(-texel.x, 0.0)) * 0.125;
+	bloom += SampleBright(uv + vec2(0.0,  texel.y)) * 0.125;
+	bloom += SampleBright(uv + vec2(0.0, -texel.y)) * 0.125;
+	bloom += SampleBright(uv + vec2( texel.x,  texel.y)) * 0.0625;
+	bloom += SampleBright(uv + vec2(-texel.x,  texel.y)) * 0.0625;
+	bloom += SampleBright(uv + vec2( texel.x, -texel.y)) * 0.0625;
+	bloom += SampleBright(uv + vec2(-texel.x, -texel.y)) * 0.0625;
 	return bloom;
 }
 
 void main()
 {
-	vec3 scene = ReadLinear(v_Uv);
+	vec3 scene = DecodeLinear(texture(u_Scene, v_Uv).rgb);
 	vec3 bloom = min(SampleBloom(v_Uv, scene), vec3(0.5)) * 0.05;
 	vec3 displayColor = pow(scene + bloom, vec3(1.0 / 2.2));
 	FragColor = vec4(clamp(displayColor, 0.0, 1.0), 1.0);

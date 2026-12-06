@@ -162,7 +162,15 @@ private:
     bool LoadFutureProps();
     void PrepareLivingModel(int id, const ModularBuildings::Model& model);
     void PrepareBuildingMaterials();
-    struct LivingGpuModel {GLuint vao=0,vbo=0,ebo=0,basecolor=0;GLsizei indices=0;bool opaque=true,hasInteriorOnly=false;};
+    struct LivingGpuModel {
+        GLuint vao=0,vbo=0,ebo=0,materialBuffer=0,basecolor=0;
+        GLsizei indices=0,exteriorIndices=0;
+        unsigned interiorParts=0;
+        bool opaque=true,exteriorOpaque=true;
+        std::vector<GLsizei> exteriorCounts;
+        std::vector<const void*> exteriorOffsets;
+    };
+    void DrawLivingMesh(const LivingGpuModel& mesh,bool exterior);
     struct LivingProgram {
         GLuint id=0;
         GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
@@ -192,7 +200,7 @@ private:
     struct BuildingLightingStats {unsigned shadowMapsRendered=0,shadowCacheHits=0,shadowCasterTriangles=0;};
     BuildingLightingStats m_BuildingLightingStats;
     const BuildingSunShadow* PrepareBuildingSunShadow(int id,const ModularBuildings::Model& model,
-        int facingX,int facingY,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds);
+        int facingX,int facingY,bool exterior,bool usePartOpacity,float doorProgress,const ModularBuildings::Bounds& bounds);
     void ClearBuildingShadowCache() {
         for(auto& entry:m_BuildingShadowCache) {entry.model=-1;entry.lastUsed=0;}
     }
@@ -230,6 +238,8 @@ private:
 	GLuint m_InstanceVbo = 0;
 	GLuint m_UnitTriangleVbo = 0;
 	std::vector<TriangleInstance> m_Instances;
+    bool m_BatchUsesSceneTextures=false;
+    bool m_BatchUsesPlayerFrames=false;
     GLuint m_PhotoTextureArray = 0;
     GLuint m_LandCoverTexture = 0;
     int m_LandCoverX=0,m_LandCoverY=0,m_LandCoverSide=0;
@@ -272,6 +282,7 @@ private:
 		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1;
 		GLint viewport=-1, surfaceTime=-1, landCoverMapping=-1, hasLandLight=-1, landLightMapping=-1;
 		GLint playerNextFrame=-1, playerFrameBlend=-1;
+		GLint actorDepth=-1, actorProjection=-1;
 	} m_SceneUniforms;
 	GLuint m_SceneFrameBuffer = 0;
 	GLuint m_SceneTexture = 0;
@@ -281,6 +292,7 @@ private:
 	std::uint32_t m_SceneBatchFlushesThisFrame = 0;
 	std::uint64_t m_DrawCallsInProfileWindow = 0;
 	std::uint64_t m_TriangleInstancesInProfileWindow = 0;
+	std::uint64_t m_InstanceUploadBytesInProfileWindow = 0;
 	std::uint64_t m_SceneBatchFlushesInProfileWindow = 0;
 	std::uint32_t m_FramesInProfileWindow = 0;
 	std::uint64_t m_MeshCacheMemoryHits = 0;

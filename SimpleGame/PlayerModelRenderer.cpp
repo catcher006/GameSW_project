@@ -104,7 +104,9 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
 {
     auto& rig=m_PlayerRig;
     if(rig.attempted && !rig.vao) return false;
-    FlushBatch();
+    // Loading the rig changes GL state. Once loaded, its contact shadow can
+    // follow the queued triangles in the same batch, in submission order.
+    if(!rig.attempted) FlushBatch();
     GLint previousVao=0;
     if(m_VertexArrayState==VertexArrayState::Preserve) glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&previousVao);
     if(!rig.attempted && !LoadPlayerModel()) {
