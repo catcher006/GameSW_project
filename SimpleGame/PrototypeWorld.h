@@ -360,7 +360,16 @@ private:
     int m_PumpReserve=8;
     std::string PumpNote() const;
     std::vector<WalkTile> m_FieldPath,m_WorkshopPath;
+    struct DistrictStreetGrid;
     void InitializeExploration();
+    void GenerateRoadNetwork(std::array<DistrictStreetGrid,29>& centers);
+    void PlaceFacilities(const std::array<DistrictStreetGrid,29>& centers,std::vector<unsigned char>& occupied,std::array<int,29>& textileCount);
+    void ConnectFacilityEntrances();
+    void PlaceOrdinaryBuildings(std::vector<unsigned char>& occupied,std::array<int,29>& textileCount);
+    bool IsPaintableRoad(int x,int y) const;
+    void GenerateStreetSurfaces();
+    void GenerateBridgeSpans();
+    void PopulateStartingSettlements();
 	int UrbanZoneAt(int x,int y,int city) const;
 	void RebuildSceneGraph();
 	void SyncSceneActors();

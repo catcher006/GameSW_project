@@ -191,7 +191,27 @@ int PrototypeWorld::UrbanZoneAt(int x,int y,int city) const
         fabsf(float(y)-RiverCenterAt(x))-RiverHalfWidthAt(x));
 }
 
+struct PrototypeWorld::DistrictStreetGrid {
+        int x,y;
+        std::vector<int> streetsX,streetsY,blocksX,blocksY;
+    };
+
 void PrototypeWorld::InitializeExploration()
+{
+    std::array<DistrictStreetGrid,29> centers;
+    std::vector<unsigned char> occupied;
+    std::array<int,29> textileCount{};
+    GenerateRoadNetwork(centers);
+    PlaceFacilities(centers,occupied,textileCount);
+    ConnectFacilityEntrances();
+    PlaceOrdinaryBuildings(occupied,textileCount);
+    m_SidewalkTiles=std::move(occupied);
+    GenerateStreetSurfaces();
+    GenerateBridgeSpans();
+    PopulateStartingSettlements();
+}
+
+void PrototypeWorld::GenerateRoadNetwork(std::array<DistrictStreetGrid,29>& centers)
 {
     m_Monitor.map.reset();
     m_Facilities.clear();
@@ -285,11 +305,6 @@ void PrototypeWorld::InitializeExploration()
         cityStreets[city].x=makeLines(layout.x,layout.halfWidth,city,0);
         cityStreets[city].y=makeLines(layout.y,layout.halfHeight,city,1);
     }
-    struct DistrictCenter {
-        int x,y;
-        std::vector<int> streetsX,streetsY,blocksX,blocksY;
-    };
-    std::array<DistrictCenter,29> centers;
     for(int city=0;city<10;++city)
     {
         const City& c=m_Cities[city];
@@ -312,7 +327,6 @@ void PrototypeWorld::InitializeExploration()
             splitAxis(cityStreets[city].y,bounds.minY,bounds.maxY,d.streetsY,d.blocksY);
         }
     }
-    const int homeDistrict=m_Cities[m_StartCity].firstDistrict;
 
     m_Terrain.resize(kSide*kSide);
     m_RailTiles.assign(kSide*kSide,0);
@@ -437,7 +451,7 @@ void PrototypeWorld::InitializeExploration()
         };
         for(int district=c.firstDistrict;district<c.firstDistrict+c.districtCount;++district)
         {
-            const DistrictCenter& d=centers[district];
+            const DistrictStreetGrid& d=centers[district];
             route(c.x,c.y,d.x,d.y,5000+district,walkableDistricts?2:3,false);
             const auto bounds=WorldContent::DistrictBounds(city,district-c.firstDistrict,m_Layout);
             auto layStreet=[&](int line,int lo,int hi,int width,bool alongX) {
@@ -615,13 +629,19 @@ void PrototypeWorld::InitializeExploration()
             if(cls>0) m_ProtectedRoads[cell]=1;
         }
     }
+}
+
+void PrototypeWorld::PlaceFacilities(const std::array<DistrictStreetGrid,29>& centers,std::vector<unsigned char>& occupied,std::array<int,29>& textileCount)
+{
+    const int homeDistrict=m_Cities[m_StartCity].firstDistrict;
+    const bool walkableDistricts=m_Layout>=WorldContent::LayoutVersion::WalkableDistricts;
     // Reserve authored footprints after geography, roads and crossings exist.
     std::array<int,WorldContent::kSiteTypeCount> counts={};
     const bool streetFronts=m_Layout>=WorldContent::LayoutVersion::StreetFronts;
     const bool phaseOne=m_Layout>=WorldContent::LayoutVersion::PhaseOneShops;
     const int textile=TypeId(FacilityType::TextileWorkshop),supply=TypeId(FacilityType::DailySupplyShop);
-    std::array<int,29> textileCount{},supplyCount{};
-    std::vector<unsigned char> occupied(kSide*kSide,0);
+    std::array<int,29> supplyCount{};
+    occupied.assign(kSide*kSide,0);
     auto eligible=[&](int type,int x,int y,int city)
     {
         const auto& rule=WorldContent::kSiteBalance[type];
@@ -780,7 +800,7 @@ void PrototypeWorld::InitializeExploration()
         const City& c=m_Cities[city];
         for(int local=0;local<c.districtCount;++local) {
             const int district=c.firstDistrict+local;
-            const DistrictCenter& d=centers[district];
+            const DistrictStreetGrid& d=centers[district];
             if(phaseOne) {
                 for(int type:{textile,supply}) {
                     if((type==textile?textileCount[district]:supplyCount[district])==0)
@@ -829,7 +849,10 @@ void PrototypeWorld::InitializeExploration()
             findLot(crop,city,centers[district].x,centers[district].y,m_Cities[city].radius,1,false,district,1850);
         }
     }
+}
 
+void PrototypeWorld::ConnectFacilityEntrances()
+{
     // Trace each entrance to the connected street graph around all reserved
     // footprints. A nearest-road shortcut can lead to an isolated alley.
     std::vector<unsigned char> blocked(kSide*kSide,0);
@@ -950,13 +973,21 @@ void PrototypeWorld::InitializeExploration()
             }
         }
     }
+    m_BuildingFootprints=std::move(blocked);
+    m_BuildingAccess=std::move(connected);
+}
+
+void PrototypeWorld::PlaceOrdinaryBuildings(std::vector<unsigned char>& occupied,std::array<int,29>& textileCount)
+{
+    const bool neighborhoodBlocks=m_Layout>=WorldContent::LayoutVersion::NeighborhoodBlocks;
+    const bool walkableDistricts=m_Layout>=WorldContent::LayoutVersion::WalkableDistricts;
+    const bool streetFronts=m_Layout>=WorldContent::LayoutVersion::StreetFronts;
+    const bool phaseOne=m_Layout>=WorldContent::LayoutVersion::PhaseOneShops;
+    const int textile=TypeId(FacilityType::TextileWorkshop);
     // General buildings become fixed parcels after roads, bridge decks,
     // facility access routes and reserved facility footprints are final.
     m_Buildings.clear();
     m_BuildingCenters.assign(kSide*kSide,-1);
-    // Entrance routing is complete. Reuse its two full-map allocations for the parcel masks.
-    m_BuildingFootprints=std::move(blocked);
-    m_BuildingAccess=std::move(connected);
     m_BuildingFootprints.assign(kSide*kSide,0);
     m_BuildingAccess.assign(kSide*kSide,0);
     m_UrbanZones.assign(kSide*kSide,255);
@@ -1109,9 +1140,19 @@ void PrototypeWorld::InitializeExploration()
             }
         m_UrbanZones[center]=static_cast<unsigned char>(parcel.zone);
     }
+}
+
+bool PrototypeWorld::IsPaintableRoad(int x,int y) const
+{
+        return abs(x)<kExtent && abs(y)<kExtent &&
+            (GetTerrain(x,y)==Terrain::Road || GetTerrain(x,y)==Terrain::Bridge) &&
+            m_RoadClasses[(y+kExtent)*kSide+x+kExtent]>0;
+}
+
+void PrototypeWorld::GenerateStreetSurfaces()
+{
     // Pedestrian paving is generated from the completed streets and parcels.
     // It never crosses building/facility footprints or the river.
-    m_SidewalkTiles=std::move(occupied);
     m_SidewalkTiles.assign(kSide*kSide,0);
     m_CrosswalkTiles.assign(kSide*kSide,0);
     const int dirX[]={1,-1,0,0},dirY[]={0,0,1,-1};
@@ -1143,20 +1184,16 @@ void PrototypeWorld::InitializeExploration()
     // Derive paint from the final asphalt footprint, including merged streets.
     // The canonical centre is the lower of the two middle cells for even widths.
     m_RoadPaintSegments.clear();
-    auto asphalt=[&](int x,int y) {
-        return abs(x)<kExtent && abs(y)<kExtent &&
-            (GetTerrain(x,y)==Terrain::Road || GetTerrain(x,y)==Terrain::Bridge) &&
-            m_RoadClasses[(y+kExtent)*kSide+x+kExtent]>0;
-    };
+
     auto run=[&](int x,int y,int dx,int dy) {
         int length=0;
-        while(length<16 && asphalt(x+dx*(length+1),y+dy*(length+1))) ++length;
+        while(length<16 && IsPaintableRoad(x+dx*(length+1),y+dy*(length+1))) ++length;
         return length;
     };
     for(int y=-kExtent+17;y<kExtent-17;++y)
         for(int x=-kExtent+17;x<kExtent-17;++x) {
             const int cell=(y+kExtent)*kSide+x+kExtent;
-            if(!asphalt(x,y) || !m_RoadClasses[cell]) continue;
+            if(!IsPaintableRoad(x,y) || !m_RoadClasses[cell]) continue;
             const int left=run(x,y,-1,0),right=run(x,y,1,0);
             const int back=run(x,y,0,-1),front=run(x,y,0,1);
             const int widthX=left+right+1,widthY=back+front+1;
@@ -1174,7 +1211,7 @@ void PrototypeWorld::InitializeExploration()
                 for(int step=1;step<=4;++step) {
                     const int tx=x+(alongX?direction*step:0);
                     const int ty=y+(alongX?0:direction*step);
-                    if(!asphalt(tx,ty)) break;
+                    if(!IsPaintableRoad(tx,ty)) break;
                     const int lo=run(tx,ty,alongX?0:-1,alongX?-1:0);
                     const int hi=run(tx,ty,alongX?0:1,alongX?1:0);
                     // A junction extends well beyond BOTH carriageway edges.
@@ -1211,11 +1248,11 @@ void PrototypeWorld::InitializeExploration()
         std::vector<unsigned char> done(kSide*kSide,0);
         for(const RoadCorridor& corridor:m_RoadCorridors) {
             const int x=corridor.x,y=corridor.y,cell=(y+kExtent)*kSide+x+kExtent;
-            if(done[cell] || !asphalt(x,y)) continue;done[cell]=1;
+            if(done[cell] || !IsPaintableRoad(x,y)) continue;done[cell]=1;
             auto arm=[&](int dx,int dy) {
                 for(int step=2;step<=16;++step) {
                     const int ax=x+dx*step,ay=y+dy*step;
-                    if(abs(ax)>=kExtent-1 || abs(ay)>=kExtent-1 || !asphalt(ax,ay)) return -1;
+                    if(abs(ax)>=kExtent-1 || abs(ay)>=kExtent-1 || !IsPaintableRoad(ax,ay)) return -1;
                     const int index=(ay+kExtent)*kSide+ax+kExtent;
                     const int paint=(dx?xPaint:yPaint)[index];
                     if(paint>=0) return paint;
@@ -1236,7 +1273,7 @@ void PrototypeWorld::InitializeExploration()
             for(int dy=-int(floorf(halfY));dy<=int(floorf(halfY));++dy)
                 for(int dx=-int(floorf(halfX));dx<=int(floorf(halfX));++dx) {
                     const int tx=x+dx,ty=y+dy;
-                    if(asphalt(tx,ty)) m_JunctionTiles[(ty+kExtent)*kSide+tx+kExtent]=1;
+                    if(IsPaintableRoad(tx,ty)) m_JunctionTiles[(ty+kExtent)*kSide+tx+kExtent]=1;
                 }
         }
     }
@@ -1259,6 +1296,10 @@ void PrototypeWorld::InitializeExploration()
                StreetPropAt(x,y,nullptr))
                 m_StreetPropTiles[cell]=1;
         }
+}
+
+void PrototypeWorld::GenerateBridgeSpans()
+{
     // Convert connected water crossings into continuous deck bands.
     // The terrain tiles remain authoritative for navigation; spans are the
     // visual surface and railing path, including smoothed diagonal edges.
@@ -1329,7 +1370,7 @@ void PrototypeWorld::InitializeExploration()
                 m_BridgeRunTiles[cell]=1;
             }
             const auto roadAt=[&](int station,int lateral) {
-                return alongX?asphalt(station,lateral):asphalt(lateral,station);
+                return alongX?IsPaintableRoad(station,lateral):IsPaintableRoad(lateral,station);
             };
             const auto tileAt=[&](int station,int lateral) {
                 return alongX?GetTerrain(station,lateral):GetTerrain(lateral,station);
@@ -1516,6 +1557,10 @@ void PrototypeWorld::InitializeExploration()
         m_RoadPaintSegments.resize(retained);
         m_RoadPaintSegments.insert(m_RoadPaintSegments.end(),bridgePaint.begin(),bridgePaint.end());
     }
+}
+
+void PrototypeWorld::PopulateStartingSettlements()
+{
     // Attach people to the actual shared facilities after terrain and access
     // paths have been finalized. Each resident owns an independent goal/state.
     for(int city=0;city<10;++city) {
