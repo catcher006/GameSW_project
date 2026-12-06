@@ -188,6 +188,9 @@
     <ClInclude Include="SceneGraph.h" />
     <ClInclude Include="PlayerAnimation.h" />
     <ClInclude Include="PlayerWeapons.h" />
+    <ClInclude Include="GameInput.h" />
+    <ClInclude Include="FrameProfile.h" />
+    <ClInclude Include="HudArtwork.h" />
     <ClInclude Include="PrototypeWorld.h" />
     <ClInclude Include="ItemArt.h" />
     <ClInclude Include="Renderer.h" />
@@ -204,6 +207,9 @@
     <ClCompile Include="ModularBuildingData.cpp" />
     <ClCompile Include="WorldMonitoring.cpp" />
     <ClCompile Include="WorldRendering.cpp" />
+    <ClCompile Include="GameInput.cpp" />
+    <ClCompile Include="FrameProfile.cpp" />
+    <ClCompile Include="HudArtwork.cpp" />
     <ClCompile Include="PrototypeWorld.cpp" />
     <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldSave.cpp" />

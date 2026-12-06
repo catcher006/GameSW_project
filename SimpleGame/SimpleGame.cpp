@@ -26,7 +26,8 @@
 #include "ScreenScale.h"
 #include "ItemArt.h"
 #include "Renderer.h"
-#include "Win32EventProfile.h"
+#include "FrameProfile.h"
+#include "HudArtwork.h"
 
 namespace
 {
@@ -37,11 +38,7 @@ namespace
 	HWND g_EquipmentWindow = nullptr;
 	HWND g_LogoWindow = nullptr;
 	WNDPROC g_OriginalLogoWindowProc = nullptr;
-	Gdiplus::Bitmap* g_LogoBitmap = nullptr;
-	std::unique_ptr<Gdiplus::Bitmap> g_ScaledLogoBitmap, g_ItemAtlas;
-	ULONG_PTR g_LogoGdiplusToken = 0;
-	HICON g_LogoIconBig = nullptr;
-	HICON g_LogoIconSmall = nullptr;
+	std::unique_ptr<HudArtwork> g_Artwork;
 	HFONT g_UiFont = nullptr;
 	HFONT g_TitleFont = nullptr, g_DetailFont = nullptr, g_LabelFont = nullptr;
 	bool g_InspectionVisible = false;
@@ -54,32 +51,13 @@ namespace
 	float g_UiScale=1.f;
 }
 
-Gdiplus::Bitmap* PrepareGameLogo(int width,int height)
-{
-    if(!g_LogoBitmap || width<=0 || height<=0) return nullptr;
-    if(g_ScaledLogoBitmap && int(g_ScaledLogoBitmap->GetWidth())==width &&
-        int(g_ScaledLogoBitmap->GetHeight())==height) return g_ScaledLogoBitmap.get();
-    std::unique_ptr<Gdiplus::Bitmap> scaled(new Gdiplus::Bitmap(width,height,PixelFormat32bppPARGB));
-    if(scaled->GetLastStatus()!=Gdiplus::Ok) return nullptr;
-    {
-        Gdiplus::Graphics graphics(scaled.get());
-        graphics.Clear(Gdiplus::Color(0,0,0,0));
-        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        if(graphics.DrawImage(g_LogoBitmap,Gdiplus::Rect(0,0,width,height),0,0,
-            int(g_LogoBitmap->GetWidth()),int(g_LogoBitmap->GetHeight()),
-            Gdiplus::UnitPixel)!=Gdiplus::Ok) return nullptr;
-    }
-    g_ScaledLogoBitmap=std::move(scaled);
-    return g_ScaledLogoBitmap.get();
-}
-
 void LayoutHudWindows()
 {
     const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
     g_UiScale=layout.scale;
     const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
     const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,layout.dialogue};
-    if(g_LogoWindow) PrepareGameLogo(layout.logo.width,layout.logo.height);
+    if(g_LogoWindow) g_Artwork->PrepareLogo(layout.logo.width,layout.logo.height);
     for(int i=0;i<4;++i) if(windows[i]) {
         const auto& r=rects[i];
         SetWindowPos(windows[i],nullptr,r.x,r.y,r.width,r.height,SWP_NOZORDER|SWP_NOACTIVATE);
@@ -110,20 +88,7 @@ LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         PAINTSTRUCT paint;
         HDC dc=BeginPaint(window,&paint);
         RECT bounds={};GetClientRect(window,&bounds);
-        if(g_LogoBitmap && g_LogoBitmap->GetLastStatus()==Gdiplus::Ok)
-        {
-            Gdiplus::Graphics graphics(dc);
-            if(auto* logo=PrepareGameLogo(bounds.right,bounds.bottom))
-                graphics.DrawImage(logo,Gdiplus::Rect(0,0,bounds.right,bounds.bottom),
-                    0,0,bounds.right,bounds.bottom,Gdiplus::UnitPixel);
-            else {
-                graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                graphics.DrawImage(g_LogoBitmap,Gdiplus::Rect(0,0,bounds.right,bounds.bottom),
-                    0,0,int(g_LogoBitmap->GetWidth()),int(g_LogoBitmap->GetHeight()),Gdiplus::UnitPixel);
-            }
-            Gdiplus::Pen edge(Gdiplus::Color(220,61,73,78));
-            graphics.DrawRectangle(&edge,0,0,bounds.right-1,bounds.bottom-1);
-        }
+        g_Artwork->DrawLogo(dc,bounds);
         EndPaint(window,&paint);
         return 0;
     }
@@ -132,44 +97,8 @@ LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
 
 void InitializeGameLogo(HWND gameWindow)
 {
-    HINSTANCE instance=GetModuleHandleW(nullptr);
-    g_LogoIconBig=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),
-        IMAGE_ICON,64,64,LR_DEFAULTCOLOR));
-    g_LogoIconSmall=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),
-        IMAGE_ICON,16,16,LR_DEFAULTCOLOR));
-    if(g_LogoIconBig)
-    {
-        SetClassLongPtrW(gameWindow,GCLP_HICON,reinterpret_cast<LONG_PTR>(g_LogoIconBig));
-        SendMessageW(gameWindow,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(g_LogoIconBig));
-    }
-    if(g_LogoIconSmall)
-    {
-        SetClassLongPtrW(gameWindow,GCLP_HICONSM,reinterpret_cast<LONG_PTR>(g_LogoIconSmall));
-        SendMessageW(gameWindow,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(g_LogoIconSmall));
-    }
-    Gdiplus::GdiplusStartupInput startup;
-    if(Gdiplus::GdiplusStartup(&g_LogoGdiplusToken,&startup,nullptr)!=Gdiplus::Ok) return;
-    wchar_t module[MAX_PATH]={};GetModuleFileNameW(nullptr,module,MAX_PATH);
-    std::wstring dir(module);dir.resize(dir.find_last_of(L"\\/")+1);
-    const std::wstring roots[]={dir+L"..\\SimpleGame\\Assets\\",
-        dir+L"..\\..\\SimpleGame\\Assets\\",dir+L"Assets\\",
-        L"SimpleGame\\Assets\\",L"Assets\\"};
-    for(const auto& root:roots)
-    {
-        auto image=new Gdiplus::Bitmap((root+L"reascend-logo.png").c_str());
-        if(image->GetLastStatus()==Gdiplus::Ok)
-        {
-            g_LogoBitmap=image;
-            std::wcout<<L"Game logo: "<<(root+L"reascend-logo.png")<<std::endl;
-            break;
-        }
-        delete image;
-    }
-    for(const auto& root:roots) {
-        auto atlas=std::make_unique<Gdiplus::Bitmap>((root+ItemArt::Filename).c_str());
-        if(atlas->GetLastStatus()==Gdiplus::Ok) {g_ItemAtlas=std::move(atlas);break;}
-    }
-    if(!g_LogoBitmap) {std::cerr<<"Game logo asset missing\n";return;}
+    g_Artwork=std::make_unique<HudArtwork>(gameWindow);
+    if(!g_Artwork->HasLogo()) return;
     g_LogoWindow=CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",
         WS_CHILD|WS_VISIBLE,542,12,196,196,gameWindow,nullptr,
         GetModuleHandleW(nullptr),nullptr);
@@ -221,23 +150,6 @@ void DrawInspectionPanel(HDC dc)
     }
 }
 
-void DrawItemImage(HDC dc,int item,int x,int y,int size)
-{
-    if(!g_ItemAtlas || item<0 || item>=ItemArt::Count) return;
-    POINT ends[]={{x,y},{x+size,y+size}};
-    LPtoDP(dc,ends,2);
-    const int saved=SaveDC(dc);
-    SetMapMode(dc,MM_TEXT);
-    {
-        Gdiplus::Graphics graphics(dc);
-        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        const float w=float(g_ItemAtlas->GetWidth())/ItemArt::Columns,h=float(g_ItemAtlas->GetHeight())/ItemArt::Rows;
-        const Gdiplus::RectF dest(float(ends[0].x),float(ends[0].y),float(ends[1].x-ends[0].x),float(ends[1].y-ends[0].y));
-        graphics.DrawImage(g_ItemAtlas.get(),dest,(item%ItemArt::Columns)*w+1,(item/ItemArt::Columns)*h+1,w-2,h-2,Gdiplus::UnitPixel);
-    }
-    RestoreDC(dc,saved);
-}
-
 RECT BagCell(int slot,int width) {
     const int x=12+slot%2*((width-24)/2),y=35+slot/2*55;
     return {x,y,x+(width-24)/2-4,y+52};
@@ -264,7 +176,7 @@ void DrawBagPanel(HDC dc,int width)
         const auto& entry=items[index];
         RECT cell=BagCell(slot,width);
         HBRUSH brush=CreateSolidBrush(RGB(32,43,48));FillRect(dc,&cell,brush);DeleteObject(brush);
-        DrawItemImage(dc,entry.item,cell.left+4,cell.top+3,46);
+        g_Artwork->DrawItem(dc,entry.item,cell.left+4,cell.top+3,46);
         cell.left+=57;cell.top+=4;
         std::wstring name=std::to_wstring(slot+1)+L"   "+ItemArt::Name(entry.item);
         name+=(entry.item==ItemArt::Pistol?L" · 장탄 ":L" ×")+std::to_wstring(entry.count);
@@ -357,7 +269,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			HBRUSH brush=CreateSolidBrush(RGB(192,157,91)); FillRect(dc,&accent,brush); DeleteObject(brush);
 			InflateRect(&area,-16,-10);
             if(g_World && g_World->FeedbackItem()>=0) {
-                DrawItemImage(dc,g_World->FeedbackItem(),area.left,area.top,52);
+                g_Artwork->DrawItem(dc,g_World->FeedbackItem(),area.left,area.top,52);
                 area.left+=62;
             }
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
@@ -524,79 +436,6 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 	if (key == GLFW_KEY_C) g_World->Reload();
 }
 
-void UpdateMovement(GLFWwindow* window)
-{
-    const int keys[][2] = {
-        {GLFW_KEY_A, GLFW_KEY_LEFT}, {GLFW_KEY_D, GLFW_KEY_RIGHT},
-        {GLFW_KEY_W, GLFW_KEY_UP}, {GLFW_KEY_S, GLFW_KEY_DOWN}
-    };
-    for (int direction = 0; direction < 4; ++direction)
-        g_World->SetMoveKey(direction, glfwGetKey(window, keys[direction][0]) == GLFW_PRESS ||
-            glfwGetKey(window, keys[direction][1]) == GLFW_PRESS);
-
-    g_World->SetRunKey(glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
-        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
-}
-
-struct MovementPollSample {
-    double queueMs = 0.0;
-    double dispatchMs = 0.0;
-    double glfwMs = 0.0;
-    unsigned movementKeydowns = 0;
-};
-
-static bool IsMovementKeydown(const MSG& message, HWND gameWindow)
-{
-    return message.hwnd == gameWindow && message.message == WM_KEYDOWN &&
-        (message.wParam == 'W' || message.wParam == 'A' ||
-         message.wParam == 'S' || message.wParam == 'D');
-}
-
-static void PollGameEvents(HWND gameWindow, double& nextIdlePoll, MovementPollSample* sample)
-{
-    const double started = glfwGetTime();
-    const DWORD pending = HIWORD(GetQueueStatus(QS_ALLINPUT));
-    // GLFW also maintains modifier and cursor state. Service that work on a
-    // short deadline when idle, and process all pending Windows input immediately.
-    if (!pending && started < nextIdlePoll) {
-        if (sample) sample->queueMs = (glfwGetTime() - started) * 1000.0;
-        return;
-    }
-    nextIdlePoll = started + 0.004;
-    // The game window accepts physical keys only. Movement keydowns do not
-    // need TranslateMessage to post an extra WM_CHAR back to this thread.
-    // Process only a contiguous prefix, leaving other windows, shortcuts,
-    // IME and quit messages, as well as platform housekeeping, to GLFW.
-    if (pending & (QS_KEY | QS_POSTMESSAGE)) {
-        MSG message{};
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE) &&
-               IsMovementKeydown(message, gameWindow)) {
-            if (GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) break;
-            if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) break;
-            // Peeking may deliver sent messages reentrantly. If one posted
-            // quit, hand it back to the GLFW quit handler.
-            if (message.message == WM_QUIT) {
-                PostQuitMessage(static_cast<int>(message.wParam));
-                break;
-            }
-            const double dispatchStarted = sample ? glfwGetTime() : 0.0;
-            if (IsMovementKeydown(message, gameWindow)) {
-                if (sample) ++sample->movementKeydowns;
-            } else {
-                TranslateMessage(&message);
-            }
-            DispatchMessageW(&message);
-            if (sample) sample->dispatchMs += (glfwGetTime() - dispatchStarted) * 1000.0;
-        }
-    }
-    const double beforeGlfw = sample ? glfwGetTime() : 0.0;
-    glfwPollEvents();
-    if (sample) {
-        sample->queueMs = (beforeGlfw - started) * 1000.0 - sample->dispatchMs;
-        sample->glfwMs = (glfwGetTime() - beforeGlfw) * 1000.0;
-    }
-}
-
 int main(int argc, char** argv)
 {
 	using StartupClock=std::chrono::steady_clock;
@@ -719,34 +558,7 @@ int main(int argc, char** argv)
         std::cerr << "[모니터링] 자동 실행 실패. Python 3 설치와 tools/monitoring 폴더를 확인하세요.\n";
 	double lastFrame = glfwGetTime();
 	double nextSnapshot = lastFrame;
-	struct FrameSample {
-		double time, frame, events, update, render, swap, monitoring, hud;
-		std::array<float,4> positions;
-		unsigned backgroundRevision;
-		double gpuRenderMs=-1.0;
-		unsigned outstandingGpuQueries=0;
-		double presentProbeMs=0.0;
-		int previousGpuReadyAtRender=-1,previousGpuReadyAtSwap=-1;
-		int previousGpuReadyAfterSwap=-1,currentGpuReadyAfterSwap=-1;
-		int currentGpuReadyAtSwap=-1;
-		double queryReadbackMs=0,preSwapProbeMs=0,postSwapProbeMs=0;
-		double flushMs=0;
-		double swapStartIntervalMs=-1;
-		LONGLONG swapThreadCycles=-1;
-		int swapCpuBefore=-1,swapCpuAfter=-1;
-	};
 	std::vector<FrameSample> frameSamples;
-	struct StageSample {
-		PrototypeWorld::RenderStageProfile world;
-		double gpuBackgroundMs=-1.0;
-		std::size_t backgroundTriangles=0;
-		unsigned modelDraws=0,modelTriangles=0;
-		Renderer::SubmissionProfile submission;
-		Win32EventProfile::Sample events,hud;
-		MovementPollSample movementPoll;
-		double dialogueMs=0,statusMs=0;
-		bool dialogueChanged=false;
-	};
 	std::vector<StageSample> stageSamples;
 	const double loopStart=lastFrame;
 	const bool profiling=frameProfile.is_open();
@@ -778,36 +590,6 @@ int main(int argc, char** argv)
 			--gpuPending;
 		}
 	};
-    auto writeRows=[&](std::vector<FrameSample> frames,std::vector<StageSample> stages) {
-		for(size_t i=0;i<frames.size();++i) {
-			const auto& s=frames[i];
-			frameProfile << s.time << ',' << s.frame*1000 << ',' << s.events*1000 << ',' << s.update*1000 << ','
-				<< s.render*1000 << ',' << s.swap*1000 << ',' << s.monitoring*1000 << ',' << s.hud*1000;
-			for(float p:s.positions) frameProfile << ',' << p;
-			frameProfile << ',' << s.backgroundRevision << ',' << s.gpuRenderMs << ',' << s.outstandingGpuQueries;
-			if(profilePresent)
-				frameProfile << ',' << s.presentProbeMs << ',' << s.previousGpuReadyAtRender << ','
-					<< s.previousGpuReadyAtSwap << ',' << s.previousGpuReadyAfterSwap << ',' << s.currentGpuReadyAfterSwap
-					<< ',' << s.currentGpuReadyAtSwap << ',' << s.queryReadbackMs << ',' << s.preSwapProbeMs
-					<< ',' << s.postSwapProbeMs << ',' << s.swapStartIntervalMs << ',' << s.swapThreadCycles
-					<< ',' << s.swapCpuBefore << ',' << s.swapCpuAfter << ',' << s.flushMs;
-			if(profileStages) {
-				const auto& t=stages[i];
-				frameProfile << ',' << t.world.setupMs << ',' << t.world.backgroundPreparationMs << ',' << t.world.groundMs
-					<< ',' << t.world.backgroundDrawMs << ',' << t.world.actorsMs << ',' << t.world.frameEndMs
-					<< ',' << t.submission.batchSetupMs << ',' << t.submission.vaoQueryMs << ',' << t.submission.bufferUploadMs
-					<< ',' << t.submission.batchDrawMs << ',' << t.submission.postMs
-					<< ',' << t.events.handledMs << ',' << t.events.slowestMs << ',' << t.events.messageCount << ',' << t.events.queuedCount
-					<< ',' << t.events.slowestMessage << ',' << t.events.slowestWindow << ',' << t.events.lastQueuedMessage
-					<< ',' << t.movementPoll.queueMs << ',' << t.movementPoll.dispatchMs << ',' << t.movementPoll.glfwMs
-					<< ',' << t.movementPoll.movementKeydowns << ',' << t.events.queuedKeys << ',' << t.events.queuedCharacters
-					<< ',' << t.hud.handledMs << ',' << t.hud.slowestMs << ',' << t.hud.slowestMessage << ',' << t.hud.slowestWindow
-					<< ',' << t.dialogueMs << ',' << t.statusMs << ',' << t.dialogueChanged
-					<< ',' << t.gpuBackgroundMs << ',' << t.backgroundTriangles << ',' << t.modelDraws << ',' << t.modelTriangles;
-			}
-			frameProfile << '\n';
-		}
-    };
     std::future<void> profileWriter;
     auto queueRows=[&](size_t count) {
         if(profileWriter.valid()) profileWriter.get();
@@ -819,21 +601,11 @@ int main(int argc, char** argv)
         }
         frameSamples.erase(frameSamples.begin(),frameSamples.begin()+count);
         for(size_t i=0;i<gpuPending;++i) gpuSampleIndices[(gpuRead+i)%gpuQueryCount]-=count;
-        profileWriter=std::async(std::launch::async,writeRows,std::move(frames),std::move(stages));
+        profileWriter=std::async(std::launch::async,WriteFrameProfileRows,std::ref(frameProfile),profilePresent,profileStages,std::move(frames),std::move(stages));
     };
 	if(profiling) {
 		frameSamples.reserve(512);
-		frameProfile << "seconds,frame_ms,events_ms,update_ms,render_ms,swap_ms,monitor_ms,hud_ms,player_x,player_y,camera_x,camera_y,background_revision,gpu_render_ms,outstanding_gpu_queries";
-		if(profilePresent)
-			frameProfile << ",present_probe_ms,prev_gpu_ready_at_render,prev_gpu_ready_at_swap,prev_gpu_ready_after_swap,gpu_ready_after_swap,gpu_ready_at_swap"
-				<< ",gpu_query_readback_ms,pre_swap_probe_ms,post_swap_probe_ms,swap_start_interval_ms,swap_thread_cycles,swap_cpu_before,swap_cpu_after,submit_flush_ms";
-		if(profileStages)
-			frameProfile << ",setup_ms,background_prepare_ms,ground_ms,background_draw_ms,actors_ms,frame_end_ms"
-				<< ",batch_setup_ms,vao_query_ms,vbo_upload_ms,batch_draw_ms,postprocess_ms"
-				<< ",event_wndproc_ms,event_max_message_ms,event_messages,event_queue_messages,event_max_msg,event_max_window,event_last_queued_msg"
-				<< ",event_movement_queue_ms,event_movement_dispatch_ms,event_glfw_poll_ms,event_movement_keydowns,event_queued_keys,event_queued_chars"
-				<< ",hud_wndproc_ms,hud_max_message_ms,hud_max_msg,hud_max_window,dialogue_update_ms,status_update_ms,dialogue_visibility_changed,gpu_background_ms,background_triangles,model_draws,model_triangles";
-		frameProfile << '\n' << std::fixed << std::setprecision(6);
+		WriteFrameProfileHeader(frameProfile,profilePresent,profileStages);
 		const auto ticks=glfwGetTimerValue();
 		const auto elapsedNs=std::llround((glfwGetTime()-loopStart)*1000000000.0);
 		std::cout << "[OpenGL] " << glGetString(GL_RENDERER) << '\n';
@@ -887,7 +659,7 @@ int main(int argc, char** argv)
 		const double now = glfwGetTime();
 		const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
 		lastFrame = now;
-		UpdateMovement(window);
+		UpdateMovement(window,*g_World);
 		g_World->Update(delta);
 		const double updated=profiling?glfwGetTime():0.0;
 		const bool capturePresent=captureSample && profilePresent;
@@ -1002,7 +774,7 @@ int main(int argc, char** argv)
 		}
 		gpuPending=0;
         if(profileWriter.valid()) profileWriter.get();
-        writeRows(std::move(frameSamples),std::move(stageSamples));
+        WriteFrameProfileRows(frameProfile,profilePresent,profileStages,frameSamples,stageSamples);
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
@@ -1014,12 +786,7 @@ int main(int argc, char** argv)
 	if(g_TitleFont) DeleteObject(g_TitleFont);
 	if(g_DetailFont) DeleteObject(g_DetailFont);
 	if(g_LabelFont) DeleteObject(g_LabelFont);
-	if(g_LogoIconBig) DestroyIcon(g_LogoIconBig);
-	if(g_LogoIconSmall) DestroyIcon(g_LogoIconSmall);
-	g_ItemAtlas.reset();
-	g_ScaledLogoBitmap.reset();
-	delete g_LogoBitmap;
-	if(g_LogoGdiplusToken) Gdiplus::GdiplusShutdown(g_LogoGdiplusToken);
+	g_Artwork.reset();
 	delete g_World;
 	delete g_Renderer;
 	return 0;
