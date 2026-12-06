@@ -49,13 +49,22 @@ unsigned DoorKey(bool facility,int index) {
 }
 
 std::string MonitorQuote(const std::string& text) {
-    std::ostringstream out; out << '"';
+    static const char hex[]="0123456789abcdef";
+    std::string out;
+    out.reserve(text.size()+2);
+    out.push_back('"');
     for(unsigned char c:text) {
-        if(c=='"' || c=='\\') out << '\\' << char(c);
-        else if(c<32) out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << int(c) << std::dec;
-        else out << char(c);
+        if(c=='"' || c=='\\') out.push_back('\\');
+        else if(c<32) {
+            out+="\\u00";
+            out.push_back(hex[c>>4]);
+            out.push_back(hex[c&15]);
+            continue;
+        }
+        out.push_back(char(c));
     }
-    out << '"'; return out.str();
+    out.push_back('"');
+    return out;
 }
 std::string InteriorId(uint32_t seed,const char* kind,int x,int y) {
     return "interior-"+std::to_string(seed)+"-"+kind+"-"+std::to_string(x)+"-"+std::to_string(y);
@@ -91,22 +100,41 @@ void PrototypeWorld::RecordMonitorEvent(int city,const std::string& type,const s
 }
 
 struct PrototypeWorld::MonitoringMap {
+    struct FeatureState {
+        int amount,flags;
+        WorldContent::DevelopmentStage stage;
+        bool operator==(const FeatureState& other) const {
+            return amount==other.amount && flags==other.flags && stage==other.stage;
+        }
+    };
+    std::string revision;
+    std::vector<Facility> facilities;
+    std::vector<BuildingParcel> buildings;
+    std::vector<FeatureState> initial;
     std::string catalog;
     std::vector<Terrain> terrain;
     std::vector<unsigned char> roads;
     std::once_flag metadataReady;
     std::string terrainJson;
     std::vector<std::string> featureMetadata;
+    std::array<std::string,10> cityFields;
+    std::array<std::string,29> districtFields;
 };
 
 struct PrototypeWorld::MonitoringSnapshot {
     std::shared_ptr<MonitoringMap> map;
     std::array<City,10> m_Cities;
     std::vector<Village> m_Villages;
-    std::vector<ResidentNpc> m_Residents;
+    struct Resident {
+        int village,role,relationship,meals,materials,crops,home,personalKnowledge,workDone,workDestination,floor;
+        float worldX,worldY,machineRecovery;
+        bool walking,hasRoute;
+        InteriorTarget interior;
+        std::vector<std::string> knownNews;
+    };
+    std::vector<Resident> m_Residents;
     std::vector<MonitorEvent> m_MonitorEvents;
-    std::vector<Facility> m_Facilities;
-    std::vector<BuildingParcel> m_Buildings;
+    std::vector<MonitoringMap::FeatureState> features;
     uint32_t m_WorldSeed;
     WorldContent::LayoutVersion m_Layout;
     int extentX,extentY;
@@ -118,13 +146,30 @@ struct PrototypeWorld::MonitoringSnapshot {
     float m_PlayerElevation;
     long long timestamp;
 
-    std::string ToJson() const;
+    std::string ToJson(bool split=false) const;
+    void WriteFeatures(std::ostream& out,const std::vector<MonitoringMap::FeatureState>& values,bool changes) const;
+    std::string StaticJson() const;
     void PrepareMetadata() const;
 };
 
 PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() const {
+    std::vector<MonitoringMap::FeatureState> features;
+    features.reserve(m_Facilities.size()+m_Buildings.size());
+    for(const auto& f:m_Facilities) {
+        const int flags=int(f.exteriorObserved||f.signRead||f.inspected) | (int(f.inspected)<<1) | (int(f.studied)<<2);
+        features.push_back({f.stock.resourceTaken,flags,f.developmentStage});
+    }
+    for(const auto& b:m_Buildings) features.push_back({b.damage,0,b.developmentStage});
     if(!m_MonitorMap) {
         auto map=std::make_shared<MonitoringMap>();
+        FILETIME created,exited,kernel,user;
+        GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user);
+        static std::atomic<unsigned long long> generation{0};
+        map->revision=std::to_string(GetCurrentProcessId())+"-"+std::to_string(created.dwHighDateTime)+"-"+
+            std::to_string(created.dwLowDateTime)+"-"+std::to_string(++generation);
+        map->facilities=m_Facilities;
+        map->buildings=m_Buildings;
+        map->initial=features;
         map->catalog=MonitoringBuildingCatalog(m_Layout);
         map->terrain=m_Terrain;
         map->roads=m_RoadClasses;
@@ -135,7 +180,14 @@ PrototypeWorld::MonitoringSnapshot PrototypeWorld::CaptureMonitoringSnapshot() c
     std::array<int,29> machines{};
     for(const auto& guard:m_Guards)
         if(guard.district>=0 && size_t(guard.district)<machines.size()) ++machines[guard.district];
-    return {m_MonitorMap,m_Cities,m_Villages,m_Residents,m_MonitorEvents,m_Facilities,m_Buildings,
+    std::vector<MonitoringSnapshot::Resident> residents;
+    residents.reserve(m_Residents.size());
+    for(const auto& n:m_Residents) {
+        residents.push_back({n.village,n.role,n.relationship,n.meals,n.belongings[0],n.belongings[5]+n.pantry,
+            n.home,n.personalKnowledge,n.workDone,n.workDestination,n.floor,n.worldX,n.worldY,n.machineRecovery,
+            n.walking,!n.workRoute.empty(),n.interior,n.knownNews});
+    }
+    return {m_MonitorMap,m_Cities,m_Villages,std::move(residents),m_MonitorEvents,std::move(features),
         m_WorldSeed,m_Layout,PlayableExtentX(),PlayableExtentY(),
         m_WorldSeconds,m_PlayerX,m_PlayerY,m_Guards,
         machines,m_Interior,
@@ -146,7 +198,7 @@ std::string PrototypeWorld::GetMonitoringJson() const {
     return CaptureMonitoringSnapshot().ToJson();
 }
 
-std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
+std::string PrototypeWorld::MonitoringSnapshot::ToJson(bool split) const {
     std::call_once(map->metadataReady,[this] { PrepareMetadata(); });
     std::ostringstream out; out.imbue(std::locale::classic());
     out << "{\"schemaVersion\":2,\"type\":\"snapshot\",\"source\":\"game\",\"timestamp\":" << timestamp
@@ -162,46 +214,53 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             m_Interior.facility?"facility":"building",m_Interior.x,m_Interior.y)))
         << ",\"floor\":" << (m_Interior.model<0?"null":std::to_string(m_PlayerFloor+1))
         << ",\"elevationMeters\":" << m_PlayerElevation << "},\"cities\":[";
+    struct CityTotals {int count=0,trust=0,food=0,materials=0;};
+    std::array<CityTotals,10> cityTotals{};
+    for(const auto& n:m_Residents) if(n.village>=0 && size_t(n.village)<cityTotals.size()) {
+        auto& city=cityTotals[n.village];++city.count;city.trust+=n.relationship;city.food+=n.meals;city.materials+=n.materials;
+    }
     for(size_t i=0;i<m_Villages.size();++i) {
         if(i) out << ',';
-        const auto& v=m_Villages[i]; int count=0,trust=0,food=0,materials=0;
-        for(const auto& n:m_Residents) if(n.village==int(i)) {++count;trust+=n.relationship;food+=n.meals;materials+=n.belongings[0];}
+        const auto& v=m_Villages[i];const auto& city=cityTotals[i];
+        const int count=city.count,trust=city.trust,food=city.food,materials=city.materials;
         const float average=count?float(trust)/count:0.f;
-        const auto cityBounds=WorldContent::CityBounds(int(i),m_Layout);
-        out << "{\"id\":" << MonitorQuote("city-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(MonitoringCityName(m_Cities[i].firstDistrict))
-            << ",\"mood\":" << MonitorQuote(average>=18?"우호":average< -12?"경계":"중립")
+        out << "{\"id\":" << MonitorQuote("city-"+std::to_string(i));
+        if(!split) out << map->cityFields[i];
+        out << ",\"mood\":" << MonitorQuote(average>=18?"우호":average< -12?"경계":"중립")
             << ",\"developmentStage\":" << MonitorQuote(v.improvements>=10?"성장":v.improvements>0?"복구 진행":"정착")
             << ",\"averageRelationship\":" << average << ",\"food\":" << food << ",\"materials\":" << materials
             << ",\"improvements\":" << v.improvements << ",\"npcCount\":" << count
             << ",\"monsterCount\":" << std::accumulate(machines.begin()+m_Cities[i].firstDistrict,machines.begin()+m_Cities[i].firstDistrict+m_Cities[i].districtCount,0)
-            << ",\"position\":{\"x\":" << m_Cities[i].x << ",\"y\":" << m_Cities[i].y << "},\"radius\":" << m_Cities[i].radius
-            << ",\"bounds\":{\"minX\":" << cityBounds.minX << ",\"minY\":" << cityBounds.minY
-            << ",\"maxX\":" << cityBounds.maxX << ",\"maxY\":" << cityBounds.maxY << '}'
-            << ",\"districtCount\":" << m_Cities[i].districtCount
-            << ",\"hostileTo\":null,\"hostilityStatus\":\"미구현\"}";
+            << '}';
     }
     out << "],\"districts\":[";
     bool firstDistrict=true;
     static const char* stages[]={"\"폐허\"","\"안정화\"","\"복구\"","\"고도화\""};
+    struct Totals { int people=0,trust=0,hostile=0,buildings=0,facilities=0,stages[4]={}; };
+    std::array<Totals,29> totals{};
+    for(const auto& n:m_Residents) {
+        const int d=MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village);
+        if(d<0 || size_t(d)>=totals.size() || MonitoringCityForDistrict(m_Cities,d)!=n.village) continue;
+        auto& t=totals[d];++t.people;t.trust+=n.relationship;t.hostile+=n.relationship< -45;
+    }
+    for(size_t i=0;i<features.size();++i) {
+        const bool facility=i<map->facilities.size();
+        const int d=facility?map->facilities[i].district:map->buildings[i-map->facilities.size()].district;
+        if(d<0 || size_t(d)>=totals.size()) continue;
+        auto& t=totals[d];++(facility?t.facilities:t.buildings);++t.stages[int(features[i].stage)];
+    }
     for(size_t city=0;city<m_Cities.size();++city) {
         const auto& c=m_Cities[city];
         for(int d=c.firstDistrict;d<c.firstDistrict+c.districtCount;++d) {
             if(!firstDistrict) out << ',';firstDistrict=false;
-            int people=0,trust=0,hostile=0,buildings=0,facilities=0;int stageCounts[4]={};
-            for(const auto& n:m_Residents) if(n.village==int(city) && MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village)==d) {
-                ++people;trust+=n.relationship;if(n.relationship< -45) ++hostile;
-            }
-            for(const auto& b:m_Buildings) if(b.district==d) {++buildings;++stageCounts[int(b.developmentStage)];}
-            for(const auto& f:m_Facilities) if(f.district==d) {++facilities;++stageCounts[int(f.developmentStage)];}
+            const auto& t=totals[d];
+            const int people=t.people,trust=t.trust,hostile=t.hostile,buildings=t.buildings,facilities=t.facilities;
+            const auto& stageCounts=t.stages;
             int dominant=0;for(int j=1;j<4;++j) if(stageCounts[j]>stageCounts[dominant]) dominant=j;
             const float average=people?float(trust)/people:0.f;
-            int districtX,districtY;WorldContent::DistrictCenter(int(city),d-c.firstDistrict,districtX,districtY,m_Layout);
-            const auto districtBounds=WorldContent::DistrictBounds(int(city),d-c.firstDistrict,m_Layout);
-            out << "{\"id\":" << MonitorQuote("district-"+std::to_string(d)) << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(city))
-                << ",\"name\":" << MonitorQuote(DistrictName(d)) << ",\"npcCount\":" << people
-                << ",\"position\":{\"x\":" << districtX << ",\"y\":" << districtY << '}'
-                << ",\"bounds\":{\"minX\":" << districtBounds.minX << ",\"minY\":" << districtBounds.minY
-                << ",\"maxX\":" << districtBounds.maxX << ",\"maxY\":" << districtBounds.maxY << '}'
+            out << "{\"id\":" << MonitorQuote("district-"+std::to_string(d));
+            if(!split) out << map->districtFields[d];
+            out << ",\"npcCount\":" << people
                 << ",\"monsterCount\":" << machines[d] << ",\"buildingCount\":" << buildings << ",\"facilityCount\":" << facilities
                 << ",\"mood\":" << MonitorQuote(!people?"주민 없음":average>=18?"우호":average< -12?"경계":"중립")
                 << ",\"developmentStage\":" << stages[dominant] << ",\"hostileNpcCount\":" << hostile << '}';
@@ -212,9 +271,9 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
     static const char* roles[]={"보급 담당","식량 담당","기술 연구자"};
     for(size_t i=0;i<m_Residents.size();++i) {
         if(i) out << ','; const auto& n=m_Residents[i];
-        const int facilityCount=int(m_Facilities.size());
+        const int facilityCount=int(map->facilities.size());
         std::string destinationId;
-        if(n.walking && !n.workRoute.empty() && n.workDestination>=0) {
+        if(n.walking && n.hasRoute && n.workDestination>=0) {
             const bool facility=n.workDestination<facilityCount;
             destinationId=(facility?"facility-":"building-")+std::to_string(facility?n.workDestination:n.workDestination-facilityCount);
         }
@@ -225,7 +284,7 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"buildingId\":" << (n.interior.model<0?"null":MonitorQuote((n.interior.facility?"facility-":"building-")+std::to_string(n.interior.index)))
             << ",\"floor\":" << (n.interior.model<0?"null":std::to_string(n.floor+1))
             << ",\"destinationId\":" << (destinationId.empty()?"null":MonitorQuote(destinationId))
-            << ",\"personalMeals\":" << n.meals << ",\"personalCrops\":" << n.belongings[5]+n.pantry
+            << ",\"personalMeals\":" << n.meals << ",\"personalCrops\":" << n.crops
             << ",\"homeSite\":" << n.home << ",\"relationship\":" << n.relationship << ",\"knowledge\":" << n.personalKnowledge << ",\"workDone\":" << n.workDone
             << ",\"position\":{\"x\":" << n.worldX << ",\"y\":" << n.worldY << "},\"hostileTo\":[";
         if(n.relationship< -45) out << "\"player\"";
@@ -258,30 +317,90 @@ std::string PrototypeWorld::MonitoringSnapshot::ToJson() const {
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(e.district))
             << ",\"time\":" << e.time << ",\"type\":" << MonitorQuote(e.type) << ",\"message\":" << MonitorQuote(e.message) << '}';
     }
-    out << "],\"developerMode\":true,\"buildingCatalog\":" << map->catalog << ",\"features\":[";
-    for(size_t i=0;i<map->featureMetadata.size();++i) {
-        if(i) out << ',';
-        out << map->featureMetadata[i];
-        if(i<m_Facilities.size()) {
-            const auto& f=m_Facilities[i];
-            out << ",\"discovered\":" << (f.exteriorObserved||f.signRead||f.inspected?"true":"false")
-                << ",\"inspected\":" << (f.inspected?"true":"false") << ",\"studied\":" << (f.studied?"true":"false")
-                << ",\"resourceTaken\":" << f.stock.resourceTaken << ",\"developmentStage\":" << stages[int(f.developmentStage)];
-        } else {
-            const auto& b=m_Buildings[i-m_Facilities.size()];
-            out << ",\"damage\":" << b.damage << ",\"developmentStage\":" << stages[int(b.developmentStage)];
+    out << "],\"developerMode\":true";
+    if(split) {
+        out << ",\"storageVersion\":1,\"worldRevision\":" << MonitorQuote(map->revision) << ",\"featureChanges\":{";
+        WriteFeatures(out,features,true);
+        out << "}}";
+    } else {
+        out << ",\"buildingCatalog\":" << map->catalog << ",\"features\":[";
+        WriteFeatures(out,features,false);
+        out << "],\"worldMap\":" << map->terrainJson << '}';
+    }
+    return out.str();
+}
+
+void PrototypeWorld::MonitoringSnapshot::WriteFeatures(std::ostream& out,
+    const std::vector<MonitoringMap::FeatureState>& values,bool changes) const {
+    static const char* stages[]={"폐허","안정화","복구","고도화"};
+    bool first=true;
+    for(size_t i=0;i<values.size();++i) {
+        const auto& value=values[i];
+        if(changes && value==map->initial[i]) continue;
+        if(!first) out << ',';
+        first=false;
+        if(changes) out << '"' << i << "\":{";
+        else out << map->featureMetadata[i] << ',';
+        if(i<map->facilities.size()) {
+            out << "\"discovered\":" << ((value.flags&1)?"true":"false")
+                << ",\"inspected\":" << ((value.flags&2)?"true":"false")
+                << ",\"studied\":" << ((value.flags&4)?"true":"false")
+                << ",\"resourceTaken\":" << value.amount;
+        } else out << "\"damage\":" << value.amount;
+        out << ",\"developmentStage\":\"" << stages[int(value.stage)] << "\"}";
+    }
+}
+
+std::string PrototypeWorld::MonitoringSnapshot::StaticJson() const {
+    std::call_once(map->metadataReady,[this]{PrepareMetadata();});
+    std::ostringstream out;out.imbue(std::locale::classic());
+    out << "{\"storageVersion\":1,\"worldRevision\":" << MonitorQuote(map->revision)
+        << ",\"worldSeed\":" << m_WorldSeed << ",\"buildingCatalog\":" << map->catalog;
+    auto writeAreas=[&](const char* key,const char* prefix,const auto& fields) {
+        out << ",\"" << key << "\":{";
+        bool first=true;
+        for(size_t i=0;i<fields.size();++i) if(!fields[i].empty()) {
+            if(!first) out << ',';
+            first=false;
+            out << '"' << prefix << i << "\":{" << fields[i].substr(1) << '}';
         }
         out << '}';
-    }
+    };
+    writeAreas("cities","city-",map->cityFields);
+    writeAreas("districts","district-",map->districtFields);
+    out << ",\"features\":[";
+    WriteFeatures(out,map->initial,false);
     out << "],\"worldMap\":" << map->terrainJson << '}';
     return out.str();
 }
 
 void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
     static const auto buildingMetadata=BuildingMapMetadata::ReadMapRecords();
+    for(size_t i=0;i<m_Cities.size();++i) {
+        const auto& c=m_Cities[i];
+        const auto cityBounds=WorldContent::CityBounds(int(i),m_Layout);
+        std::ostringstream fields;
+        fields << ",\"name\":" << MonitorQuote(MonitoringCityName(c.firstDistrict))
+            << ",\"position\":{\"x\":" << c.x << ",\"y\":" << c.y << "},\"radius\":" << c.radius
+            << ",\"bounds\":{\"minX\":" << cityBounds.minX << ",\"minY\":" << cityBounds.minY
+            << ",\"maxX\":" << cityBounds.maxX << ",\"maxY\":" << cityBounds.maxY << '}'
+            << ",\"districtCount\":" << c.districtCount << ",\"hostileTo\":null,\"hostilityStatus\":\"미구현\"";
+        map->cityFields[i]=fields.str();
+        for(int j=0;j<c.districtCount;++j) {
+            const int d=c.firstDistrict+j;
+            int x,y;WorldContent::DistrictCenter(int(i),j,x,y,m_Layout);
+            const auto bounds=WorldContent::DistrictBounds(int(i),j,m_Layout);
+            std::ostringstream district;
+            district << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(DistrictName(d))
+                << ",\"position\":{\"x\":" << x << ",\"y\":" << y << '}'
+                << ",\"bounds\":{\"minX\":" << bounds.minX << ",\"minY\":" << bounds.minY
+                << ",\"maxX\":" << bounds.maxX << ",\"maxY\":" << bounds.maxY << '}';
+            map->districtFields[d]=district.str();
+        }
+    }
     // Addresses and overview terrain are immutable within a generated world.
     std::vector<std::string> features;
-    features.reserve(m_Facilities.size()+m_Buildings.size());
+    features.reserve(map->facilities.size()+map->buildings.size());
     {
         auto prefix=[&](const std::string& id,int district,int x,int y,const char* kind,
             const std::string& name,const std::string& type,const std::string& category,const std::string& address) {
@@ -343,8 +462,8 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
             item << "]}";
             return item.str();
         };
-        for(size_t i=0;i<m_Facilities.size();++i) {
-            const auto& f=m_Facilities[i];const auto& info=WorldContent::kSites[f.type];const auto& rule=WorldContent::kSiteBalance[f.type];
+        for(size_t i=0;i<map->facilities.size();++i) {
+            const auto& f=map->facilities[i];const auto& info=WorldContent::kSites[f.type];const auto& rule=WorldContent::kSiteBalance[f.type];
             const auto dimensions=WorldContent::FacilityPhysicalRule(f.type);
             const int model=ModularBuildings::ForFacility(f.type);
             const auto access=WorldContent::FacilityAccessOffset(f.type);
@@ -357,8 +476,8 @@ void PrototypeWorld::MonitoringSnapshot::PrepareMetadata() const {
                 +modularPlacement(model,f.x,f.y,0,-1)
                 +interior("facility",model,f.x,f.y,f.x+access.x,f.y+access.y,0,-1,f.architectureSeed,info.name));
         }
-        for(size_t i=0;i<m_Buildings.size();++i) {
-            const auto& b=m_Buildings[i];
+        for(size_t i=0;i<map->buildings.size();++i) {
+            const auto& b=map->buildings[i];
             const auto& info=WorldContent::kSites[b.appearance];
             const std::string address=BuildingAddress(b,map->roads);
             const auto dimensions=WorldContent::OrdinaryBuildingDimensions(b.model);
@@ -458,6 +577,20 @@ struct PrototypeWorld::MonitoringPublisher {
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         const auto path=SnapshotPath();
         const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+        std::string published;
+        const auto worldPath=path+L".world.json";
+        FILETIME worldWriteTime{};
+        auto publish=[&](const std::wstring& dest,const std::string& json,FILETIME* written) {
+            std::ofstream file(temporary.c_str(),std::ios::binary|std::ios::trunc);
+            file.write(json.data(),static_cast<std::streamsize>(json.size()));
+            file.close();
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if(written && GetFileAttributesExW(temporary.c_str(),GetFileExInfoStandard,&info))
+                *written=info.ftLastWriteTime;
+            if(!file.fail() && MoveFileExW(temporary.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING)) return true;
+            DeleteFileW(temporary.c_str());
+            return false;
+        };
         for(;;) {
             std::unique_ptr<MonitoringSnapshot> snapshot;
             {
@@ -466,12 +599,13 @@ struct PrototypeWorld::MonitoringPublisher {
                 if(!pending) return;
                 snapshot=std::move(pending);
             }
-            const std::string json=snapshot->ToJson();
-            std::ofstream file(temporary.c_str(),std::ios::binary|std::ios::trunc);
-            file.write(json.data(),static_cast<std::streamsize>(json.size()));
-            file.close();
-            if(file.fail() || !MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING))
-                DeleteFileW(temporary.c_str());
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if(published!=snapshot->map->revision || !GetFileAttributesExW(worldPath.c_str(),GetFileExInfoStandard,&info)
+                || CompareFileTime(&info.ftLastWriteTime,&worldWriteTime)!=0) {
+                if(!publish(worldPath,snapshot->StaticJson(),&worldWriteTime)) continue;
+                published=snapshot->map->revision;
+            }
+            publish(path,snapshot->ToJson(true),nullptr);
         }
     }
 };
@@ -545,8 +679,7 @@ void PrototypeWorld::EnableBackgroundPrefetch() {
     m_BackgroundPreparer=std::make_unique<BackgroundPreparer>();
 }
 
-const std::vector<int>& PrototypeWorld::BuildingRenderCandidates(int centerX,int centerY,int radius) {
-    auto& candidates=m_RenderBuildingCandidates;
+void PrototypeWorld::BuildingRenderCandidates(int centerX,int centerY,int radius,std::vector<int>& candidates) const {
     candidates.clear();
     if(m_RenderBuildingColumns.empty()) {
         for(int index=0;index<int(m_Buildings.size());++index) {
@@ -554,7 +687,7 @@ const std::vector<int>& PrototypeWorld::BuildingRenderCandidates(int centerX,int
             if(std::abs(parcel.x-centerX)<=radius && std::abs(parcel.y-centerY)<=radius)
                 candidates.push_back(index);
         }
-        return candidates;
+        return;
     }
     const int firstX=(std::max)(-kWorldExtent,centerX-radius);
     const int lastX=(std::min)(kWorldExtent,centerX+radius);
@@ -563,7 +696,6 @@ const std::vector<int>& PrototypeWorld::BuildingRenderCandidates(int centerX,int
             if(std::abs(m_Buildings[index].y-centerY)<=radius) candidates.push_back(index);
     // Stable depth sorts rely on the original parcel order for equal-depth objects.
     std::sort(candidates.begin(),candidates.end());
-    return candidates;
 }
 
 void PrototypeWorld::PrefetchBuildingModels(int centerX,int centerY,int viewRadius) {
@@ -587,7 +719,8 @@ void PrototypeWorld::PrefetchBuildingModels(int centerX,int centerY,int viewRadi
             const float dy=y+WorldContent::MetresToTiles(entry.y)-m_PlayerY;
             nearest[id]=(std::min)(nearest[id],dx*dx+dy*dy);
         };
-        for(int index:BuildingRenderCandidates(centerX,centerY,radius)) {
+        BuildingRenderCandidates(centerX,centerY,radius,m_RenderBuildingCandidates);
+        for(int index:m_RenderBuildingCandidates) {
             const auto& parcel=m_Buildings[index];
             consider(parcel.model,parcel.x,parcel.y,parcel.facingX,parcel.facingY);
         }
@@ -871,6 +1004,7 @@ void PrototypeWorld::Update(float deltaTime)
 	{
 		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f * (m_Satiety<20.f?.45f:1.f) * (m_Thirst<20.f?.5f:1.f) * (m_Fatigue>75.f?.5f:1.f));
 	}
+    IndexGuardCandidates();
     for(auto& guard:m_Guards) {
         const float offset=guard.offset;
         UpdateSupplyGuard(guard,motionDt);
@@ -2837,9 +2971,10 @@ PrototypeWorld::PreparedBackground PrototypeWorld::BuildBackground(const Backgro
         }
     }
     if(detailedGround) {
-        for(const auto& parcel:m_Buildings) {
-            if(abs(parcel.x-originX)>radius+WorldContent::OrdinaryBuildingSearchRadius() ||
-                abs(parcel.y-originY)>radius+WorldContent::OrdinaryBuildingSearchRadius()) continue;
+        std::vector<int> candidates;
+        BuildingRenderCandidates(originX,originY,radius+WorldContent::OrdinaryBuildingSearchRadius(),candidates);
+        for(int index:candidates) {
+            const auto& parcel=m_Buildings[index];
             const auto size=WorldContent::OrdinaryBuildingDimensions(parcel.model);
             const auto half=WorldContent::BuildingFootprintHalfExtents(size,parcel.facingX,parcel.facingY);
             const auto tint=parcel.zone==3?CameraProjection::Point{.51f,.53f,.52f}:
@@ -4094,25 +4229,31 @@ std::array<int,6> PrototypeWorld::GetHudValues() const
 	return {{static_cast<int>(m_Health),static_cast<int>(m_Stamina),static_cast<int>(m_Thirst),static_cast<int>(m_Contamination),int(m_Satiety),int(m_Fatigue)}};
 }
 
-std::wstring PrototypeWorld::GetEquipmentText() const
+const std::wstring& PrototypeWorld::GetEquipmentText() const
 {
-	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
-	if(m_Reloading) text+=L" · 장전 중";
     bool warning=false,strike=false;
     for(const auto& guard:m_Guards) if(guard.target==PlayerTarget) {
         warning=warning || guard.state!=GuardState::Idle;
         strike=strike || guard.state==GuardState::Windup;
     }
+    const auto prompt=GetInteractionPrompt();
+    const std::array<int,8> state={{m_HasGun,m_HasKnife,m_Ammo,m_AmmoReserve,m_Reloading,
+        strike?2:warning?1:0,m_Interior.model>=0,m_PlayerFloor}};
+    if(!m_EquipmentLabel.empty() && state==m_EquipmentState && prompt==m_EquipmentPrompt)
+        return m_EquipmentLabel;
+    m_EquipmentState=state;
+    m_EquipmentPrompt=prompt;
+	std::wstring text=m_HasGun?L"권총  "+std::to_wstring(m_Ammo)+L" / "+std::to_wstring(m_AmmoReserve):(m_HasKnife?L"전투 칼":L"맨손");
+	if(m_Reloading) text+=L" · 장전 중";
     if(strike) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
     else if(warning) text+=L"\n경비 구역 · 거리를 벌리세요";
-	const auto prompt=GetInteractionPrompt();
 	if(m_Interior.model>=0) {
 		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";
 		if(!prompt.empty()) text+=L"\n"+prompt;
-		return text+L"\nF 물품 얻기  B 배낭·사용  Shift+R 수면";
+		return m_EquipmentLabel=text+L"\nF 물품 얻기  B 배낭·사용  Shift+R 수면";
 	}
 	if(!prompt.empty()) text+=L"\n"+prompt;
-	return text+L"\nF1 조작  F5 저장  F9 이어하기\nF 물품 얻기  B 배낭·사용  V 보관\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
+	return m_EquipmentLabel=text+L"\nF1 조작  F5 저장  F9 이어하기\nF 물품 얻기  B 배낭·사용  V 보관\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
 }
 
 void PrototypeWorld::DismissDialogue()

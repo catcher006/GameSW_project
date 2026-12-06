@@ -5,6 +5,7 @@
 #pragma comment(lib, "gdiplus.lib")
 #include <iostream>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <chrono>
 #include <cerrno>
@@ -374,7 +375,7 @@ void UpdateHudWindows()
 	if(!g_World) return;
 	const auto values=g_World->GetHudValues();
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
-	const auto equipment=g_World->GetEquipmentText();
+	const auto& equipment=g_World->GetEquipmentText();
 	if(equipment!=g_EquipmentText) {g_EquipmentText=equipment;InvalidateRect(g_EquipmentWindow,nullptr,FALSE);}
 
 }
@@ -777,8 +778,62 @@ int main(int argc, char** argv)
 			--gpuPending;
 		}
 	};
+    auto writeRows=[&](std::vector<FrameSample> frames,std::vector<StageSample> stages) {
+		for(size_t i=0;i<frames.size();++i) {
+			const auto& s=frames[i];
+			frameProfile << s.time << ',' << s.frame*1000 << ',' << s.events*1000 << ',' << s.update*1000 << ','
+				<< s.render*1000 << ',' << s.swap*1000 << ',' << s.monitoring*1000 << ',' << s.hud*1000;
+			for(float p:s.positions) frameProfile << ',' << p;
+			frameProfile << ',' << s.backgroundRevision << ',' << s.gpuRenderMs << ',' << s.outstandingGpuQueries;
+			if(profilePresent)
+				frameProfile << ',' << s.presentProbeMs << ',' << s.previousGpuReadyAtRender << ','
+					<< s.previousGpuReadyAtSwap << ',' << s.previousGpuReadyAfterSwap << ',' << s.currentGpuReadyAfterSwap
+					<< ',' << s.currentGpuReadyAtSwap << ',' << s.queryReadbackMs << ',' << s.preSwapProbeMs
+					<< ',' << s.postSwapProbeMs << ',' << s.swapStartIntervalMs << ',' << s.swapThreadCycles
+					<< ',' << s.swapCpuBefore << ',' << s.swapCpuAfter << ',' << s.flushMs;
+			if(profileStages) {
+				const auto& t=stages[i];
+				frameProfile << ',' << t.world.setupMs << ',' << t.world.backgroundPreparationMs << ',' << t.world.groundMs
+					<< ',' << t.world.backgroundDrawMs << ',' << t.world.actorsMs << ',' << t.world.frameEndMs
+					<< ',' << t.submission.batchSetupMs << ',' << t.submission.vaoQueryMs << ',' << t.submission.bufferUploadMs
+					<< ',' << t.submission.batchDrawMs << ',' << t.submission.postMs
+					<< ',' << t.events.handledMs << ',' << t.events.slowestMs << ',' << t.events.messageCount << ',' << t.events.queuedCount
+					<< ',' << t.events.slowestMessage << ',' << t.events.slowestWindow << ',' << t.events.lastQueuedMessage
+					<< ',' << t.movementPoll.queueMs << ',' << t.movementPoll.dispatchMs << ',' << t.movementPoll.glfwMs
+					<< ',' << t.movementPoll.movementKeydowns << ',' << t.events.queuedKeys << ',' << t.events.queuedCharacters
+					<< ',' << t.hud.handledMs << ',' << t.hud.slowestMs << ',' << t.hud.slowestMessage << ',' << t.hud.slowestWindow
+					<< ',' << t.dialogueMs << ',' << t.statusMs << ',' << t.dialogueChanged
+					<< ',' << t.gpuBackgroundMs << ',' << t.backgroundTriangles << ',' << t.modelDraws << ',' << t.modelTriangles;
+			}
+			frameProfile << '\n';
+		}
+    };
+    std::future<void> profileWriter;
+    auto queueRows=[&](size_t count) {
+        if(profileWriter.valid()) profileWriter.get();
+        std::vector<FrameSample> frames(frameSamples.begin(),frameSamples.begin()+count);
+        std::vector<StageSample> stages;
+        if(profileStages) {
+            stages.assign(stageSamples.begin(),stageSamples.begin()+count);
+            stageSamples.erase(stageSamples.begin(),stageSamples.begin()+count);
+        }
+        frameSamples.erase(frameSamples.begin(),frameSamples.begin()+count);
+        for(size_t i=0;i<gpuPending;++i) gpuSampleIndices[(gpuRead+i)%gpuQueryCount]-=count;
+        profileWriter=std::async(std::launch::async,writeRows,std::move(frames),std::move(stages));
+    };
 	if(profiling) {
-		frameSamples.reserve(60000);
+		frameSamples.reserve(512);
+		frameProfile << "seconds,frame_ms,events_ms,update_ms,render_ms,swap_ms,monitor_ms,hud_ms,player_x,player_y,camera_x,camera_y,background_revision,gpu_render_ms,outstanding_gpu_queries";
+		if(profilePresent)
+			frameProfile << ",present_probe_ms,prev_gpu_ready_at_render,prev_gpu_ready_at_swap,prev_gpu_ready_after_swap,gpu_ready_after_swap,gpu_ready_at_swap"
+				<< ",gpu_query_readback_ms,pre_swap_probe_ms,post_swap_probe_ms,swap_start_interval_ms,swap_thread_cycles,swap_cpu_before,swap_cpu_after,submit_flush_ms";
+		if(profileStages)
+			frameProfile << ",setup_ms,background_prepare_ms,ground_ms,background_draw_ms,actors_ms,frame_end_ms"
+				<< ",batch_setup_ms,vao_query_ms,vbo_upload_ms,batch_draw_ms,postprocess_ms"
+				<< ",event_wndproc_ms,event_max_message_ms,event_messages,event_queue_messages,event_max_msg,event_max_window,event_last_queued_msg"
+				<< ",event_movement_queue_ms,event_movement_dispatch_ms,event_glfw_poll_ms,event_movement_keydowns,event_queued_keys,event_queued_chars"
+				<< ",hud_wndproc_ms,hud_max_message_ms,hud_max_msg,hud_max_window,dialogue_update_ms,status_update_ms,dialogue_visibility_changed,gpu_background_ms,background_triangles,model_draws,model_triangles";
+		frameProfile << '\n' << std::fixed << std::setprecision(6);
 		const auto ticks=glfwGetTimerValue();
 		const auto elapsedNs=std::llround((glfwGetTime()-loopStart)*1000000000.0);
 		std::cout << "[OpenGL] " << glGetString(GL_RENDERER) << '\n';
@@ -814,7 +869,7 @@ int main(int argc, char** argv)
 	while (!glfwWindowShouldClose(window))
 	{
 		const double start=profiling?glfwGetTime():0.0;
-		const bool captureSample=profiling && frameSamples.size()<frameSamples.capacity();
+		const bool captureSample=profiling;
 		const bool captureStages=captureSample && profileStages;
 		if(captureStages) {
 			stages.movementPoll = {};
@@ -933,6 +988,10 @@ int main(int argc, char** argv)
 				sample.swapCpuAfter=cpuAfter;
 			}
 		}
+        if(profiling && frameSamples.size()>=512) {
+            const size_t complete=gpuPending?gpuSampleIndices[gpuRead]:frameSamples.size();
+            if(complete) queueRows(complete);
+        }
 	}
 	if(profiling) {
 		if(previousDraw) glDeleteSync(previousDraw);
@@ -941,45 +1000,9 @@ int main(int argc, char** argv)
 			glDeleteQueries(static_cast<GLsizei>(gpuQueries.size()),gpuQueries.data());
 			if(profileStages) glDeleteQueries(static_cast<GLsizei>(backgroundGpuQueries.size()),backgroundGpuQueries.data());
 		}
-		frameProfile << "seconds,frame_ms,events_ms,update_ms,render_ms,swap_ms,monitor_ms,hud_ms,player_x,player_y,camera_x,camera_y,background_revision,gpu_render_ms,outstanding_gpu_queries";
-		if(profilePresent)
-			frameProfile << ",present_probe_ms,prev_gpu_ready_at_render,prev_gpu_ready_at_swap,prev_gpu_ready_after_swap,gpu_ready_after_swap,gpu_ready_at_swap"
-				<< ",gpu_query_readback_ms,pre_swap_probe_ms,post_swap_probe_ms,swap_start_interval_ms,swap_thread_cycles,swap_cpu_before,swap_cpu_after,submit_flush_ms";
-		if(profileStages)
-			frameProfile << ",setup_ms,background_prepare_ms,ground_ms,background_draw_ms,actors_ms,frame_end_ms"
-				<< ",batch_setup_ms,vao_query_ms,vbo_upload_ms,batch_draw_ms,postprocess_ms"
-				<< ",event_wndproc_ms,event_max_message_ms,event_messages,event_queue_messages,event_max_msg,event_max_window,event_last_queued_msg"
-				<< ",event_movement_queue_ms,event_movement_dispatch_ms,event_glfw_poll_ms,event_movement_keydowns,event_queued_keys,event_queued_chars"
-				<< ",hud_wndproc_ms,hud_max_message_ms,hud_max_msg,hud_max_window,dialogue_update_ms,status_update_ms,dialogue_visibility_changed,gpu_background_ms,background_triangles,model_draws,model_triangles";
-		frameProfile << '\n' << std::fixed << std::setprecision(6);
-		for(size_t i=0;i<frameSamples.size();++i) {
-			const auto& s=frameSamples[i];
-			frameProfile << s.time << ',' << s.frame*1000 << ',' << s.events*1000 << ',' << s.update*1000 << ','
-				<< s.render*1000 << ',' << s.swap*1000 << ',' << s.monitoring*1000 << ',' << s.hud*1000;
-			for(float p:s.positions) frameProfile << ',' << p;
-			frameProfile << ',' << s.backgroundRevision << ',' << s.gpuRenderMs << ',' << s.outstandingGpuQueries;
-			if(profilePresent)
-				frameProfile << ',' << s.presentProbeMs << ',' << s.previousGpuReadyAtRender << ','
-					<< s.previousGpuReadyAtSwap << ',' << s.previousGpuReadyAfterSwap << ',' << s.currentGpuReadyAfterSwap
-					<< ',' << s.currentGpuReadyAtSwap << ',' << s.queryReadbackMs << ',' << s.preSwapProbeMs
-					<< ',' << s.postSwapProbeMs << ',' << s.swapStartIntervalMs << ',' << s.swapThreadCycles
-					<< ',' << s.swapCpuBefore << ',' << s.swapCpuAfter << ',' << s.flushMs;
-			if(profileStages) {
-				const auto& t=stageSamples[i];
-				frameProfile << ',' << t.world.setupMs << ',' << t.world.backgroundPreparationMs << ',' << t.world.groundMs
-					<< ',' << t.world.backgroundDrawMs << ',' << t.world.actorsMs << ',' << t.world.frameEndMs
-					<< ',' << t.submission.batchSetupMs << ',' << t.submission.vaoQueryMs << ',' << t.submission.bufferUploadMs
-					<< ',' << t.submission.batchDrawMs << ',' << t.submission.postMs
-					<< ',' << t.events.handledMs << ',' << t.events.slowestMs << ',' << t.events.messageCount << ',' << t.events.queuedCount
-					<< ',' << t.events.slowestMessage << ',' << t.events.slowestWindow << ',' << t.events.lastQueuedMessage
-					<< ',' << t.movementPoll.queueMs << ',' << t.movementPoll.dispatchMs << ',' << t.movementPoll.glfwMs
-					<< ',' << t.movementPoll.movementKeydowns << ',' << t.events.queuedKeys << ',' << t.events.queuedCharacters
-					<< ',' << t.hud.handledMs << ',' << t.hud.slowestMs << ',' << t.hud.slowestMessage << ',' << t.hud.slowestWindow
-					<< ',' << t.dialogueMs << ',' << t.statusMs << ',' << t.dialogueChanged
-					<< ',' << t.gpuBackgroundMs << ',' << t.backgroundTriangles << ',' << t.modelDraws << ',' << t.modelTriangles;
-			}
-			frameProfile << '\n';
-		}
+		gpuPending=0;
+        if(profileWriter.valid()) profileWriter.get();
+        writeRows(std::move(frameSamples),std::move(stageSamples));
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.

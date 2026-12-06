@@ -38,7 +38,7 @@ inline std::vector<Rect> Exclude(Rect r,Rect hole) {
         X=(std::min)(r.maxX,hole.maxX),Y=(std::min)(r.maxY,hole.maxY);
     if(x>=X || y>=Y) return {r};
     std::vector<Rect> result;
-    for(Rect piece:std::vector<Rect>{{r.minX,r.minY,x,r.maxY},{X,r.minY,r.maxX,r.maxY},
+    for(Rect piece:std::initializer_list<Rect>{{r.minX,r.minY,x,r.maxY},{X,r.minY,r.maxX,r.maxY},
         {x,r.minY,X,y},{x,Y,X,r.maxY}}) if(piece.minX<piece.maxX && piece.minY<piece.maxY) result.push_back(piece);
     return result;
 }

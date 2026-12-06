@@ -103,12 +103,20 @@ std::string PrototypeWorld::FacilityAddress(const Facility& site,const std::vect
 	static const char* endings[]={"길","길","로","대로"};
     unsigned variant=1; int nearest=100000;
     const int search=WorldContent::FacilityParcelRadius(site.type)+20;
-    for(int dy=-search;dy<=search;++dy) for(int dx=-search;dx<=search;++dx) {
+    int bestX=0,bestY=0;
+    auto consider=[&](int dx,int dy) {
         const int x=site.x+dx,y=site.y+dy;
-        if(std::abs(x)>kExtent || std::abs(y)>kExtent) continue;
-        const int cls=roads[(y+kExtent)*kSide+x+kExtent];
+        if(std::abs(x)>kExtent || std::abs(y)>kExtent) return;
         const int distance=dx*dx+dy*dy;
-        if(cls>0 && distance<nearest) {nearest=distance;variant=unsigned(cls);}
+        // Preserve the original row-major choice among equidistant road cells.
+        if(distance>nearest || (distance==nearest && (dy>bestY || (dy==bestY && dx>=bestX)))) return;
+        const int cls=roads[(y+kExtent)*kSide+x+kExtent];
+        if(cls>0) {nearest=distance;bestX=dx;bestY=dy;variant=unsigned(cls);}
+    };
+    consider(0,0);
+    for(int ring=1;ring<=search && ring*ring<=nearest;++ring) {
+        for(int dx=-ring;dx<=ring;++dx) {consider(dx,-ring);consider(dx,ring);}
+        for(int dy=1-ring;dy<ring;++dy) {consider(-ring,dy);consider(ring,dy);}
     }
 	std::string address=std::string(place.province)+" ";
 	if(*place.city) address+=std::string(place.city)+" ";
@@ -850,20 +858,20 @@ void PrototypeWorld::InitializeExploration()
         }
     }
     const int radius=192, width=radius*2+1;
+    std::vector<int> parent(width*width,-1), visited;
     for(const Facility& site:m_Facilities)
     {
         const auto access=WorldContent::FacilityAccessOffset(site.type);
         const int doorX=site.x+access.x,doorY=site.y+access.y;
-        std::vector<int> parent(width*width,-1);
         const int start=radius*width+radius;
         auto findEntrance=[&](bool allowWater)
         {
-            std::fill(parent.begin(),parent.end(),-1);
-            std::queue<int> search;
-            parent[start]=start; search.push(start);
-            while(!search.empty())
+            for(int cell:visited) parent[cell]=-1;
+            visited.clear();
+            parent[start]=start; visited.push_back(start);
+            for(size_t head=0;head<visited.size();++head)
             {
-                const int local=search.front(); search.pop();
+                const int local=visited[head];
                 const int lx=local%width,ly=local/width;
                 const int x=doorX+lx-radius,y=doorY+ly-radius;
                 const int cell=(y+kExtent)*kSide+x+kExtent;
@@ -885,7 +893,7 @@ void PrototypeWorld::InitializeExploration()
                         IsRiverWater(float(gx)+0.50f,float(gy)-0.50f) ||
                         IsRiverWater(float(gx)-0.50f,float(gy)+0.50f) ||
                         IsRiverWater(float(gx)+0.50f,float(gy)+0.50f)))) continue;
-                    parent[next]=local; search.push(next);
+                    parent[next]=local; visited.push_back(next);
                 }
             }
             return -1;
@@ -2393,6 +2401,22 @@ std::array<float,2> PrototypeWorld::DistrictGuard::Position() const
              home[1]+(approach[1]-home[1])*offset}};
 }
 
+int PrototypeWorld::GuardStrip(float x)
+{
+    return (std::max)(0,(std::min)(kWorldSide/32,(int(std::floor(x))+kWorldExtent)/32));
+}
+
+void PrototypeWorld::IndexGuardCandidates()
+{
+    for(auto& strip:m_GuardCandidates) strip.clear();
+    // The widest guard radius is four tiles. Exact range and line of sight remain in consider().
+    for(int i=0;i<int(m_Residents.size());++i) {
+        const float x=m_Residents[i].worldX;
+        for(int strip=GuardStrip(x-4.f);strip<=GuardStrip(x+4.f);++strip)
+            m_GuardCandidates[strip].push_back(i);
+    }
+}
+
 void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 {
     if(guard.state==GuardState::Recovering && guard.timer>0.f) {
@@ -2422,7 +2446,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         }
     } else {
         if(m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
-        for(int i=0;i<int(m_Residents.size());++i) {
+        for(int i:m_GuardCandidates[GuardStrip(guard.patrol?pos[0]:float(home[0]))]) {
             const auto& npc=m_Residents[i];
             if(npc.interior.model<0 && npc.machineRecovery<=0.f) consider(i,npc.worldX,npc.worldY);
         }

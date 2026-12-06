@@ -184,6 +184,8 @@ class State:
         self.world_links = None
         self.world_revision = None
         self.live_json = None
+        self.static_world = None
+        self.feature_changes = None
         self._invalidate_responses()
 
     def _invalidate_responses(self):
@@ -195,6 +197,7 @@ class State:
         return b''.join((b'{"snapshot":', snapshot_json, b',', metadata[1:]))
 
     def _set_snapshot(self, snapshot_json, live_json=None, world_tail=None, links=None):
+        self.feature_changes = None
         if world_tail is not self.world_tail:
             self.world_revision = uuid.uuid4().hex if world_tail is not None else None
         self.live_json = live_json
@@ -210,6 +213,11 @@ class State:
             self._set_snapshot(snapshot_json)
 
     def _read_snapshot(self, snapshot_json):
+        if b'"storageVersion"' in snapshot_json:
+            live = json.loads(snapshot_json)
+            if 'storageVersion' in live:
+                self._read_split(live)
+                return
         # The game writes the large features and terrain arrays last. Reuse a
         # previously validated suffix only when every byte and its references match.
         if self.world_tail is not None and snapshot_json.endswith(self.world_tail):
@@ -239,6 +247,56 @@ class State:
         validate(json.loads(snapshot_json.decode('utf-8')))
         self._set_snapshot(snapshot_json)
 
+    def _read_split(self, live):
+        revision = live.pop('worldRevision', None)
+        changes = live.pop('featureChanges', None)
+        if live.pop('storageVersion') != 1 or not isinstance(revision, str) or not isinstance(changes, dict):
+            raise ValueError('Invalid split snapshot')
+        world = self.static_world
+        if world is None or world['worldRevision'] != revision:
+            with self.snapshot.with_name(self.snapshot.name + '.world.json').open('rb') as f:
+                raw = f.read(MAX_BODY + 1)
+            if len(raw) > MAX_BODY:
+                raise ValueError('Static snapshot exceeds 32 MiB')
+            world = json.loads(raw)
+        if (not isinstance(world, dict) or world.get('storageVersion') != 1
+                or world.get('worldRevision') != revision or world.get('worldSeed') != live.get('worldSeed')
+                or any(k not in world for k in ('buildingCatalog', 'worldMap', 'features'))
+                or not isinstance(world['features'], list)):
+            raise ValueError('Static and live world revisions do not match')
+        live['buildingCatalog'] = world['buildingCatalog']
+        for group in ('cities', 'districts'):
+            areas = world.get(group)
+            items = live.get(group)
+            if (not isinstance(areas, dict) or not isinstance(items, list)
+                    or any(not isinstance(item, dict) or not isinstance(item.get('id'), str)
+                           or not isinstance(areas.get(item['id']), dict) for item in items)):
+                raise ValueError('Invalid administrative area references')
+            live[group] = [{**areas[item['id']], **item} for item in items]
+        validate(live)
+        links = world_links(live)
+        live_json = json.dumps(live, ensure_ascii=False, separators=(',', ':')).encode()
+        tail = self.world_tail
+        if world is not self.static_world or changes != self.feature_changes or links != self.world_links or tail is None:
+            features = world['features'].copy()
+            for key, patch in changes.items():
+                if not key.isascii() or not key.isdecimal() or int(key) >= len(features) or not isinstance(patch, dict):
+                    raise ValueError('Invalid feature change')
+                i = int(key)
+                base = features[i]
+                if not isinstance(base, dict):
+                    raise ValueError('Invalid static feature')
+                fields = ('damage',) if base.get('kind') == 'building' else ('discovered', 'inspected', 'studied', 'resourceTaken')
+                if set(patch) != {*fields, 'developmentStage'} or any(type(patch[k]) is not type(base.get(k)) for k in patch):
+                    raise ValueError('Invalid live feature fields')
+                features[i] = {**base, **patch}
+            geometry = {'features': features, 'worldMap': world['worldMap']}
+            validate({**live, **geometry})
+            tail = b',' + json.dumps(geometry, ensure_ascii=False, separators=(',', ':')).encode()[1:]
+        self._set_snapshot(None, live_json, tail, links)
+        self.static_world = world
+        self.feature_changes = changes
+
     def read(self, known_world_revision=None):
         with self.lock:
             try:
@@ -264,7 +322,10 @@ class State:
                     self.live_response = self._encode_response(self.live_json)
                 return self.live_response, f'{self.etag[:-1]}-live"', self.world_revision, True
             if self.response is None:
-                self.response = self._encode_response(self.snapshot_json)
+                snapshot = self.snapshot_json
+                if snapshot is None:
+                    snapshot = self.live_json[:-1] + self.world_tail
+                self.response = self._encode_response(snapshot)
             return self.response, self.etag, self.world_revision, False
 
 
@@ -296,6 +357,7 @@ def handler_for(state):
                     'acceptsIndividualHomes': True,
                     'acceptsPhaseOneShops': True,
                     'acceptsRebuildMap': True,
+                    'splitStorageVersion': 1,
                     'snapshotPath': str(state.snapshot.resolve()),
                 }).encode())
             elif self.path == '/api/snapshot':
@@ -347,6 +409,7 @@ def existing_monitor(port, snapshot):
         return (isinstance(health, dict) and health.get('service') == 'reascend-monitor'
                 and health.get('gameSnapshotVersion') == GAME_SNAPSHOT_VERSION
                 and health.get('acceptsRebuildMap') is True
+                and health.get('splitStorageVersion') == 1
                 and isinstance(health.get('snapshotPath'), str)
                 and Path(health['snapshotPath']).resolve() == snapshot.resolve())
     except (OSError, ValueError):

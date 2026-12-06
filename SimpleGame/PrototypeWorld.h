@@ -80,7 +80,7 @@ public:
 	void NextDialoguePage();
 	void DismissDialogue();
 	std::array<int,6> GetHudValues() const;
-	std::wstring GetEquipmentText() const;
+	const std::wstring& GetEquipmentText() const;
     void QuickCollect();
     struct BagEntry { int item,count,stored; std::wstring action; };
     bool BagOpen() const { return m_BagOpen; }
@@ -339,6 +339,12 @@ private:
     void PlaceSupplyGuards();
     void ExpandDistrictPopulation();
     size_t m_OriginalResidents=0;
+    // Residents appear in each overlapping guard search strip, in original resident order.
+    std::array<std::vector<int>,kWorldSide/32+1> m_GuardCandidates;
+    static int GuardStrip(float x);
+    void IndexGuardCandidates();
+    mutable std::array<int,8> m_EquipmentState{};
+    mutable std::wstring m_EquipmentPrompt,m_EquipmentLabel;
     void UpdateSupplyGuard(DistrictGuard& guard,float dt);
     WalkTile m_WaterPoint{};
     int m_WaterServings=8;
@@ -403,7 +409,7 @@ private:
     std::vector<std::vector<int>> m_RenderBuildingColumns;
     std::vector<int> m_RenderBuildingCandidates;
     void PrefetchBuildingModels(int centerX,int centerY,int viewRadius);
-    const std::vector<int>& BuildingRenderCandidates(int centerX,int centerY,int radius);
+    void BuildingRenderCandidates(int centerX,int centerY,int radius,std::vector<int>& candidates) const;
     std::vector<unsigned char> m_BuildingFootprints;
     std::vector<unsigned char> m_BuildingAccess;
     std::vector<unsigned char> m_FacilityAccess;

@@ -29,6 +29,42 @@ GAME = dict(SAMPLE, schemaVersion=2, source='game', buildingCatalog=GAME_CATALOG
 
 
 class ReceiverTests(unittest.TestCase):
+    def test_split_snapshot_revisions_and_reversible_feature_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'monitor.json'
+            state = State(path)
+            feature = dict(GAME['features'][0], discovered=False, inspected=False, studied=False,
+                           resourceTaken=0, developmentStage='폐허')
+            static = dict(storageVersion=1, worldRevision='a', worldSeed=42, buildingCatalog=GAME_CATALOG,
+                          cities={'city-0': {'name': '첫 도시'}}, districts={'district-0': {'cityId': 'city-0'}},
+                          features=[feature], worldMap=GAME['worldMap'])
+            world_path = path.with_name(path.name + '.world.json')
+            world_path.write_text(json.dumps(static))
+            live = {k: v for k, v in GAME.items() if k not in ('features', 'worldMap', 'buildingCatalog')}
+            live['cities'] = [{'id': 'city-0', 'hostileTo': None}]
+            live['districts'] = [{'id': 'district-0'}]
+            live.update(storageVersion=1, worldRevision='a', worldSeed=42, featureChanges={})
+            def publish():
+                path.write_text(json.dumps(live))
+                return json.loads(state.read()[0])
+            self.assertEqual(publish()['snapshot']['features'], [feature])
+            self.assertEqual(json.loads(state.read()[0])['snapshot']['districts'], GAME['districts'])
+            revision = state.world_revision
+            patch = dict(discovered=True, inspected=True, studied=False, resourceTaken=1, developmentStage='복구')
+            live['featureChanges'] = {'0': patch}
+            self.assertEqual(publish()['snapshot']['features'], [{**feature, **patch}])
+            self.assertNotEqual(revision, state.world_revision)
+            self.assertTrue(state.read(state.world_revision)[3])
+            live['featureChanges'] = {}
+            self.assertEqual(publish()['snapshot']['features'], [feature])
+            live.update(worldRevision='different-world', worldSeed=43)
+            result = publish()
+            self.assertIsNotNone(result['error'])
+            self.assertEqual(result['snapshot']['worldSeed'], 42)
+            static.update(worldRevision='different-world', worldSeed=43)
+            world_path.write_text(json.dumps(static))
+            self.assertEqual(state.read()[0].count(b'"worldSeed":43'), 1)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name) / 'snapshot.json'

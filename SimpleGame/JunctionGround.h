@@ -124,34 +124,39 @@ class Builder {
             Triangle(a,b,c,role,variation,ao);
             return;
         }
-        std::vector<HeightPlane> planes={{0,0,.12f}};
-        if(tile.roadEdges&1) planes.push_back({-.085f,0,.358f});
-        if(tile.roadEdges&2) planes.push_back({0,-.085f,.358f});
-        if(tile.roadEdges&4) planes.push_back({.085f,0,.018f});
-        if(tile.roadEdges&8) planes.push_back({0,.085f,.018f});
-        for(size_t selected=0;selected<planes.size();selected++) {
-            std::vector<Point> polygon={a,b,c};
-            for(size_t other=0;other<planes.size() && !polygon.empty();other++) {
+        HeightPlane planes[5]={{0,0,.12f}};
+        size_t planeCount=1;
+        if(tile.roadEdges&1) planes[planeCount++]={-.085f,0,.358f};
+        if(tile.roadEdges&2) planes[planeCount++]={0,-.085f,.358f};
+        if(tile.roadEdges&4) planes[planeCount++]={.085f,0,.018f};
+        if(tile.roadEdges&8) planes[planeCount++]={0,.085f,.018f};
+        for(size_t selected=0;selected<planeCount;selected++) {
+            // Clipping a convex triangle against four half-planes yields at most seven vertices.
+            Point polygon[8]={a,b,c},clipped[8];
+            size_t count=3;
+            for(size_t other=0;other<planeCount && count;other++) {
                 if(other==selected) continue;
                 auto distance=[&](Point p) {return Height(planes[selected],p)-Height(planes[other],p);};
-                bool allOnBoundary=true;for(const auto& p:polygon) allOnBoundary&=std::abs(distance(p))<.0000005f;
+                bool allOnBoundary=true;for(size_t i=0;i<count;++i) allOnBoundary&=std::abs(distance(polygon[i]))<.0000005f;
                 // Vertical faces on a shared plane belong to one partition only.
-                if(allOnBoundary) {if(other<selected) polygon.clear();continue;}
-                std::vector<Point> clipped;Point previous=polygon.back();float before=distance(previous);
-                for(const auto& current:polygon) {
+                if(allOnBoundary) {if(other<selected) count=0;continue;}
+                size_t used=0;Point previous=polygon[count-1];float before=distance(previous);
+                for(size_t i=0;i<count;++i) {
+                    const auto& current=polygon[i];
                     const float after=distance(current);const bool inBefore=before<=0,inAfter=after<=0;
                     if(inBefore!=inAfter) {
                         const float t=before/(before-after);
-                        clipped.push_back({previous.x+(current.x-previous.x)*t,
-                            previous.y+(current.y-previous.y)*t,previous.z+(current.z-previous.z)*t});
+                        clipped[used++]={previous.x+(current.x-previous.x)*t,
+                            previous.y+(current.y-previous.y)*t,previous.z+(current.z-previous.z)*t};
                     }
-                    if(inAfter) clipped.push_back(current);
+                    if(inAfter) clipped[used++]=current;
                     previous=current;before=after;
                 }
-                polygon=std::move(clipped);
+                std::copy_n(clipped,used,polygon);
+                count=used;
             }
-            for(auto& p:polygon) p.z+=Height(planes[selected],p);
-            for(size_t i=1;i+1<polygon.size();i++)
+            for(size_t i=0;i<count;++i) polygon[i].z+=Height(planes[selected],polygon[i]);
+            for(size_t i=1;i+1<count;i++)
                 Triangle(polygon[0],polygon[i],polygon[i+1],role,variation,ao);
         }
     }

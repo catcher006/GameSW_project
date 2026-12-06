@@ -905,6 +905,7 @@ struct WorldExplorationTests
         assert(remote!=w->m_Guards.end());
         const int remoteIndex=int(remote-w->m_Guards.begin());
         w->m_PlayerX=float(remote->home[0]); w->m_PlayerY=float(remote->home[1]);
+        w->IndexGuardCandidates();
         for(int n=0;n<30 && remote->state!=State::Windup;++n) w->UpdateSupplyGuard(*remote,.1f);
         assert(remote->state==State::Windup && remote->target==PrototypeWorld::PlayerTarget);
         w->BlockSupplyGuard();
@@ -1118,11 +1119,15 @@ struct WorldExplorationTests
         auto& guard=world->m_Guards.front();
         guard.offset=0;guard.target=id;guard.state=State::Recovering;guard.timer=.25f;
         world->m_PlayerX=float(guard.home[0]);world->m_PlayerY=float(guard.home[1]);
+        world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,.25f);
         assert(guard.state==State::Recovering);
+        world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,.01f);
         assert(guard.target==PrototypeWorld::PlayerTarget && guard.state==State::Warning && guard.timer==1.5f);
+        world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,1.25f);assert(guard.state==State::Warning);
+        world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,.25f);assert(guard.state==State::Windup);
         // v17 predates StreetFronts and always reconstructs the expanded Rebuild layout.
         world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915,WorldContent::LayoutVersion::Rebuild,true);
