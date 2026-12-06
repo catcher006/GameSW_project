@@ -445,6 +445,8 @@ int main(int argc, char** argv)
     bool useSeed=false;
     bool monitoring=true;
     bool launchMonitoring=true;
+    int fpsLimit=60;
+    bool vsync=false;
     bool profileGpu=false;
     bool profilePresent=false;
     bool profileStages=false;
@@ -452,6 +454,19 @@ int main(int argc, char** argv)
     for(int argument=1;argument<argc;++argument)
     {
         const std::string option(argv[argument]);
+        if(option.compare(0,6,"--fps=")==0) {
+            const auto value=option.substr(6);
+            fpsLimit=-1;
+            if(value=="unlimited" || value=="0") fpsLimit=0;
+            for(int rate : {30,60,90,120,144,165,240})
+                if(value==std::to_string(rate)) fpsLimit=rate;
+            if(fpsLimit<0) { std::cerr<<"Unsupported --fps value\n"; return 2; }
+        }
+        if(option.compare(0,8,"--vsync=")==0) {
+            if(option=="--vsync=on") vsync=true;
+            else if(option=="--vsync=off") vsync=false;
+            else { std::cerr<<"Expected --vsync=on or --vsync=off\n"; return 2; }
+        }
         if(option=="--no-monitoring") monitoring=false;
         if(option=="--no-monitoring-launch") launchMonitoring=false;
         if(option=="--profile-gpu") profileGpu=true;
@@ -482,6 +497,7 @@ int main(int argc, char** argv)
 	GlfwWindow context(1280, 720, "RE:ASCEND", false, 80, 80);
 	GLFWwindow* window = context.Get();
 	if (!window) return 1;
+	glfwSwapInterval(vsync ? 1 : 0);
 	const auto windowCreated=StartupClock::now();
 	glewExperimental = GL_TRUE;
 
@@ -637,8 +653,32 @@ int main(int argc, char** argv)
 		if(status==GL_TIMEOUT_EXPIRED) return 0;
 		return status==GL_ALREADY_SIGNALED || status==GL_CONDITION_SATISFIED ? 1 : -1;
 	};
-	while (!glfwWindowShouldClose(window))
+	// An absolute render deadline avoids accumulating the work time on top of each period.
+    // At low presentation rates the simulation and input still wake at least every 1/60 s.
+    HANDLE pacingTimer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if(!pacingTimer) pacingTimer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
+    double nextRender=lastFrame;
+    int previousLimit=-1;
+    const auto publishSnapshotIfDue=[&](double now) {
+		if(monitoring && now>=nextSnapshot) {
+			g_World->PublishMonitoringSnapshot();
+			nextSnapshot=now+1.0;
+		}
+    };
+    while (!glfwWindowShouldClose(window))
 	{
+        if(previousLimit>0) {
+            const double wake=(std::min)(nextRender,lastFrame+1.0/60.0);
+            const double remaining=wake-glfwGetTime();
+            if(remaining>0) {
+                LARGE_INTEGER due;
+                due.QuadPart=-(std::max)(1LL,static_cast<long long>(std::ceil(remaining*10000000.0)));
+                if(pacingTimer && SetWaitableTimer(pacingTimer,&due,0,nullptr,nullptr,FALSE))
+                    WaitForSingleObject(pacingTimer,INFINITE);
+                else Sleep(static_cast<DWORD>(std::ceil(remaining*1000.0)));
+            }
+        }
 		const double start=profiling?glfwGetTime():0.0;
 		const bool captureSample=profiling;
 		const bool captureStages=captureSample && profileStages;
@@ -649,18 +689,39 @@ int main(int argc, char** argv)
 		PollGameEvents(gameWindow,nextIdlePoll,captureStages ? &stages.movementPoll : nullptr);
 		if(captureStages) stages.events=windowsProfile.End();
 		if (glfwWindowShouldClose(window)) break;
-		if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
+		glfwGetFramebufferSize(window,&width,&height);
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
 		{
 			glfwWaitEvents();
 			lastFrame = glfwGetTime();
+            previousLimit=-1;
 			continue;
 		}
 		const double now = glfwGetTime();
-		const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
+		const bool foreground=GetForegroundWindow()==gameWindow;
+        const bool drawable=width>0 && height>0 && glfwGetWindowAttrib(window, GLFW_VISIBLE);
+        const int limit=drawable && foreground ? fpsLimit : 15;
+        if(limit!=previousLimit) {
+            previousLimit=limit;
+            nextRender=now;
+        }
+        const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
 		lastFrame = now;
 		UpdateMovement(window,*g_World);
 		g_World->Update(delta);
-		const double updated=profiling?glfwGetTime():0.0;
+        if(!drawable) {
+            // Only iconification pauses game time. A hidden or empty surface still runs the world.
+            publishSnapshotIfDue(now);
+            nextRender=now+1.0/60.0;
+            continue;
+        }
+        if(limit && now<nextRender) continue;
+        if(limit) {
+            const double period=1.0/limit;
+            nextRender+=period;
+            if(nextRender<=now) nextRender=now+period;
+        }
+        const double updated=profiling?glfwGetTime():0.0;
 		const bool capturePresent=captureSample && profilePresent;
 		if(captureSample && profileGpu) collectGpuTimes();
 		const double queriesRead=capturePresent?glfwGetTime():updated;
@@ -721,10 +782,7 @@ int main(int argc, char** argv)
 			previousDraw=currentDraw;
 		}
 		const double probed=capturePresent?glfwGetTime():swapped;
-		if(monitoring && now>=nextSnapshot) {
-			g_World->PublishMonitoringSnapshot();
-			nextSnapshot=now+1.0;
-		}
+		publishSnapshotIfDue(now);
 		const double published=profiling?glfwGetTime():0.0;
 		const bool dialogueWasVisible=captureStages && !g_VisibleDialogue.empty();
 		if(captureStages) windowsProfile.Begin();
@@ -764,6 +822,7 @@ int main(int argc, char** argv)
             if(complete) queueRows(complete);
         }
 	}
+	if(pacingTimer) CloseHandle(pacingTimer);
 	if(profiling) {
 		if(previousDraw) glDeleteSync(previousDraw);
 		if(profileGpu) {

@@ -1230,15 +1230,26 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     const auto& hi=drawBounds.maximum;
     const auto center=ModularBuildings::Rotate({(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f},facingX,facingY);
     const bool castsShadow=m_WorldShadows && m_WorldSunStrength>.01f && m_WorldSun.z>.05f;
-    const float shadowReach=castsShadow?hi.z*(std::abs(m_WorldSun.x)+std::abs(m_WorldSun.y))/m_WorldSun.z:0.f;
-    const float horizontalRadius=(hi.x-lo.x+hi.y-lo.y)*.5f+shadowReach;
-    const float verticalRadius=frame.up.x*horizontalRadius+frame.up.z*(hi.z-lo.z)*.5f;
-    // Both ground axes have the same projection magnitude for the four facings.
-    // Include a pixel of slack for floating-point differences from the shader.
-    if(std::abs(originX+CameraProjection::Dot(center,frame.right)*pixelsPerMetre)>
-        width*.5f+horizontalRadius*frame.right.x*std::abs(pixelsPerMetre)+1.f ||
-        std::abs(originY+CameraProjection::Dot(center,frame.up)*pixelsPerMetre)>
-        height*.5f+verticalRadius*std::abs(pixelsPerMetre)+1.f) {
+    const float xyHalf=(hi.x-lo.x+hi.y-lo.y)*.5f,zHalf=(hi.z-lo.z)*.5f;
+    const float bodyX=CameraProjection::Dot(center,frame.right);
+    const float bodyY=CameraProjection::Dot(center,frame.up);
+    const float halfX=frame.right.x*xyHalf,halfY=frame.up.x*xyHalf;
+    const float scale=std::abs(pixelsPerMetre);
+    const auto overlaps=[&](float x,float y,float rx,float ry) {
+        return std::abs(originX+x*pixelsPerMetre)<=width*.5f+rx*scale+1.f &&
+            std::abs(originY+y*pixelsPerMetre)<=height*.5f+ry*scale+1.f;
+    };
+    const bool bodyVisible=overlaps(bodyX,bodyY,halfX,halfY+frame.up.z*zHalf);
+    bool shadowVisible=false;
+    if(castsShadow) {
+        // BuildingShadow.vs projects each posed corner onto z=0 along the sun.
+        // The same signed slopes translate its centre and expand its half extents.
+        const float slopeX=(frame.right.x*m_WorldSun.x+frame.right.y*m_WorldSun.y)/m_WorldSun.z;
+        const float slopeY=(frame.up.x*m_WorldSun.x+frame.up.y*m_WorldSun.y)/m_WorldSun.z;
+        shadowVisible=overlaps(bodyX-slopeX*center.z,bodyY-(frame.up.z+slopeY)*center.z,
+            halfX+std::abs(slopeX)*zHalf,halfY+std::abs(slopeY)*zHalf);
+    }
+    if(!bodyVisible && !shadowVisible) {
         // The world already narrows this list to nearby parcels. Prepare their
         // buffers during the hidden first frame so the viewport edge does not
         // move the first upload into gameplay.
@@ -1320,9 +1331,9 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glBindTexture(GL_TEXTURE_BUFFER,m_LivingPartTexture);
         if(initialize) glTexBuffer(GL_TEXTURE_BUFFER,GL_R32F,m_LivingPartBuffer);
     }
-    const auto* sunShadow=PrepareBuildingSunShadow(id,*model,facingX,facingY,exterior,usePartOpacity,doorProgress,drawBounds);
+    const auto* sunShadow=bodyVisible?PrepareBuildingSunShadow(id,*model,facingX,facingY,exterior,usePartOpacity,doorProgress,drawBounds):nullptr;
     if(m_VertexArrayState==VertexArrayState::Preserve) glBindFramebuffer(GL_FRAMEBUFFER,m_SceneFrameBuffer);
-    if(castsShadow) {
+    if(shadowVisible) {
         const auto& shadow=m_BuildingShadowProgram;
         glUseProgram(shadow.id);glUniform2f(shadow.viewport,width,height);glUniform2f(shadow.origin,originX,originY);
         glUniform2f(shadow.facing,float(facingX),float(facingY));glUniform1f(shadow.pixelsPerMetre,pixelsPerMetre);
@@ -1338,44 +1349,46 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         DrawLivingMesh(gpu,exterior);
     }
-    glUseProgram(program.id);
-    if(program.skipPartOpacity>=0) glUniform1i(program.skipPartOpacity,!usePartOpacity);
-    glUniform1i(program.useDoorMotion,useDoorMotion);
-    glUniform2f(program.viewport,width,height);
-    glUniform2f(program.origin,originX,originY);
-    glUniform2f(program.facing,float(facingX),float(facingY));
-    glUniform1f(program.pixelsPerMetre,pixelsPerMetre);
-    // Every ground origin uses one camera and elevation. Convert its projected
-    // Y back to ground depth, preserving the same basis across separate meshes.
-    glUniform1f(program.rootDepth,-frame.eye.y/frame.up.y*sy/WorldContent::kPixelsPerMetre);
-    glUniform3f(program.sun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
-    // The PBR pass already receives linear sun and sky radiance. The sprite
-    // tint also contains daylight attenuation and would apply it a second time.
-    glUniform3f(program.tint,1.f,1.f,1.f);
-    glUniform1f(program.sunStrength,m_WorldSunStrength);
-    glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
-    glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
-    glUniform1i(program.hasGroundColor,m_BuildingGroundReady);
-    glUniform1i(program.hasSunShadow,sunShadow!=nullptr);
-    if(sunShadow) {
-        glUniformMatrix4fv(program.lightFromLocal,1,GL_FALSE,sunShadow->lightFromLocal.data());
-        glUniform1f(program.shadowBias,sunShadow->bias);
+    if(bodyVisible) {
+        glUseProgram(program.id);
+        if(program.skipPartOpacity>=0) glUniform1i(program.skipPartOpacity,!usePartOpacity);
+        glUniform1i(program.useDoorMotion,useDoorMotion);
+        glUniform2f(program.viewport,width,height);
+        glUniform2f(program.origin,originX,originY);
+        glUniform2f(program.facing,float(facingX),float(facingY));
+        glUniform1f(program.pixelsPerMetre,pixelsPerMetre);
+        // Every ground origin uses one camera and elevation. Convert its projected
+        // Y back to ground depth, preserving the same basis across separate meshes.
+        glUniform1f(program.rootDepth,-frame.eye.y/frame.up.y*sy/WorldContent::kPixelsPerMetre);
+        glUniform3f(program.sun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
+        // The PBR pass already receives linear sun and sky radiance. The sprite
+        // tint also contains daylight attenuation and would apply it a second time.
+        glUniform3f(program.tint,1.f,1.f,1.f);
+        glUniform1f(program.sunStrength,m_WorldSunStrength);
+        glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
+        glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
+        glUniform1i(program.hasGroundColor,m_BuildingGroundReady);
+        glUniform1i(program.hasSunShadow,sunShadow!=nullptr);
+        if(sunShadow) {
+            glUniformMatrix4fv(program.lightFromLocal,1,GL_FALSE,sunShadow->lightFromLocal.data());
+            glUniform1f(program.shadowBias,sunShadow->bias);
+        }
+        glUniform1f(program.time,m_CurrentFrameSeconds);glUniform1i(program.surfaceEffects,m_BuildingSurfaceEffects);
+        glActiveTexture(GL_TEXTURE0+kBuildingSunTextureUnit);glBindTexture(GL_TEXTURE_2D,sunShadow?sunShadow->texture:0);
+        glActiveTexture(GL_TEXTURE0+kBuildingAlbedoTextureUnit);glBindTexture(GL_TEXTURE_2D_ARRAY,m_BuildingAlbedoTexture);
+        glActiveTexture(GL_TEXTURE0+kBuildingSurfaceTextureUnit);glBindTexture(GL_TEXTURE_2D_ARRAY,m_BuildingSurfaceTexture);
+        glActiveTexture(GL_TEXTURE0+kBuildingGroundTextureUnit);glBindTexture(GL_TEXTURE_2D,m_BuildingGroundReady?m_WorldBackground->ColorTexture():0);
+        glActiveTexture(GL_TEXTURE0+kModelBaseColorTextureUnit);glBindTexture(GL_TEXTURE_2D,gpu.basecolor?gpu.basecolor:m_ModelFallbackTexture);
+        if(m_VertexArrayState==VertexArrayState::Preserve) glBindFramebuffer(GL_FRAMEBUFFER,m_SceneFrameBuffer);
+        // Living meshes share frame depth, including their distinct world origins.
+        // Existing photo sprites still use their original diagonal painter order.
+        glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
+        glBindBufferBase(GL_UNIFORM_BUFFER,kBuildingMaterialBlockBinding,gpu.materialBuffer);
+        DrawLivingMesh(gpu,exterior);
+        ++m_LivingStats.models;
+        m_LivingStats.triangles+=(exterior?gpu.exteriorIndices:gpu.indices)/3;
     }
-    glUniform1f(program.time,m_CurrentFrameSeconds);glUniform1i(program.surfaceEffects,m_BuildingSurfaceEffects);
-    glActiveTexture(GL_TEXTURE0+kBuildingSunTextureUnit);glBindTexture(GL_TEXTURE_2D,sunShadow?sunShadow->texture:0);
-    glActiveTexture(GL_TEXTURE0+kBuildingAlbedoTextureUnit);glBindTexture(GL_TEXTURE_2D_ARRAY,m_BuildingAlbedoTexture);
-    glActiveTexture(GL_TEXTURE0+kBuildingSurfaceTextureUnit);glBindTexture(GL_TEXTURE_2D_ARRAY,m_BuildingSurfaceTexture);
-    glActiveTexture(GL_TEXTURE0+kBuildingGroundTextureUnit);glBindTexture(GL_TEXTURE_2D,m_BuildingGroundReady?m_WorldBackground->ColorTexture():0);
-    glActiveTexture(GL_TEXTURE0+kModelBaseColorTextureUnit);glBindTexture(GL_TEXTURE_2D,gpu.basecolor?gpu.basecolor:m_ModelFallbackTexture);
-    if(m_VertexArrayState==VertexArrayState::Preserve) glBindFramebuffer(GL_FRAMEBUFFER,m_SceneFrameBuffer);
-    // Living meshes share frame depth, including their distinct world origins.
-    // Existing photo sprites still use their original diagonal painter order.
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
-    glBindBufferBase(GL_UNIFORM_BUFFER,kBuildingMaterialBlockBinding,gpu.materialBuffer);
-    DrawLivingMesh(gpu,exterior);
-    ++m_LivingStats.models;
-    m_LivingStats.triangles+=(exterior?gpu.exteriorIndices:gpu.indices)/3;
     glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(previousVao);glBindBuffer(GL_ARRAY_BUFFER,0);glActiveTexture(GL_TEXTURE0);
     return true;

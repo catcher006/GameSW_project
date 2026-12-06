@@ -49,7 +49,7 @@ def play(exe, folder, seed, duration):
             return None
     with (folder/"game.log").open("wb") as log:
         proc=subprocess.Popen([str(exe),"--seed="+str(seed),"--no-monitoring-launch",
-            "--profile-gpu","--profile-stages","--frame-profile="+str(profile)],cwd=exe.parent,
+            "--fps=unlimited","--vsync=off","--profile-gpu","--profile-stages","--frame-profile="+str(profile)],cwd=exe.parent,
             env=env,stdout=log,stderr=subprocess.STDOUT)
         try:
             def visible():
