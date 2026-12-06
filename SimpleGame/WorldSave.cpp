@@ -40,6 +40,37 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
+constexpr int kCurrentSaveVersion = 21;
+
+bool WriteSaveFile(const std::wstring& path,const std::string& data) {
+    const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+    std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
+    file << "REASCEND-" << kCurrentSaveVersion << ' '<<Checksum(data)<<'\n'<<data;
+    file.close();
+    const bool ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+    if(!ok) DeleteFileW(temporary.c_str());
+    return ok;
+}
+
+bool ReadSaveFile(const std::wstring& path,int& format,std::string& data) {
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
+    if(!file || file.tellg()>16*1024*1024) return false;
+    file.seekg(0);
+    std::string version;
+    uint32_t hash=0;
+    if(!(file>>version>>hash) || file.get()!='\n' || version.compare(0,9,"REASCEND-")!=0 ||
+       version.size()<10 || version.size()>11 || version[9]=='0') return false;
+    int parsed=0;
+    for(size_t i=9;i<version.size();++i) {
+        if(version[i]<'0' || version[i]>'9') return false;
+        parsed=parsed*10+(version[i]-'0');
+    }
+    if(parsed<1 || parsed>kCurrentSaveVersion) return false;
+    data.assign(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
+    if(Checksum(data)!=hash) return false;
+    format=parsed;
+    return true;
+}
 }
 
 template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
@@ -162,13 +193,7 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         }
         payload<<"\nMEALS ";
         for(auto& npc:m_Residents) archive(npc.mealsToday);
-        const auto data=payload.str();
-        const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
-        std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-        file<<"REASCEND-21 "<<Checksum(data)<<'\n'<<data;
-        file.close();
-        ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
-        if(!ok) DeleteFileW(temporary.c_str());
+        ok=WriteSaveFile(path,payload.str());
     }
     SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
     return ok;
@@ -176,16 +201,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
 
 std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& path,Renderer* renderer,int width,int height)
 {
-    std::ifstream file(path,std::ios::binary|std::ios::ate);
-    if(!file || file.tellg()>16*1024*1024) return {};
-    file.seekg(0);
-    std::string version;
-    uint32_t hash=0,seed=0;
-    if(!(file>>version>>hash) || version.compare(0,9,"REASCEND-")!=0 ||
-       (version!="REASCEND-21" && version!="REASCEND-20" && version!="REASCEND-19" && version!="REASCEND-18" && version!="REASCEND-17" && version!="REASCEND-16" && version!="REASCEND-15" && version!="REASCEND-14" && version!="REASCEND-13" && version!="REASCEND-12" && version!="REASCEND-11" && version!="REASCEND-10" && (version.size()!=10 || version.back()<'1' || version.back()>'9')) || file.get()!='\n') return {};
-    const int format=std::stoi(version.substr(9));
-    std::string data((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
-    if(Checksum(data)!=hash) return {};
+    int format=0;
+    std::string data;
+    if(!ReadSaveFile(path,format,data)) return {};
+    uint32_t seed=0;
     std::istringstream input(data);
     if(!(input>>seed)) return {};
     int layout=0;
