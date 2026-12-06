@@ -2,8 +2,7 @@
 #include "BackgroundRenderer.h"
 #include "Dependencies/glew.h"
 #include <Windows.h>
-#include <gdiplus.h>
-#pragma comment(lib,"gdiplus.lib")
+#include "BackgroundMaterialPack.h"
 #include <algorithm>
 #include <chrono>
 #include <fstream>
@@ -97,7 +96,7 @@ struct BackgroundRenderer::Impl {
     bool painterCacheReady=false,lampShadowsReady=false,initialized=false,hasSpace=false;
     unsigned painterCacheBuilds=0,lampShadowPasses=0,sceneRevision=0,geometryRevision=0,appearanceRevision=0;
     int width=1,height=1;
-    ULONG_PTR gdiToken=0;HGLRC owner=nullptr;
+    HGLRC owner=nullptr;
     RendererConfig config;
     Space space;Appearance appearance;
     void CheckContext() const {Require(initialized && owner==wglGetCurrentContext(),"Background renderer requires its initialized current OpenGL context");}
@@ -167,29 +166,6 @@ void PreparePainter() {
     painterCacheReady=true;
     painterCacheBuilds++;
 }
-static const int materialSize=512;
-std::vector<unsigned char> DecodeMaterial(const std::wstring& relative,int legacyCell=-1) {
-    const auto path=config.assetRoot+L"/"+relative;Gdiplus::Bitmap source(path.c_str());
-    Require(source.GetLastStatus()==Gdiplus::Ok,"Background material map missing");
-    Require(source.GetWidth()==source.GetHeight() && source.GetWidth()>=2,"Material must be square");
-    const int side=int(source.GetWidth()),cellSide=legacyCell<0?side:side/2;
-    // Clone before filtering: bicubic filtering cannot reach a neighboring atlas cell.
-    const Gdiplus::Rect crop(legacyCell<0?0:(legacyCell%2)*cellSide,
-        legacyCell<0?0:(legacyCell/2)*cellSide,cellSide,cellSide);
-    std::unique_ptr<Gdiplus::Bitmap> isolated(source.Clone(crop,PixelFormat32bppARGB));
-    Require(isolated && isolated->GetLastStatus()==Gdiplus::Ok,"Material isolation failed");
-    Gdiplus::Bitmap canvas(materialSize,materialSize,PixelFormat32bppARGB);
-    {Gdiplus::Graphics g(&canvas);Gdiplus::ImageAttributes edge;edge.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
-        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        g.DrawImage(isolated.get(),Gdiplus::Rect(0,0,materialSize,materialSize),0,0,cellSide,cellSide,Gdiplus::UnitPixel,&edge);}
-    Gdiplus::BitmapData data={};Gdiplus::Rect rect(0,0,materialSize,materialSize);
-    Require(canvas.LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&data)==Gdiplus::Ok,"Image decode failed");
-    std::vector<unsigned char> pixels(size_t(materialSize)*materialSize*4);
-    // OpenGL V=0 is the image bottom; normal green therefore follows world +Y.
-    for(int y=0;y<materialSize;y++) std::memcpy(pixels.data()+size_t(y)*materialSize*4,
-        static_cast<unsigned char*>(data.Scan0)+ptrdiff_t(materialSize-1-y)*data.Stride,materialSize*4);
-    canvas.UnlockBits(&data);return pixels;
-}
 void FinishMaterialTexture() {
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -198,33 +174,38 @@ void FinishMaterialTexture() {
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
 }
 void LoadMaterials() {
-    glGenTextures(1,&materials);glBindTexture(GL_TEXTURE_2D_ARRAY,materials);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_SRGB8_ALPHA8,materialSize,materialSize,30,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
-    const auto old=Background::PreviewAtlasPaths();const auto folders=Background::PilotMaterialFolders();const auto reference=Background::ReferenceMaterialPaths();
-    const auto junction=Background::JunctionPilotMaterialFolders();
-    for(int layer=0;layer<30;layer++) {
-        const auto pixels=layer<16?DecodeMaterial(old[layer/4],layer%4):layer<20?DecodeMaterial(std::wstring(folders[layer-16])+L"/basecolor.png"):
-            layer<22?DecodeMaterial(reference[layer-20]):layer<26?DecodeMaterial(L"Assets/terrain-variants-natural-v2.png",layer-22):
-            DecodeMaterial(std::wstring(junction[layer-26])+L"/basecolor.png");
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,materialSize,materialSize,1,GL_BGRA,GL_UNSIGNED_BYTE,pixels.data());
+    namespace Pack=BackgroundMaterialPack;
+    const auto mode=std::ios::binary|std::ios::ate;
+    std::ifstream pack(config.assetRoot+L"/"+Pack::FileName,mode);
+    if(!pack && config.assetRoot==L".") {
+        // The development launchers use source shaders and the executable's baked assets.
+        std::wstring executable(32768,L'\0');
+        const DWORD length=GetModuleFileNameW(nullptr,&executable[0],static_cast<DWORD>(executable.size()));
+        Require(length && length<executable.size(),"Cannot locate background material pack");
+        executable.resize(length);
+        pack.open(executable.substr(0,executable.find_last_of(L"/\\")+1)+Pack::FileName,mode);
     }
-    FinishMaterialTexture();
-    glGenTextures(1,&materialNormals);glBindTexture(GL_TEXTURE_2D_ARRAY,materialNormals);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGB8,materialSize,materialSize,8,0,GL_BGRA,GL_UNSIGNED_BYTE,nullptr);
-    for(int layer=0;layer<8;layer++) {
-        const auto pixels=DecodeMaterial(std::wstring(layer<4?folders[layer]:junction[layer-4])+L"/normal.png");
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,materialSize,materialSize,1,GL_BGRA,GL_UNSIGNED_BYTE,pixels.data());
-    }
-    FinishMaterialTexture();
-    glGenTextures(1,&materialRoughness);glBindTexture(GL_TEXTURE_2D_ARRAY,materialRoughness);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_R8,materialSize,materialSize,8,0,GL_RED,GL_UNSIGNED_BYTE,nullptr);
-    for(int layer=0;layer<8;layer++) {
-        const auto pixels=DecodeMaterial(std::wstring(layer<4?folders[layer]:junction[layer-4])+L"/roughness.png");
-        std::vector<unsigned char> red(size_t(materialSize)*materialSize);
-        for(size_t i=0;i<red.size();i++) red[i]=pixels[i*4+2];
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,materialSize,materialSize,1,GL_RED,GL_UNSIGNED_BYTE,red.data());
-    }
-    FinishMaterialTexture();
+    Require(bool(pack),"Cannot open Assets/Background/materials-v1.pack");
+    Require(pack.tellg()==Pack::FileSize,"Invalid background material pack size");
+    Pack::Header header={};
+    pack.seekg(0).read(reinterpret_cast<char*>(&header),sizeof(header));
+    Require(pack && header.magic==Pack::Magic && header.version==Pack::Version,"Unsupported background material pack");
+
+    std::vector<unsigned char> pixels(Pack::Side*Pack::Side*4);
+    auto upload=[&](GLuint& texture,GLint storage,GLenum format,int layers,int channels) {
+        glGenTextures(1,&texture);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,texture);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY,0,storage,Pack::Side,Pack::Side,layers,0,format,GL_UNSIGNED_BYTE,nullptr);
+        for(int layer=0;layer<layers;++layer) {
+            pack.read(reinterpret_cast<char*>(pixels.data()),Pack::Side*Pack::Side*channels);
+            Require(bool(pack),"Cannot read background material layer");
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,Pack::Side,Pack::Side,1,format,GL_UNSIGNED_BYTE,pixels.data());
+        }
+        FinishMaterialTexture();
+    };
+    upload(materials,GL_SRGB8_ALPHA8,GL_BGRA,Pack::Colors,4);
+    upload(materialNormals,GL_RGB8,GL_BGRA,Pack::Normals,4);
+    upload(materialRoughness,GL_R8,GL_RED,Pack::Roughness,1);
 }
 void SetLinearClamp() {
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -409,7 +390,6 @@ void BindGeometryBuffer() {
 void Create() {
     ResetUnpack();
     glActiveTexture(GL_TEXTURE0);
-    Gdiplus::GdiplusStartupInput input;Require(Gdiplus::GdiplusStartup(&gdiToken,&input,nullptr)==Gdiplus::Ok,"GDI+ failed");
     shader=Program((config.shaderDirectory+"/Background.fs").c_str());shadowShader=Program((config.shaderDirectory+"/BackgroundShadow.fs").c_str());
     InitializeUniforms();
     glGenVertexArrays(1,&vao);glGenBuffers(1,&vbo);
@@ -450,11 +430,10 @@ void Release() {
     GLuint textures[]={materials,sceneColor,shadowDepth,lampDepth,materialNormals,materialRoughness,reflectionMask,groundLight,groundPathLamps};glDeleteTextures(9,textures);
     GLuint fbos[]={sceneFbo,shadowFbo,lampFbo,aaFbo};glDeleteFramebuffers(4,fbos);
     GLuint renderbuffers[]={sceneDepth,aaColor,aaDepth,aaReflectionMask};glDeleteRenderbuffers(4,renderbuffers);
-    if(gdiToken) Gdiplus::GdiplusShutdown(gdiToken);
     shader=shadowShader=vbo=vao=materials=materialNormals=materialRoughness=sceneFbo=sceneColor=sceneDepth=shadowFbo=shadowDepth=lampFbo=lampDepth=screenVbo=painterEbo=0;
     aaFbo=aaColor=aaDepth=0;
     reflectionMask=aaReflectionMask=groundLight=groundPathLamps=0;
-    gdiToken=0;owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
+    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
 }
 void ResetCPU() {
     sceneData=RenderMesh{};space=Space{};appearance=Appearance{};projected.clear();painterIndices.clear();
@@ -463,7 +442,7 @@ void ResetCPU() {
     painterCacheBuilds=lampShadowPasses=sceneRevision=geometryRevision=appearanceRevision=0;lastPreparationMs=0;
     shader=shadowShader=vbo=vao=materials=materialNormals=materialRoughness=sceneFbo=sceneColor=sceneDepth=shadowFbo=shadowDepth=lampFbo=lampDepth=screenVbo=painterEbo=0;
     aaFbo=aaColor=aaDepth=0;
-    gdiToken=0;owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
+    owner=nullptr;initialized=hasSpace=painterCacheReady=lampShadowsReady=false;
 }
 };
 BackgroundRenderer::BackgroundRenderer():impl(new Impl) {}
@@ -481,7 +460,6 @@ void BackgroundRenderer::Initialize(int w,int h,const RendererConfig& config) {
 void BackgroundRenderer::Shutdown() noexcept {
     if(!impl) return;
     if(impl->owner && impl->owner==wglGetCurrentContext()) impl->Release();
-    else if(impl->gdiToken) Gdiplus::GdiplusShutdown(impl->gdiToken);
     impl->ResetCPU();
 }
 bool BackgroundRenderer::IsInitialized() const {return impl->initialized;}

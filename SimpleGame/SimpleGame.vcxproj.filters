@@ -93,6 +93,9 @@
     <ClInclude Include="GroundIndirectLight.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="BackgroundMaterialPack.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="BackgroundRenderer.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -177,5 +180,10 @@
     <None Include="Shaders\LivingBuilding.fs">
       <Filter>소스 파일\Shaders</Filter>
     </None>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="..\tools\bake_background_materials.cpp">
+      <Filter>소스 파일</Filter>
+    </CustomBuild>
   </ItemGroup>
 </Project>

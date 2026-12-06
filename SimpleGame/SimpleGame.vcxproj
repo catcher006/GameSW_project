@@ -180,6 +180,7 @@
     <ClInclude Include="BackgroundGeometry.h" />
     <ClInclude Include="BackgroundRenderMesh.h" />
     <ClInclude Include="GroundIndirectLight.h" />
+    <ClInclude Include="BackgroundMaterialPack.h" />
     <ClInclude Include="BackgroundRenderer.h" />
     <ClInclude Include="WorldBackground.h" />
     <ClInclude Include="JunctionGround.h" />
@@ -258,6 +259,15 @@
     <RuntimeAsset Include="Assets\Models\Materials\**\*.png" />
     <RuntimeAsset Include="Assets\Models\Materials\manifest.json" />
     <RuntimeAsset Include="Shaders\\*.fs;Shaders\\*.vs" />
+  </ItemGroup>
+  <ItemGroup>
+    <BackgroundBakeInput Include="Assets\terrain-*-photoreal-v*.png;Assets\terrain-variants-natural-v2.png;Assets\Background\Materials\**\*.png;Assets\Background\JunctionPilot\**\*.png;Assets\Background\ReferenceStreet\**\basecolor.png" />
+    <CustomBuild Include="..\tools\bake_background_materials.cpp">
+      <Message>Preparing background material arrays</Message>
+      <AdditionalInputs>..\tools\build-background-materials.cmd;BackgroundMaterialPack.h;BackgroundAppearance.h;BackgroundSpace.h;@(BackgroundBakeInput);%(AdditionalInputs)</AdditionalInputs>
+      <Outputs>$(TargetDir)Assets\Background\materials-v1.pack</Outputs>
+      <Command>call &quot;$(VCInstallDir)Auxiliary\Build\vcvars32.bat&quot; &gt;nul &amp;&amp; call &quot;$(ProjectDir)..\tools\build-background-materials.cmd&quot; &quot;$(ProjectDir).&quot; &quot;$(IntDir).&quot; &quot;$(TargetDir).&quot;</Command>
+    </CustomBuild>
   </ItemGroup>
   <Target Name="CompileFacilityRules" BeforeTargets="ClCompile">
     <Exec Command="py -3 &quot;$(ProjectDir)..\tools\generate_facility_balance.py&quot;" />

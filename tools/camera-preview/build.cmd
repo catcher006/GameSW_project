@@ -7,6 +7,8 @@ if not defined cameraVsRoot exit /b 1
 call "%cameraVsRoot%\VC\Auxiliary\Build\vcvars32.bat" >nul
 if errorlevel 1 exit /b 1
 if not exist Release mkdir Release
+call tools\build-background-materials.cmd SimpleGame Release\camera-material-build Release
+if errorlevel 1 exit /b 1
 cl /nologo /EHsc /MD /O2 /std:c++14 /utf-8 tests\BackgroundDataTests.cpp /FoRelease\BackgroundDataTests.obj /FeRelease\BackgroundDataTests.exe
 if errorlevel 1 exit /b 1
 Release\BackgroundDataTests.exe
