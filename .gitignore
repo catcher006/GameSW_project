@@ -57,11 +57,12 @@ __pycache__/
 **/Assets/Background/materials-v1.pack
 **/Assets/Models/building-map-v1.bin
 # Fresh MSBuild and validation outputs. Existing tracked files retain their history.
-/Debug/Assets/
-/Release/Assets/
-/x64/Debug/Assets/
-/x64/Release/Assets/
-/Debug/*.dll
-/Release/*.dll
-/x64/Debug/*.dll
-/x64/Release/*.dll
+/Debug/
+/Release/
+/x64/
+/SimpleGame/Debug/
+/SimpleGame/Release/
+/artifacts/
+/art/blender/
+/art/exports/
+/monitoring-snapshot.json*
