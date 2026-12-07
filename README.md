@@ -11,7 +11,7 @@
 로컬 Markdown은 이 README.md와 [AGENTS.md](AGENTS.md)만 허용합니다. 새 문서·변경 내역·계획은 기존 Notion 담당 페이지를 수정합니다. 새 Notion 페이지도 명시적인 사용자 요청 또는 분리안 승인 후에만 만듭니다.
 
 검사: python tools/validate_docs.py
-Blender 모델링 원본: `art/blender/modeling-workspace.blend`. 이 PC의 연결 도구 `start-blender.cmd`와 `tools/blender/`는 로컬 전용이며 Git에서 제외합니다.
+Blender 모델링 원본과 1기 제작 작업물의 로컬 보관 경로는 [에셋·개발 검증 기록](https://app.notion.com/p/3f936f47983581f4944ecb5c9c5d6ffc)에서 확인할 수 있습니다.
 새 체크아웃의 커밋 검사 설치: git config --local core.hooksPath .githooks
 커밋 검사는 Git index도 확인하므로 이전 문서의 삭제를 함께 스테이징해야 합니다. CI에서도 같은 검사를 실행합니다.
 
