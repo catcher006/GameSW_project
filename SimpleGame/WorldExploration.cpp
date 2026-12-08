@@ -2377,7 +2377,7 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::Drill: DrillBedrock();return;
     default: {
         const int site=CurrentWorkSite();
-        if(site<0 || (GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
+        if(site<0 || (!IsPlayersHome(site) && GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
             GetWorkSite(site).type!=TypeId(FacilityType::FabricationRepairWorkshop) && WorkshopCityAt(site)<0)) {
             SetDialogue("공방이나 물류창고에 가면 이 물품을 개인 보관함에 넣을 수 있습니다.");return;
         }
@@ -2388,11 +2388,12 @@ void PrototypeWorld::UseBagSlot(int slot)
 
 void PrototypeWorld::StoreResources()
 {
-    const int type=InteractionSiteType();
-    if(type!=TypeId(FacilityType::FabricationRepairWorkshop) && type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(CurrentWorkSite())<0) {
-        SetDialogue("[보관] 제작·정비공방 또는 물류창고 입구에서 V를 누르세요."); return;
+    const int type=InteractionSiteType(),site=CurrentWorkSite();
+    if(!IsPlayersHome(site) && type!=TypeId(FacilityType::FabricationRepairWorkshop) &&
+       type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(site)<0) {
+        SetDialogue("[보관] 내 거처, 공방 또는 물류창고에서 V를 누르세요."); return;
     }
-    auto& store=m_PlayerLockers[CurrentWorkSite()];
+    auto& store=m_PlayerLockers[site];
     const bool deposit=ResourceLoad()>0;
     for(int item=0;item<int(m_Resources.size());++item) {
         const int amount=deposit?m_Resources[item]:(std::min)(store[item],120-ResourceLoad());
@@ -2438,9 +2439,7 @@ int PrototypeWorld::WorkshopCityAt(int site) const
 
 bool PrototypeWorld::HasDrill() const
 {
-    return std::any_of(m_CityWorkshops.begin(),m_CityWorkshops.end(),[](const CityWorkshop& shop) {
-        return shop.stage==WorkshopStage::DrillCollected;
-    });
+    return m_HasDrill;
 }
 
 void PrototypeWorld::AssignCityWorkshops()
@@ -2525,6 +2524,7 @@ bool PrototypeWorld::ActivateWorkshop(CityWorkshop& shop,bool usePlayerShaft)
     --(m_Resources[Electronics]>0?m_Resources[Electronics]:locker->second[Electronics]);
     --(m_Resources[EnergyCell]>0?m_Resources[EnergyCell]:locker->second[EnergyCell]);
     shop.stage=WorkshopStage::Powered;
+    shop.cellOwner=m_ControlledResident;
     RecordMonitorEvent(WorkshopCityAt(shop.site),"workshop_powered",
         "공방의 동력 공작기계가 가동됐습니다.",GetWorkSite(shop.site).district);
     return true;
@@ -2534,7 +2534,14 @@ void PrototypeWorld::FinishWorkshopDrill(CityWorkshop& shop,bool player)
 {
     // The stage already records the one installed cell and prevents a second payout.
     shop.stage=player?WorkshopStage::DrillCollected:WorkshopStage::DrillReady;
-    ++m_PlayerLockers[shop.site][ItemArt::EmptyCell];
+    if(player) m_HasDrill=true;
+    if(shop.cellOwner==m_ControlledResident) ++m_PlayerLockers[shop.site][ItemArt::EmptyCell];
+    else {
+        const auto owner=std::find_if(m_Remains.begin(),m_Remains.end(),[&](const auto& remains) {
+            return remains.resident==shop.cellOwner;
+        });
+        if(owner!=m_Remains.end()) ++owner->lockers[shop.site][ItemArt::EmptyCell];
+    }
 }
 
 bool PrototypeWorld::UsePlayerWorkshop()
@@ -2607,6 +2614,7 @@ void PrototypeWorld::OperatePoweredWorkshop()
         if(!ActivateWorkshop(shop,false)) return;
     } else if(shop.stage==WorkshopStage::DrillReady) {
         shop.stage=WorkshopStage::DrillCollected;
+        m_HasDrill=true;
     }
     SetDialogue("[동력 공방] "+PoweredWorkshopNote(city)+"\n배낭의 전자부품·셀은 V로 보관하고, 고철·기계부품은 공방 주민 앞에서 Shift+Y로 건네세요.");
     if(previous==WorkshopStage::DrillReady) m_FeedbackItem=ItemArt::Drill;
@@ -2783,6 +2791,7 @@ void PrototypeWorld::IndexGuardCandidates()
     for(auto& strip:m_GuardCandidates) strip.clear();
     // The widest guard radius is four tiles. Exact range and line of sight remain in consider().
     for(int i=0;i<int(m_Residents.size());++i) {
+        if(!m_Residents[i].IsAutonomous()) continue;
         const float x=m_Residents[i].worldX;
         for(int strip=GuardStrip(x-4.f);strip<=GuardStrip(x+4.f);++strip)
             m_GuardCandidates[strip].push_back(i);
@@ -2814,13 +2823,13 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         if(guard.target==PlayerTarget && m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
         if(guard.target>=0) {
             const auto& npc=m_Residents[guard.target];
-            if(npc.interior.model<0) consider(guard.target,npc.worldX,npc.worldY);
+            if(npc.IsAutonomous() && npc.interior.model<0) consider(guard.target,npc.worldX,npc.worldY);
         }
     } else {
         if(m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
         for(int i:m_GuardCandidates[GuardStrip(guard.patrol?pos[0]:float(home[0]))]) {
             const auto& npc=m_Residents[i];
-            if(npc.interior.model<0 && npc.machineRecovery<=0.f) consider(i,npc.worldX,npc.worldY);
+            if(npc.IsAutonomous() && npc.interior.model<0 && npc.machineRecovery<=0.f) consider(i,npc.worldX,npc.worldY);
         }
     }
     if(selected==NoTarget) {
@@ -2857,10 +2866,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
                 if(!IsIncapacitated())
                     SetDialogue("[부상] 출혈이 시작됐습니다. 안전한 곳에서 의료 소모품으로 지혈하세요.");
             } else {
-                auto& resident=m_Residents[selected];
-                resident.machineRecovery=8.f;
-                RecordMonitorEvent(resident.village,"machine_attack","경비 로봇에 맞은 주민이 잠시 쉬고 있습니다.",
-                    MonitoringDistrictAt(resident.worldX,resident.worldY,resident.village));
+                ApplyResidentHit(selected);
             }
         }
         guard.state=GuardState::Recovering;
@@ -3035,10 +3041,15 @@ int PrototypeWorld::CurrentWorkSite() const
     return FindNearbyFacility();
 }
 
+bool PrototypeWorld::IsPlayersHome(int site) const
+{
+    return site>=0 && m_ControlledResident>=0 && m_Residents[m_ControlledResident].home==site;
+}
+
 int PrototypeWorld::HomeResident(int address) const
 {
     if(address<0) return -1;
-    for(int i=0;i<int(m_Residents.size());++i) if(m_Residents[i].home==address) return i;
+    for(int i=0;i<int(m_Residents.size());++i) if(m_Residents[i].home==address && m_Residents[i].health>0.f) return i;
     return -1;
 }
 
@@ -3416,7 +3427,7 @@ bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
     if(requester==donor) return false;
     const auto& hungry=m_Residents[requester];
     const auto& neighbor=m_Residents[donor];
-    if(hungry.village!=neighbor.village || neighbor.rest==ResidentRest::Sleeping ||
+    if(!neighbor.IsAutonomous() || hungry.village!=neighbor.village || neighbor.rest==ResidentRest::Sleeping ||
        neighbor.machineRecovery>0.f || neighbor.threatWait>0.f ||
        (size_t(donor)<m_ResidentThreats.size() && m_ResidentThreats[donor]>=0) || neighbor.belongings[5]<2) return false;
     const int affinity=ResidentAffinity(requester,donor);

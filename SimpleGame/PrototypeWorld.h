@@ -107,6 +107,7 @@ private:
     template<class Archive> bool ArchiveInventoryRange(Archive& archive,int first,int last);
     template<class Archive> bool ArchiveFarming(Archive& archive);
     template<class Archive> bool ArchivePowerSystems(Archive& archive);
+    template<class Archive> bool ArchiveSuccession(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -145,7 +146,9 @@ private:
         int carriedCrops=0, workDestination=-1;
         std::array<int,17> belongings{};
         std::array<int,17> homeSupplies{};
-        float hydration=100.f;
+        float hydration=100.f, health=100.f;
+        bool wasPlayer=false;
+        bool IsAutonomous() const { return !wasPlayer && health>0.f; }
         int drinkingWater=0, homeWater=0, waterToCarry=0, waterOutlet=-1;
         int supplySite=-1, supplyItem=-1;
         std::array<float,17> supplyRetryAt{};
@@ -309,6 +312,32 @@ private:
 	int ResourceLoad() const;
 	using PlayerInventory=std::array<int,ItemArt::EmptyCell+1>;
 	PlayerInventory m_Resources{};
+    using PersonalLockers=std::unordered_map<int,PlayerInventory>;
+    struct Remains {
+        int resident=-1;
+        MovementLocation body{}, bag{};
+        bool hadBackpack=false, gatheringTool=false, drill=false;
+        PlayerWeapons weapons;
+        PlayerInventory items{};
+        PersonalLockers lockers;
+        std::array<int,5> knowledge{};
+        int discovery=0;
+        bool morse=false, english=false;
+        std::vector<int> studiedSites;
+        std::vector<std::pair<int,CropPlot>> plots;
+    };
+    std::vector<Remains> m_Remains;
+    int m_ControlledResident=-1;
+    bool m_WorldEnded=false;
+    bool m_HasDrill=false;
+    int FindSuccessor() const;
+    void ResolvePlayerDeath();
+    void ApplyResidentHit(int resident);
+    void MoveResidentPossessions(ResidentNpc& npc,PlayerInventory& items,PersonalLockers& lockers);
+    bool IsPlayersHome(int site) const;
+    struct NearbyRemains { int index=-1; bool body=false; bool bag=false; };
+    NearbyRemains FindNearbyRemains() const;
+    bool RecoverRemains();
 	std::array<std::array<int,17>,29> m_DistrictStores{};
     int WorkshopDistrict() const;
 	bool KnowsCropCratePlan() const;
@@ -366,7 +395,7 @@ private:
     int HomeResident(int address) const;
     std::string WorkSiteAddress(int index) const;
     void RegisterCropBox(int index,bool select=false);
-    std::unordered_map<int,PlayerInventory> m_PlayerLockers;
+    PersonalLockers m_PlayerLockers;
     void InitializeResidentFood(size_t first);
     void PlaceNeighborhoodWater(size_t first);
     int WaterOutletAddress(size_t index) const { return int(m_Facilities.size()+m_Buildings.size()+index); }
@@ -404,6 +433,7 @@ private:
         int site=-1, worker=-1;
         WorkshopStage stage=WorkshopStage::Idle;
         bool heard=false;
+        int cellOwner=-1;
     };
     std::array<CityWorkshop,10> m_CityWorkshops{};
     void AssignCityWorkshops();

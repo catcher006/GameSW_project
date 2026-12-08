@@ -103,6 +103,7 @@ struct PrototypeWorld::Monitor::Snapshot {
         bool walking,hasRoute;
         InteriorTarget interior;
         std::vector<std::string> knownNews;
+        int id;
     };
     std::vector<Resident> m_Residents;
     std::vector<MonitorEvent> m_MonitorEvents;
@@ -154,10 +155,12 @@ PrototypeWorld::Monitor::Snapshot PrototypeWorld::Monitor::Capture(const Prototy
         if(guard.district>=0 && size_t(guard.district)<machines.size()) ++machines[guard.district];
     std::vector<Snapshot::Resident> residents;
     residents.reserve(world.m_Residents.size());
-    for(const auto& n:world.m_Residents) {
+    for(int i=0;i<int(world.m_Residents.size());++i) {
+        const auto& n=world.m_Residents[i];
+        if(!n.IsAutonomous()) continue;
         residents.push_back({n.village,n.role,n.relationship,n.meals,n.belongings[0],n.belongings[5]+n.pantry,
             n.home,n.personalKnowledge,n.workDone,n.workDestination,n.floor,n.worldX,n.worldY,n.machineRecovery,
-            n.walking,!n.workRoute.empty(),n.interior,n.knownNews});
+            n.walking,!n.workRoute.empty(),n.interior,n.knownNews,i});
     }
     return {this->map,world.m_Cities,world.m_Villages,std::move(residents),events,std::move(features),
         world.m_WorldSeed,world.m_Layout,world.PlayableExtentX(),world.PlayableExtentY(),
@@ -249,7 +252,7 @@ std::string PrototypeWorld::Monitor::Snapshot::ToJson(bool split) const {
             const bool facility=n.workDestination<facilityCount;
             destinationId=(facility?"facility-":"building-")+std::to_string(facility?n.workDestination:n.workDestination-facilityCount);
         }
-        out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(i)) << ",\"name\":" << MonitorQuote(names[i%12])
+        out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(n.id)) << ",\"name\":" << MonitorQuote(names[n.id%12])
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
             << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":n.walking?"이동 중":"작업 대기")
@@ -272,7 +275,9 @@ std::string PrototypeWorld::Monitor::Snapshot::ToJson(bool split) const {
         const bool targeting=g.state==GuardState::Warning || g.state==GuardState::Pursuit || g.state==GuardState::Windup;
         std::string targetId;
         if(targeting && g.target==PlayerTarget) targetId="player";
-        else if(targeting && g.target>=0 && size_t(g.target)<m_Residents.size()) targetId="npc-"+std::to_string(g.target);
+        else if(targeting && g.target>=0 && std::any_of(m_Residents.begin(),m_Residents.end(),[&](const auto& n) {
+            return n.id==g.target;
+        })) targetId="npc-"+std::to_string(g.target);
         if(i) out << ',';
         out << "{\"id\":" << MonitorQuote("machine-"+std::to_string(i))
             << ",\"role\":" << MonitorQuote(g.patrol?"순찰 경비":"시설 경비")

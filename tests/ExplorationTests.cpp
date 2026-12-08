@@ -58,13 +58,14 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto succession=payload.rfind("\nSUCCESSION ");
         const auto power=payload.rfind("\nPOWER_SYSTEMS ");
         const auto farming=payload.rfind("\nFARMING ");
         const auto threats=payload.rfind("\nRESIDENT_THREATS ");
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -2019,7 +2020,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-32 ")==0);
+        assert(header.find("REASCEND-33 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -2323,6 +2324,127 @@ struct WorldExplorationTests
         std::cout<<"PASS: resident retreats before impact, resumes after safe wait, rechecks materials and power, v29/v30 save"<<std::endl;
     }
 
+    static void CheckSuccession()
+    {
+        using State=PrototypeWorld::GuardState;
+        using Stage=PrototypeWorld::WorkshopStage;
+        auto w=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        const int workshop=w->m_LocalWorkshop,field=w->m_LocalField,city=w->m_StartCity;
+        const int first=0,second=1;
+        StandAtFacility(*w,field);
+        w->m_BackpackGround={w->m_PlayerX,w->m_PlayerY,0.f,0,false,{}};
+        w->m_BackpackState=PrototypeWorld::BackpackState::Grounded;
+        StandAtFacility(*w,workshop);
+        const float oldX=w->m_PlayerX,oldY=w->m_PlayerY;
+        w->m_Resources[ItemArt::Crop]=3;
+        w->m_HasGatheringTool=w->m_HasDrill=true;
+        w->m_Weapons.hasGun=true;
+        w->m_Weapons.ammo=3;
+        w->m_Weapons.reserve=7;
+        w->m_PlayerDiscovery=w->m_PublicKnowledge=1;
+        w->m_Knowledge[4]=2;
+        w->m_KnowsMorse=true;
+        w->m_Facilities[workshop].inspected=true;
+        w->m_Facilities[workshop].studied=true;
+        w->m_PlayerLockers[workshop][ItemArt::Scrap]=4;
+        w->m_Facilities[workshop].crateCount=1;
+        w->m_Facilities[workshop].storedCrops=4;
+        w->m_CityWorkshops[city].stage=Stage::Powered;
+
+        for(auto& npc:w->m_Residents) npc.machineRecovery=7.f;
+        for(auto& guard:w->m_Guards) {
+            guard.state=State::Recovering;
+            guard.timer=5.f;
+            guard.target=PrototypeWorld::NoTarget;
+        }
+        auto& successor=w->m_Residents[first];
+        successor.machineRecovery=0.f;
+        successor.health=61.f;
+        successor.hydration=53.f;
+        successor.fatigue=22.f;
+        successor.belongings[ItemArt::Wood]=2;
+        successor.drinkingWater=1;
+        successor.homeWater=4;
+        successor.personalKnowledge=0;
+        successor.crateOrderPending=true;
+        successor.crateWorkshop=workshop;
+        w->m_Residents[second].personalKnowledge=1;
+        const float x=successor.worldX,y=successor.worldY;
+        const int home=successor.home;
+        const float time=w->m_WorldSeconds;
+        w->m_Health=.01f;
+        w->m_Bleeding=true;
+        w->Update(.25f);
+        assert(w->m_ControlledResident==first && w->m_PlayerX==x && w->m_PlayerY==y && w->m_Health==61.f);
+        assert(w->m_Thirst==53.f && w->m_Fatigue==22.f && w->m_WorldSeconds>time && w->IsPlayersHome(home));
+        assert(!successor.IsAutonomous() && !successor.crateOrderPending &&
+            !w->m_SceneGraph.FindActor(w->m_ResidentActors[first])->IsActive());
+        assert(w->m_PlayerDiscovery==0 && w->m_PublicKnowledge==1 && !w->m_KnowsMorse &&
+            !w->m_Knowledge[4] && w->m_Facilities[workshop].inspected && !w->m_Facilities[workshop].studied);
+        assert(w->m_Facilities[workshop].crateCount==1 && !w->m_Facilities[workshop].storedCrops);
+        assert(w->m_Resources[ItemArt::Wood]==2 && w->m_Resources[ItemArt::Water]==1 &&
+            w->m_PlayerLockers.at(home)[ItemArt::Water]==4 && !w->m_PlayerLockers.count(workshop));
+        assert(!w->m_Weapons.hasGun && !w->m_HasGatheringTool && !w->HasDrill());
+        const auto& body=w->m_Remains.front();
+        assert(body.body.x==oldX && body.body.y==oldY && body.hadBackpack &&
+            body.lockers.at(workshop)[ItemArt::Scrap]==4 && body.lockers.at(workshop)[ItemArt::Crop]==4 && body.knowledge[4]==2 &&
+            body.items[ItemArt::Crop]==3 && body.bag.x==w->m_BackpackGround.x);
+
+        w->FinishWorkshopDrill(w->m_CityWorkshops[city],false);
+        assert(w->m_Remains.front().lockers.at(workshop)[ItemArt::EmptyCell]==1 &&
+            !w->m_PlayerLockers.count(workshop));
+        StandAtFacility(*w,workshop);
+        w->m_PlayerFloor=1;
+        assert(w->FindNearbyRemains().index<0);
+        w->m_PlayerFloor=0;
+        w->QuickCollect();
+        assert(w->m_Weapons.hasGun && w->m_Weapons.ammo==3 && w->m_Weapons.reserve==7 &&
+            w->m_HasGatheringTool && w->HasDrill() && !w->m_Resources[ItemArt::Crop]);
+        StandAtFacility(*w,field);
+        w->m_Resources[ItemArt::Wood]+=119-w->ResourceLoad();
+        w->QuickCollect();
+        assert(w->ResourceLoad()==120 && w->m_Resources[ItemArt::Crop]==1 && w->m_Remains.front().items[ItemArt::Crop]==2);
+        w->QuickCollect();
+        assert(w->m_Remains.front().items[ItemArt::Crop]==2);
+
+        const auto path=SaveFixturePath();
+        auto reload=[&] {
+            assert(w->SaveGame(path));
+            w=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+            assert(w);
+        };
+        reload();
+        assert(w->m_ControlledResident==first && w->m_Remains.size()==1 && w->m_Remains.front().items[ItemArt::Crop]==2 &&
+            w->m_Remains.front().lockers.at(workshop)[ItemArt::EmptyCell]==1 && w->m_Weapons.hasGun &&
+            !w->m_SceneGraph.FindActor(w->m_ResidentActors[first])->IsActive());
+        w->m_Residents[second].machineRecovery=0.f;
+        w->m_Residents[second].threatWait=0.f;
+        w->ApplyPlayerDamage(100.f);
+        w->Update(.25f);
+        assert(w->m_ControlledResident==second && w->m_PlayerDiscovery==1 &&
+            w->m_Remains.size()==2 && w->m_Remains.back().weapons.hasGun && !w->m_Weapons.hasGun);
+        reload();
+        assert(w->m_ControlledResident==second && w->m_Remains.size()==2);
+        for(auto& npc:w->m_Residents) if(npc.IsAutonomous()) npc.health=0.f;
+        w->ApplyPlayerDamage(100.f);
+        w->Update(.25f);
+        assert(w->m_WorldEnded && w->IsIncapacitated() && w->m_Remains.size()==3);
+        reload();
+        const float stoppedAt=w->m_WorldSeconds;
+        w->Update(1.f);
+        assert(w->m_WorldEnded && w->m_WorldSeconds==stoppedAt && w->m_Remains.size()==3);
+        DeleteFileW(path.c_str());
+
+        auto prior=std::make_unique<PrototypeWorld>(nullptr,1280,720,42u);
+        prior->m_CityWorkshops[prior->m_StartCity].stage=Stage::DrillCollected;
+        assert(prior->SaveGame(path));
+        WriteOlderSave(path,32);
+        auto legacy=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(legacy && legacy->HasDrill() && legacy->m_ControlledResident==-1 && legacy->m_Remains.empty());
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: resident succession, personal property and knowledge, repeated death and v32/v33 saves\n";
+    }
+
     static void CheckPlayerSurvival()
     {
         using State=PrototypeWorld::GuardState;
@@ -2402,17 +2524,14 @@ struct WorldExplorationTests
 
         w.m_Health=.01f;
         w.m_Resources[ItemArt::Water]=1;
+        for(auto& resident:w.m_Residents) resident.health=0.f;
         const float x=w.m_PlayerX,y=w.m_PlayerY,thirst=w.m_Thirst;
         w.SetMoveKey(1,true);w.SetRunKey(true);
         w.Update(.25f);
-        assert(w.IsIncapacitated() && w.m_PlayerX==x && w.m_PlayerY==y);
-        w.ShowResources();
-        assert(w.BagItems()[0].item==ItemArt::MedicalSupplies && w.BagItems()[1].item==ItemArt::Water);
-        w.UseBagSlot(0);
-        w.UseBagSlot(1);
-        assert(w.m_Bleeding && w.m_Resources[ItemArt::MedicalSupplies]==1);
-        assert(w.m_Resources[ItemArt::Water]==1 && w.m_Thirst==thirst);
-        std::cout<<"PASS: survival limits, guard wounds, bleeding, first aid, sleep, incapacitation and v28/v29 saves"<<std::endl;
+        assert(w.IsIncapacitated() && w.m_WorldEnded && w.m_PlayerX==x && w.m_PlayerY==y);
+        assert(w.m_Remains.size()==1 && w.m_Remains.front().items[ItemArt::Water]==1 &&
+            w.m_Remains.front().items[ItemArt::MedicalSupplies]==1 && w.ResourceLoad()==0 && w.m_Thirst==thirst);
+        std::cout<<"PASS: survival limits, guard wounds, bleeding, first aid, sleep, terminal death and v28/v29 saves\n";
     }
 
     static void CheckSharedWaterOutlet()
@@ -3198,6 +3317,9 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--resident-threat")==0) {
         WorldExplorationTests::CheckResidentWorkInterruption();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--succession")==0) {
+        WorldExplorationTests::CheckSuccession();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--player-survival")==0) {
         WorldExplorationTests::CheckPlayerSurvival();return 0;
     }
@@ -3261,7 +3383,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --farming-trade | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
@@ -3274,6 +3396,7 @@ int main(int argc,char** argv) {
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
     WorldExplorationTests::CheckResidentWorkInterruption();
+    WorldExplorationTests::CheckSuccession();
     WorldExplorationTests::CheckPlayerSurvival();
     WorldExplorationTests::StarterLoop();
     WorldExplorationTests::CheckOrdinaryWorkshop();

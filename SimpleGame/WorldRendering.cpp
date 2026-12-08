@@ -185,8 +185,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     for(int index=0;index<int(m_Loot.size());++index)
         if(!m_Loot[index].collected) addActor(m_LootActors[index],1,index);
     for(int index=0;index<int(m_Residents.size());++index)
-        addActor(m_ResidentActors[index],2,index);
-    addActor(m_PlayerActor,4,0);
+        if(m_Residents[index].IsAutonomous()) addActor(m_ResidentActors[index],2,index);
+    if(!m_WorldEnded) addActor(m_PlayerActor,4,0);
     auto villageMarker=[&](const WalkTile& tile,int kind) {
         if(abs(tile[0]-centerX)<=radius && abs(tile[1]-centerY)<=radius)
             actors.push_back({float(tile[0]),float(tile[1]),kind,0,actors.size()});

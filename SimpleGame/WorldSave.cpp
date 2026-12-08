@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 32;
+constexpr int kCurrentSaveVersion = 33;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -215,8 +215,112 @@ bool PrototypeWorld::ArchivePowerSystems(Archive& archive)
     return archive.good();
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchiveSuccession(Archive& archive)
+{
+    const int population=int(m_Residents.size());
+    const int addresses=int(m_Facilities.size()+m_Buildings.size());
+    const auto validResident=[&](int id) {return id>=-1 && id<population;};
+    archive(m_ControlledResident,m_WorldEnded,m_HasDrill);
+    if(!archive.good() || !validResident(m_ControlledResident) || m_WorldEnded!=IsIncapacitated()) return false;
+    for(auto& npc:m_Residents) {
+        archive(npc.health,npc.wasPlayer);
+        if(!archive.good() || !(npc.health>=0.f && npc.health<=100.f)) return false;
+    }
+    if(m_ControlledResident>=0 &&
+       (!m_Residents[m_ControlledResident].wasPlayer ||
+        (m_Residents[m_ControlledResident].health==0.f)!=m_WorldEnded)) return false;
+    if(m_WorldEnded && std::any_of(m_Residents.begin(),m_Residents.end(),[](const auto& npc) {
+        return npc.IsAutonomous();
+    })) return false;
+
+    for(auto& shop:m_CityWorkshops) {
+        archive(shop.cellOwner);
+        if(!archive.good() || !validResident(shop.cellOwner)) return false;
+    }
+    size_t count=m_Remains.size();
+    archive(count);
+    if(!archive.good() || count>size_t(population)+1) return false;
+    m_Remains.resize(count);
+    std::vector<bool> seen(size_t(population)+1);
+    const auto position=[&](MovementLocation& loc) {
+        auto& room=loc.interior;
+        archive(loc.x,loc.y,loc.elevation,loc.floor,loc.usesBuildingSurface,
+            room.model,room.x,room.y,room.facingX,room.facingY,room.facility,room.index);
+        if(!archive.good() || !(std::abs(loc.x)<=kWorldExtent && std::abs(loc.y)<=kWorldExtent &&
+           loc.elevation>=0.f && loc.elevation<=64.f) || loc.floor<0 || loc.floor>16 ||
+           room.model<-1 || room.model>=ModularBuildings::ModelCount) return false;
+        if(room.model<0) return room.index==-1 && loc.floor==0;
+        const auto sites=room.facility?m_Facilities.size():m_Buildings.size();
+        return loc.usesBuildingSurface && room.index>=0 && size_t(room.index)<sites;
+    };
+    const auto inventory=[&](PlayerInventory& items) {
+        for(auto& value:items) {
+            archive(value);
+            if(!archive.good() || value<0) return false;
+        }
+        return true;
+    };
+    for(auto& body:m_Remains) {
+        archive(body.resident);
+        if(!archive.good() || !validResident(body.resident) || seen[body.resident+1] ||
+           (body.resident>=0 && m_Residents[body.resident].health>0.f)) return false;
+        seen[body.resident+1]=true;
+        if(!position(body.body) || !position(body.bag)) return false;
+        archive(body.hadBackpack,body.gatheringTool,body.drill,body.discovery,body.morse,body.english,
+            body.weapons.hasKnife,body.weapons.hasGun,body.weapons.ammo,body.weapons.reserve,body.weapons.upgradeLevel);
+        if(!archive.good() || body.discovery<0 || body.weapons.ammo<0 ||
+           body.weapons.ammo>PlayerWeapons::MagazineSize || body.weapons.reserve<0 ||
+           body.weapons.upgradeLevel<0 || !inventory(body.items)) return false;
+        for(auto& level:body.knowledge) {
+            archive(level);
+            if(!archive.good() || level<0 || level>2) return false;
+        }
+        size_t lockers=body.lockers.size();
+        archive(lockers);
+        if(!archive.good() || lockers>size_t(addresses)) return false;
+        if(archive.reading()) {
+            for(size_t i=0;i<lockers;++i) {
+                int site=-1;
+                archive(site);
+                if(site<0 || site>=addresses || body.lockers.count(site) || !inventory(body.lockers[site])) return false;
+            }
+        } else {
+            for(auto& entry:body.lockers) {
+                int site=entry.first;
+                archive(site);
+                if(site<0 || site>=addresses || !inventory(entry.second)) return false;
+            }
+        }
+        size_t studied=body.studiedSites.size(),plots=body.plots.size();
+        archive(studied,plots);
+        if(!archive.good() || studied>size_t(addresses) || plots>m_Facilities.size()) return false;
+        body.studiedSites.resize(studied);
+        for(auto& site:body.studiedSites) {
+            archive(site);
+            if(!archive.good() || site<0 || site>=addresses) return false;
+        }
+        body.plots.resize(plots);
+        for(auto& entry:body.plots) {
+            int stage=int(entry.second.stage);
+            archive(entry.first,stage,entry.second.readyAt);
+            if(!archive.good() || entry.first<0 || size_t(entry.first)>=m_Facilities.size() ||
+               m_Facilities[entry.first].type!=TypeId(WorldContent::FacilityType::CropProduction) ||
+               stage<int(CropStage::Sprouting) || stage>int(CropStage::Growing) ||
+               !std::isfinite(entry.second.readyAt) || entry.second.readyAt<0.f) return false;
+            entry.second.stage=CropStage(stage);
+        }
+    }
+    if(m_WorldEnded && !seen[m_ControlledResident+1]) return false;
+    if(!m_WorldEnded && seen[m_ControlledResident+1]) return false;
+    for(const auto& shop:m_CityWorkshops)
+        if(shop.stage==WorkshopStage::Powered && shop.cellOwner!=m_ControlledResident && !seen[shop.cellOwner+1]) return false;
+    return archive.good();
+}
+
 bool PrototypeWorld::SaveGame(const std::wstring& path)
 {
+    ResolvePlayerDeath();
     std::ostringstream payload;
     payload<<std::setprecision(std::numeric_limits<float>::max_digits10)<<m_WorldSeed<<' ';
     ProgressArchive archive(payload);
@@ -310,7 +414,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
             payload<<"\nFARMING ";
             if(ArchiveFarming(archive)) {
                 payload<<"\nPOWER_SYSTEMS ";
-                if(ArchivePowerSystems(archive)) ok=WriteSaveFile(path,payload.str());
+                if(ArchivePowerSystems(archive)) {
+                    payload<<"\nSUCCESSION ";
+                    if(ArchiveSuccession(archive)) ok=WriteSaveFile(path,payload.str());
+                }
             }
         }
     }
@@ -361,7 +468,8 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         archive(world->m_Guards.front().target);
         if(!archive.good() || world->m_Guards.front().target<NoTarget ||
            world->m_Guards.front().target>=int(world->m_Residents.size()) ||
-           (world->m_Guards.front().state!=GuardState::Idle && world->m_Guards.front().target==NoTarget)) return {};
+           (world->m_Guards.front().state!=GuardState::Idle && world->m_Guards.front().state!=GuardState::Recovering &&
+            world->m_Guards.front().target==NoTarget)) return {};
         for(auto& npc:world->m_Residents) {
             archive(npc.machineRecovery);
             if(!archive.good() || !(npc.machineRecovery>=0.f && npc.machineRecovery<=8.f)) return {};
@@ -500,7 +608,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             if(!archive.good() || district!=guard.district || state<0 || state>int(GuardState::Recovering) ||
                !(guard.timer>=0 && guard.timer<=5) || !(guard.offset>=0 && guard.offset<=1) ||
                guard.target<NoTarget || guard.target>=int(world->m_Residents.size()) ||
-               (state!=int(GuardState::Idle) && guard.target==NoTarget)) return {};
+               (state!=int(GuardState::Idle) && state!=int(GuardState::Recovering) && guard.target==NoTarget)) return {};
             guard.state=static_cast<GuardState>(state);
         }
     }
@@ -621,6 +729,14 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         std::string marker;
         if(!(input>>marker) || marker!="POWER_SYSTEMS" || !world->ArchivePowerSystems(archive)) return {};
     }
+    if(format>=33) {
+        std::string marker;
+        if(!(input>>marker) || marker!="SUCCESSION" || !world->ArchiveSuccession(archive)) return {};
+    } else {
+        world->m_HasDrill=std::any_of(world->m_CityWorkshops.begin(),world->m_CityWorkshops.end(),[](const auto& shop) {
+            return shop.stage==WorkshopStage::DrillCollected;
+        });
+    }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};
     if(!expanded) {
@@ -636,8 +752,8 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!actor) return {};
         actor->SetEnabled(!world->m_Loot[i].collected);
     }
-    world->SetDialogue(world->IsIncapacitated()?
-        "[이어하기] 행동불능 상태입니다. 다른 저장 상태를 불러오거나 새 게임을 시작하세요.":
+    world->SetDialogue(world->m_WorldEnded?
+        "[생존 종료] 살아 있는 주민이 없습니다. F9 저장 불러오기 · N 새 게임":
         "[이어하기] 저장한 월드를 불러왔습니다.");
     return world;
 }
