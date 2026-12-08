@@ -1745,6 +1745,8 @@ std::string PrototypeWorld::InspectionText(const Facility& site) const
         actions=site.bedrockMined?"암반 광맥 소진 · G 표층 채집":"단단한 암반 발견 · Shift+G 착암기 · G 표층 채집";
     if(site.type==TypeId(FacilityType::CropProduction))
         actions="G 기존 작물 회수 · 입구에서 Enter 개인 재배 · "+CropPlotStatus(site.playerCropPlot);
+    if(site.type==TypeId(FacilityType::IntegratedPowerFacility))
+        actions=PowerStationNote(site);
     return "[건물] "+FacilitySignText(site)+"\n[유형] "+FacilityTypeName(site)+
         "\n[위치] "+FacilityAddress(site)+resource+
         "\n[지식] "+kDomains[kSites[site.type].domain]+" · "+kLevels[level]+
@@ -2244,6 +2246,8 @@ void PrototypeWorld::ShowResources()
         case ItemArt::Medkit: action=L"치료";break;
         case ItemArt::Upgrade: action=L"강화";break;
         case ItemArt::Chip: action=L"분석";break;
+        case ItemArt::Shaft: action=L"동력 공방에서 장착";break;
+        case ItemArt::EmptyCell: action=L"전력시설에서 충전";break;
         case ItemArt::Herb: action=L"치료";break;
         case ItemArt::MedicalSupplies: action=m_Bleeding?L"지혈":L"치료";break;
         case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
@@ -2311,7 +2315,7 @@ void PrototypeWorld::UseBagSlot(int slot)
     if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
-    const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Seed;
+    const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Shaft || i==ItemArt::Seed || i==ItemArt::EmptyCell;
     if(inInventory && !entry.count) {
         auto locker=m_PlayerLockers.find(CurrentWorkSite());
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
@@ -2341,6 +2345,21 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::RawWater:
         if(InteractionSiteType()!=TypeId(FacilityType::IntegratedWaterFacility)) {SetDialogue("원수는 수자원시설에서 정수해 마십니다.");return;}
         ServiceWaterPump();return;
+    case ItemArt::Shaft: {
+        const int city=WorkshopCityAt(CurrentWorkSite());
+        if(city>=0) {
+            const auto stage=m_CityWorkshops[city].stage;
+            if(stage==WorkshopStage::Idle || stage==WorkshopStage::ShaftOrdered) {
+                UsePlayerWorkshop();
+                return;
+            }
+        }
+        SetDialogue("구동축이 필요한 동력 공방에서 장착하세요.");
+        return;
+    }
+    case ItemArt::EmptyCell:
+        if(!UsePowerStation(false)) SetDialogue("복구한 통합전력시설에서 빈 셀을 충전하세요.");
+        return;
     case ItemArt::Wood: CraftCropCrate();return;
     case ItemArt::Stone: CraftGatheringTool();return;
     case ItemArt::Scrap: case ItemArt::MachinePart: {
@@ -2461,15 +2480,116 @@ void PrototypeWorld::AssignCityWorkshops()
 std::string PrototypeWorld::PoweredWorkshopNote(int city) const
 {
     if(city<0 || m_CityWorkshops[city].site<0) return "도시에서 F1로 현지 공방 주소를 확인하세요.";
-    switch(m_CityWorkshops[city].stage) {
-    case WorkshopStage::Idle: return "Shift+T 구동축 조립 의뢰 · 동력 연구를 공방 주민에게 U로 전수하세요.";
-    case WorkshopStage::ShaftOrdered: return "구동축 조립 대기 · 동력을 배운 공방 주민의 고철 1·기계부품 1 필요";
-    case WorkshopStage::ShaftReady: return "구동축 준비 · 내 보관함의 전자부품 1·에너지 셀 1로 Shift+T 가동";
-    case WorkshopStage::Powered: return "공작기계 가동 중 · 주민의 착암기 제작에 주민 소지 고철 1·기계부품 1 필요";
-    case WorkshopStage::DrillReady: return "착암기 완성 · 공방에서 Shift+T로 수령";
-    case WorkshopStage::DrillCollected: return "공작기계 가동 중 · 착암기 보유 · 채굴장에서 Shift+G로 암반 채굴";
+    const auto& shop=m_CityWorkshops[city];
+    const auto locker=m_PlayerLockers.find(shop.site);
+    const int emptyCells=locker==m_PlayerLockers.end()?0:locker->second[ItemArt::EmptyCell];
+    const std::string spent=emptyCells>0?" · 내 공방 보관함에 빈 셀 "+std::to_string(emptyCells)+"개":"";
+    switch(shop.stage) {
+    case WorkshopStage::Idle: return "Enter 구동축 제작/장착 · Shift+T 주민에게 조립 의뢰";
+    case WorkshopStage::ShaftOrdered: return "구동축 조립 대기 · 동력 지식, 고철 1·기계부품 1 · Enter 직접 제작 가능";
+    case WorkshopStage::ShaftReady: return "구동축 준비 · 전자부품 1·충전된 셀 1로 Enter 또는 Shift+T 가동";
+    case WorkshopStage::Powered: return "공작기계 가동 중 · Enter 착암기 직접 제작 · 지식과 고철 1·기계부품 1 필요";
+    case WorkshopStage::DrillReady: return "착암기 완성 · Enter 또는 Shift+T 수령"+spent;
+    case WorkshopStage::DrillCollected: return "착암기 보유 · 채굴장에서 Shift+G로 암반 채굴"+spent;
     }
     return {};
+}
+
+bool PrototypeWorld::CanOperateWorkSite(int site)
+{
+    if(m_PlayerFloor!=0) return false;
+    if(m_Interior.model>=0) return true;
+    if(m_PlayerUsesBuildingSurface) return false;
+
+    const auto access=WorkAccess(site);
+    const float dx=access[0]-m_PlayerX,dy=access[1]-m_PlayerY;
+    if(std::hypot(dx,dy)>WorldContent::MetresToTiles(1.5f)) return false;
+    for(int step=1;step<=8;++step) {
+        if(!CanWalk(m_PlayerX+dx*step/8.f,m_PlayerY+dy*step/8.f)) return false;
+    }
+    return true;
+}
+
+bool PrototypeWorld::ActivateWorkshop(CityWorkshop& shop,bool usePlayerShaft)
+{
+    const auto locker=m_PlayerLockers.find(shop.site);
+    const auto partsAvailable=[&](int item) {
+        return m_Resources[item]>0 || (locker!=m_PlayerLockers.end() && locker->second[item]>0);
+    };
+    if(!partsAvailable(Electronics) || !partsAvailable(EnergyCell)) {
+        SetDialogue("[동력 공방] 배낭이나 이 공방의 개인 보관함에 전자부품 1개와 충전된 셀 1개가 필요합니다.");
+        return false;
+    }
+
+    if(usePlayerShaft) --m_Resources[ItemArt::Shaft];
+    --(m_Resources[Electronics]>0?m_Resources[Electronics]:locker->second[Electronics]);
+    --(m_Resources[EnergyCell]>0?m_Resources[EnergyCell]:locker->second[EnergyCell]);
+    shop.stage=WorkshopStage::Powered;
+    RecordMonitorEvent(WorkshopCityAt(shop.site),"workshop_powered",
+        "공방의 동력 공작기계가 가동됐습니다.",GetWorkSite(shop.site).district);
+    return true;
+}
+
+void PrototypeWorld::FinishWorkshopDrill(CityWorkshop& shop,bool player)
+{
+    // The stage already records the one installed cell and prevents a second payout.
+    shop.stage=player?WorkshopStage::DrillCollected:WorkshopStage::DrillReady;
+    ++m_PlayerLockers[shop.site][ItemArt::EmptyCell];
+}
+
+bool PrototypeWorld::UsePlayerWorkshop()
+{
+    const int city=WorkshopCityAt(CurrentWorkSite());
+    if(city<0) return false;
+    auto& shop=m_CityWorkshops[city];
+    if(!CanOperateWorkSite(shop.site)) {
+        SetDialogue("[동력 공방] 공방 입구나 작업대 앞으로 이동하세요.");
+        return true;
+    }
+    if(shop.stage==WorkshopStage::DrillReady) {
+        OperatePoweredWorkshop();
+        return true;
+    }
+    if(shop.stage==WorkshopStage::DrillCollected) {
+        SetDialogue("[동력 공방] "+PoweredWorkshopNote(city));
+        return true;
+    }
+
+    const bool shaft=shop.stage==WorkshopStage::Idle || shop.stage==WorkshopStage::ShaftOrdered;
+    if(shop.stage==WorkshopStage::ShaftReady || (shaft && m_Resources[ItemArt::Shaft]>0)) {
+        if(ActivateWorkshop(shop,shaft)) {
+            SetDialogue("[동력 공방] 구동축과 충전된 셀로 공작기계를 가동했습니다. Enter로 착암기를 제작할 수 있습니다.");
+            m_FeedbackItem=ItemArt::Shaft;
+        }
+        return true;
+    }
+    if(!shaft && HasDrill()) {
+        SetDialogue("[동력 공방] 이미 사용할 착암기가 있습니다.");
+        return true;
+    }
+    if(m_PlayerDiscovery<=0) {
+        SetDialogue("[동력 공방] 정비서를 학습하고 P로 동력 원리를 먼저 연구하세요.");
+        return true;
+    }
+    if(m_Resources[Scrap]<kWorkshopMaterialCost || m_Resources[MachineParts]<kWorkshopMaterialCost) {
+        SetDialogue("[동력 공방] 배낭에 고철 1개와 기계부품 1개가 필요합니다.");
+        return true;
+    }
+    m_Resources[Scrap]-=kWorkshopMaterialCost;
+    m_Resources[MachineParts]-=kWorkshopMaterialCost;
+    if(shaft) {
+        ++m_Resources[ItemArt::Shaft];
+        shop.stage=WorkshopStage::Idle;
+        SetDialogue("[구동축 제작] 구동축을 배낭에 넣었습니다. Enter로 공방에 장착하세요.");
+        m_FeedbackItem=ItemArt::Shaft;
+    } else {
+        FinishWorkshopDrill(shop,true);
+        SetDialogue("[착암기 제작] 착암기를 장비했습니다. 사용한 빈 셀은 이 공방의 개인 보관함에 있습니다.");
+        m_FeedbackItem=ItemArt::Drill;
+    }
+    RecordMonitorEvent(city,shaft?"shaft_assembled":"drill_built",
+        shaft?"플레이어가 구동축을 조립했습니다.":"플레이어가 착암기를 제작했습니다.",GetWorkSite(shop.site).district);
+    return true;
 }
 
 void PrototypeWorld::OperatePoweredWorkshop()
@@ -2483,11 +2603,8 @@ void PrototypeWorld::OperatePoweredWorkshop()
     if(shop.stage==WorkshopStage::Idle) {
         if(shop.worker<0) { SetDialogue("[동력 공방] 조립을 맡을 공방 주민이 없습니다."); return; }
         shop.stage=WorkshopStage::ShaftOrdered;
-    } else if(shop.stage==WorkshopStage::ShaftReady &&
-              m_PlayerLockers[shop.site][Electronics]>0 && m_PlayerLockers[shop.site][EnergyCell]>0) {
-        --m_PlayerLockers[shop.site][Electronics]; --m_PlayerLockers[shop.site][EnergyCell];
-        shop.stage=WorkshopStage::Powered;
-        RecordMonitorEvent(city,"workshop_powered","공방의 동력 공작기계가 가동됐습니다.",GetWorkSite(shop.site).district);
+    } else if(shop.stage==WorkshopStage::ShaftReady) {
+        if(!ActivateWorkshop(shop,false)) return;
     } else if(shop.stage==WorkshopStage::DrillReady) {
         shop.stage=WorkshopStage::DrillCollected;
     }
@@ -2498,15 +2615,80 @@ void PrototypeWorld::OperatePoweredWorkshop()
 
 void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop)
 {
-    if(!AtWorkStation(npc,shop.site)) return;
-    if(npc.personalKnowledge>0) {
-        const bool shaft=shop.stage==WorkshopStage::ShaftOrdered;
-        --npc.belongings[Scrap]; --npc.belongings[MachineParts];
-        shop.stage=shaft?WorkshopStage::ShaftReady:WorkshopStage::DrillReady;
-        RecordMonitorEvent(npc.village,shaft?"shaft_assembled":"drill_built",
-            shaft?"주민이 구동축을 조립했습니다.":"주민이 동력 공작기계로 착암기를 제작했습니다.",GetWorkSite(shop.site).district);
-    }
+    const bool shaft=shop.stage==WorkshopStage::ShaftOrdered;
+    if((!shaft && shop.stage!=WorkshopStage::Powered) || npc.personalKnowledge<=0 ||
+       npc.belongings[Scrap]<kWorkshopMaterialCost || npc.belongings[MachineParts]<kWorkshopMaterialCost ||
+       !AtWorkStation(npc,shop.site)) return;
+    npc.belongings[Scrap]-=kWorkshopMaterialCost;
+    npc.belongings[MachineParts]-=kWorkshopMaterialCost;
+    if(shaft) shop.stage=WorkshopStage::ShaftReady;
+    else FinishWorkshopDrill(shop,false);
+    RecordMonitorEvent(npc.village,shaft?"shaft_assembled":"drill_built",
+        shaft?"주민이 구동축을 조립했습니다.":"주민이 동력 공작기계로 착암기를 제작했습니다.",GetWorkSite(shop.site).district);
     FinishResidentWork(npc);
+}
+
+int PrototypeWorld::RemainingPowerCharges(const Facility& site) const
+{
+    const int capacity=WorldContent::kSiteBalance[site.type].restoredPerDay;
+    return capacity-(site.powerChargeDay==DayLighting::WorldDay(m_WorldSeconds)?site.powerChargesToday:0);
+}
+
+std::string PrototypeWorld::PowerStationNote(const Facility& site) const
+{
+    if(!site.powerRestored) return "발전 정지 · Q 조사 및 K 학습 · Enter 전자부품 1·기계부품 1로 복구";
+    return "독립 발전 가동 · 오늘 충전 가능 "+std::to_string(RemainingPowerCharges(site))+"회 · Enter 빈 셀 충전";
+}
+
+bool PrototypeWorld::UsePowerStation(bool allowRepair)
+{
+    const int index=FindNearbyFacility();
+    if(index<0 || m_Facilities[index].type!=TypeId(FacilityType::IntegratedPowerFacility)) return false;
+    auto& site=m_Facilities[index];
+    if(!CanOperateWorkSite(index)) {
+        SetDialogue("[전력시설] 전력시설 입구나 제어 설비 앞으로 이동하세요.");
+        return true;
+    }
+    if(!site.powerRestored) {
+        if(!allowRepair) {
+            SetDialogue("[충전] Enter로 독립 발전기를 먼저 복구하세요.");
+            return true;
+        }
+        if(!site.inspected || !site.studied) {
+            SetDialogue("[전력시설] Q로 조사하고 K로 운전 자료를 학습하세요.");
+            return true;
+        }
+        if(m_Resources[Electronics]<1 || m_Resources[MachineParts]<1) {
+            SetDialogue("[전력시설] 발전기 복구에 전자부품 1개와 기계부품 1개가 필요합니다.");
+            return true;
+        }
+        --m_Resources[Electronics];
+        --m_Resources[MachineParts];
+        site.powerRestored=true;
+        RecordMonitorEvent(MonitoringCityForDistrict(site.district),"power_restored",
+            "통합전력시설의 독립 발전기가 복구됐습니다.",site.district);
+        SetDialogue("[전력시설] "+PowerStationNote(site));
+        return true;
+    }
+    if(m_Resources[ItemArt::EmptyCell]<=0) {
+        SetDialogue("[충전] 배낭에 빈 에너지 셀이 필요합니다.");
+        return true;
+    }
+    if(RemainingPowerCharges(site)<=0) {
+        SetDialogue("[충전] 오늘 발전량을 모두 썼습니다. 다음 날 충전할 수 있습니다.");
+        return true;
+    }
+    const float day=DayLighting::WorldDay(m_WorldSeconds);
+    if(site.powerChargeDay!=day) {
+        site.powerChargeDay=day;
+        site.powerChargesToday=0;
+    }
+    --m_Resources[ItemArt::EmptyCell];
+    ++m_Resources[EnergyCell];
+    ++site.powerChargesToday;
+    SetDialogue("[충전] 에너지 셀 1개를 충전했습니다. 오늘 남은 충전 "+std::to_string(RemainingPowerCharges(site))+"회.");
+    m_FeedbackItem=EnergyCell;
+    return true;
 }
 
 void PrototypeWorld::DrillBedrock()

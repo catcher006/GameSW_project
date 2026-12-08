@@ -106,6 +106,7 @@ private:
 	template<class Archive> bool ArchiveProgress(Archive& archive);
     template<class Archive> bool ArchiveInventoryRange(Archive& archive,int first,int last);
     template<class Archive> bool ArchiveFarming(Archive& archive);
+    template<class Archive> bool ArchivePowerSystems(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -289,6 +290,9 @@ private:
         bool formerMarket=false;
         CropPlot playerCropPlot;
         bool seedCacheTaken=false;
+        bool powerRestored=false;
+        float powerChargeDay=-1.f;
+        int powerChargesToday=0;
         const char* annexRecord=nullptr;
         const char* ResearchMaterial() const {
             if(annexRecord) return annexRecord;
@@ -303,7 +307,7 @@ private:
     void TakeHarvest(HarvestStock& site,const ResourceRule& rule,int amount);
 	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
-	using PlayerInventory=std::array<int,ItemArt::Seed+1>;
+	using PlayerInventory=std::array<int,ItemArt::EmptyCell+1>;
 	PlayerInventory m_Resources{};
 	std::array<std::array<int,17>,29> m_DistrictStores{};
     int WorkshopDistrict() const;
@@ -406,6 +410,14 @@ private:
     int PlayerCity() const;
     int WorkshopCityAt(int site) const;
     bool HasDrill() const;
+    static constexpr int kWorkshopMaterialCost=1;
+    bool CanOperateWorkSite(int site);
+    bool UsePlayerWorkshop();
+    bool ActivateWorkshop(CityWorkshop& shop,bool usePlayerShaft);
+    void FinishWorkshopDrill(CityWorkshop& shop,bool player);
+    int RemainingPowerCharges(const Facility& site) const;
+    std::string PowerStationNote(const Facility& site) const;
+    bool UsePowerStation(bool allowRepair=true);
     void UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop);
     std::string PoweredWorkshopNote(int city) const;
     void FinishResidentWork(ResidentNpc& npc);

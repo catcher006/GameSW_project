@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "PrototypeWorld.h"
 #include "ModularBuildingModel.h"
+#include "FacilityBalance.h"
 #include <Windows.h>
 #include <cstring>
 #include <fstream>
@@ -42,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 31;
+constexpr int kCurrentSaveVersion = 32;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -195,6 +196,25 @@ bool PrototypeWorld::ArchiveFarming(Archive& archive)
     return archive.good();
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchivePowerSystems(Archive& archive)
+{
+    if(!ArchiveInventoryRange(archive,ItemArt::Shaft,ItemArt::Shaft) ||
+       !ArchiveInventoryRange(archive,ItemArt::EmptyCell,ItemArt::EmptyCell)) return false;
+    const int powerType=TypeId(WorldContent::FacilityType::IntegratedPowerFacility);
+    const int dailyCapacity=WorldContent::kSiteBalance[powerType].restoredPerDay;
+    for(auto& site:m_Facilities) {
+        if(site.type!=powerType) continue;
+        archive(site.powerRestored,site.powerChargeDay,site.powerChargesToday);
+        if(!archive.good() || site.powerChargesToday<0 || site.powerChargesToday>dailyCapacity ||
+           !(site.powerChargeDay>=-1.f && site.powerChargeDay<=DayLighting::WorldDay(m_WorldSeconds)) ||
+           site.powerChargeDay!=std::floor(site.powerChargeDay) ||
+           ((site.powerChargeDay==-1.f)!=(site.powerChargesToday==0)) ||
+           (!site.powerRestored && site.powerChargesToday!=0)) return false;
+    }
+    return archive.good();
+}
+
 bool PrototypeWorld::SaveGame(const std::wstring& path)
 {
     std::ostringstream payload;
@@ -288,7 +308,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
             payload<<"\nRESIDENT_THREATS ";
             for(auto& npc:m_Residents) archive(npc.threatWait,npc.retreatGuard);
             payload<<"\nFARMING ";
-            if(ArchiveFarming(archive)) ok=WriteSaveFile(path,payload.str());
+            if(ArchiveFarming(archive)) {
+                payload<<"\nPOWER_SYSTEMS ";
+                if(ArchivePowerSystems(archive)) ok=WriteSaveFile(path,payload.str());
+            }
         }
     }
     SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
@@ -593,6 +616,10 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=31) {
         std::string marker;
         if(!(input>>marker) || marker!="FARMING" || !world->ArchiveFarming(archive)) return {};
+    }
+    if(format>=32) {
+        std::string marker;
+        if(!(input>>marker) || marker!="POWER_SYSTEMS" || !world->ArchivePowerSystems(archive)) return {};
     }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};

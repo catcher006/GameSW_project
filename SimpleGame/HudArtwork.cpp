@@ -90,6 +90,7 @@ void HudArtwork::DrawItem(HDC dc,int item,int x,int y,int size)
 {
     if(!itemAtlas || item<0 || item>=ItemArt::Count) return;
     if(item==ItemArt::Seed) item=ItemArt::Crop;
+    if(item==ItemArt::EmptyCell) item=ItemArt::Cell;
     POINT ends[]={{x,y},{x+size,y+size}};
     LPtoDP(dc,ends,2);
     const int saved=SaveDC(dc);

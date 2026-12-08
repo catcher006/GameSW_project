@@ -361,8 +361,8 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i)
     const bool crateReady=crateOrder && npc.belongings[ItemArt::Wood]>=kCrateWood;
     const bool poweredOrder=int(i)==shop.worker && shop.site>=0 && npc.personalKnowledge>0 &&
         (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
-    const bool poweredWork=poweredOrder && npc.belongings[ItemArt::Scrap]>0 &&
-        npc.belongings[ItemArt::MachinePart]>0;
+    const bool poweredWork=poweredOrder && npc.belongings[ItemArt::Scrap]>=kWorkshopMaterialCost &&
+        npc.belongings[ItemArt::MachinePart]>=kWorkshopMaterialCost;
     const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
         npc.meals==0 && npc.belongings[5]==0;
     // Complete a nearby water stop before starting another trip home to rest.
@@ -384,8 +384,8 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i)
         UpdatePoweredWork(npc,shop);
     } else if(!takingCareOfNeeds && npc.home>=0) {
         const bool gathering=(crateOrder && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
-            (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,1) ||
-                ObtainResidentMaterial(npc,ItemArt::MachinePart,1)));
+            (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,kWorkshopMaterialCost) ||
+                ObtainResidentMaterial(npc,ItemArt::MachinePart,kWorkshopMaterialCost)));
         const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
         if(!gathering && (!provision || !UpdateFoodWork(npc)) && !UpdateResidentFarm(npc) &&
            !StoreResidentSurplus(npc,poweredOrder)) {
@@ -663,7 +663,7 @@ void PrototypeWorld::ExchangeCrop(bool request)
 void PrototypeWorld::UseSite()
 {
     if(IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
-    if(TendPlayerCrop()) return;
+    if(TendPlayerCrop() || UsePowerStation() || UsePlayerWorkshop()) return;
     if(!NearWaterPoint() && InteractionSiteType()!=WorldContent::TypeId(WorldContent::FacilityType::IntegratedWaterFacility)) {
         const int resident=FindNearbyResident();
         if(resident>=0) { BarterCrop(resident); return; }
@@ -737,7 +737,7 @@ void PrototypeWorld::PioneerKnowledge()
         return;
     }
 	m_PlayerDiscovery=1;
-	SetDialogue("[근본 연구] 플레이어가 복구 동력의 새로운 원리를 처음 확정했습니다. NPC는 이 경계를 독자적으로 넘지 못합니다. 주민과 대면해 U로 직접 가르치세요.");
+	SetDialogue("[근본 연구] 복구 동력의 원리를 익혔습니다. 공방에서 Enter로 직접 제작하거나, 주민과 대면해 U로 가르치세요.");
 }
 
 void PrototypeWorld::ShareKnowledge()
