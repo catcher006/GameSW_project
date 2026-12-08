@@ -4,9 +4,13 @@
 #include <algorithm>
 namespace WorldContent {
 constexpr int kStreetZoomLevel=1;
-constexpr int kClosestZoomLevel=3;
+constexpr int kDefaultZoomLevel=3;
+constexpr int kClosestZoomLevel=kDefaultZoomLevel+2;
 inline float SceneZoom(int width,int height,int level) {
-    constexpr float steps[]={.85f,1.12f,1.8f,2.5f};
+    constexpr float defaultZoom=2.5f;
+    constexpr float closeStepRatio=defaultZoom/1.8f;
+    constexpr float steps[]={.85f,1.12f,1.8f,defaultZoom,
+        defaultZoom*closeStepRatio,defaultZoom*closeStepRatio*closeStepRatio};
     const float fit=(std::min)(width/1280.f,height/720.f);
     return (std::max)(.8f,(std::min)(1.6f,fit))*steps[level];
 }

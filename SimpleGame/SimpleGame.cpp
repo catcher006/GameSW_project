@@ -46,7 +46,7 @@ namespace
 	WNDPROC g_OriginalDialogueWindowProc = nullptr;
 	std::wstring g_VisibleDialogue;
 	int g_WindowWidth=1280,g_WindowHeight=720;
-    int g_ViewWidth=1280,g_ViewHeight=720,g_ZoomLevel=WorldContent::kStreetZoomLevel;
+    int g_ViewWidth=1280,g_ViewHeight=720,g_ZoomLevel=WorldContent::kDefaultZoomLevel;
 	float g_UiScale=1.f;
 }
 
@@ -494,7 +494,7 @@ int main(int argc, char** argv)
 			return 2;
 		}
 	}
-	GlfwWindow context(1280, 720, "RE:ASCEND", false, 80, 80);
+	GlfwWindow context(1280, 720, "RE:ASCEND", false, 80, 80, true);
 	GLFWwindow* window = context.Get();
 	if (!window) return 1;
 	glfwSwapInterval(vsync ? 1 : 0);

@@ -9,7 +9,7 @@ class GlfwWindow
 {
 public:
     GlfwWindow(int width, int height, const char* title, bool visible = true,
-        int x = GLFW_ANY_POSITION, int y = GLFW_ANY_POSITION)
+        int x = GLFW_ANY_POSITION, int y = GLFW_ANY_POSITION, bool maximized = false)
     {
         glfwSetErrorCallback([](int code, const char* message) {
             std::fprintf(stderr, "GLFW error %d: %s\n", code, message);
@@ -20,6 +20,7 @@ public:
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_COMPAT_PROFILE);
         glfwWindowHint(GLFW_VISIBLE, visible ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_MAXIMIZED, maximized ? GLFW_TRUE : GLFW_FALSE);
         glfwWindowHint(GLFW_POSITION_X, x);
         glfwWindowHint(GLFW_POSITION_Y, y);
         window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
