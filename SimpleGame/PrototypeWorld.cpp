@@ -342,6 +342,61 @@ void PrototypeWorld::ApplyPlayerDamage(float amount)
     SetDialogue("[행동불능] 체력이 바닥났습니다. F9로 저장한 월드를 불러오거나 새 게임을 시작하세요.");
 }
 
+void PrototypeWorld::UpdateResidentRoutine(size_t i)
+{
+    auto& npc=m_Residents[i];
+    if(npc.rest!=ResidentRest::Sleeping) {
+        if(npc.hydration<35.f && npc.drinkingWater>0) {
+            --npc.drinkingWater;
+            npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
+        }
+        const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+            npc.meals==0 && npc.belongings[5]==0;
+        if(hungry && npc.pantry==0) TryShareResidentMeal(int(i));
+        EatResidentMeal(npc);
+    }
+    auto& shop=m_CityWorkshops[npc.village];
+    const bool crateOrder=npc.crateOrderPending && npc.crateWorkshop>=0 &&
+        size_t(npc.crateWorkshop)<m_Facilities.size()+m_Buildings.size();
+    const bool crateReady=crateOrder && npc.belongings[ItemArt::Wood]>=kCrateWood;
+    const bool poweredOrder=int(i)==shop.worker && shop.site>=0 && npc.personalKnowledge>0 &&
+        (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
+    const bool poweredWork=poweredOrder && npc.belongings[ItemArt::Scrap]>0 &&
+        npc.belongings[ItemArt::MachinePart]>0;
+    const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+        npc.meals==0 && npc.belongings[5]==0;
+    // Complete a nearby water stop before starting another trip home to rest.
+    const float drinkRange=kWaterRecovery*kResidentWalkSpeed/kHydrationLoss;
+    const bool finishingWater=npc.rest==ResidentRest::Awake && npc.supplyItem==ItemArt::RawWater &&
+        npc.workDestination==npc.supplySite && !npc.workRoute.empty() && npc.workRoute.size()<=drinkRange;
+    const bool takingCareOfNeeds=(!finishingWater && UpdateResidentRest(npc)) ||
+        (hungry && UpdateFoodWork(npc)) || UpdateResidentWater(npc) ||
+        (finishingWater && UpdateResidentRest(npc));
+    if(!takingCareOfNeeds && crateReady) {
+        if(AtWorkStation(npc,npc.crateWorkshop)) {
+            npc.belongings[ItemArt::Wood]-=kCrateWood;
+            ++npc.personalCrates;
+            npc.crateOrderPending=false;
+            RecordMonitorEvent(npc.village,"crate_produced","주민이 개인 보관 상자를 만들었습니다.",GetWorkSite(npc.crateWorkshop).district);
+            FinishResidentWork(npc);
+        }
+    } else if(!takingCareOfNeeds && poweredWork) {
+        UpdatePoweredWork(npc,shop);
+    } else if(!takingCareOfNeeds && npc.home>=0) {
+        const bool gathering=(crateOrder && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
+            (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,1) ||
+                ObtainResidentMaterial(npc,ItemArt::MachinePart,1)));
+        const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
+        if(!gathering && (!provision || !UpdateFoodWork(npc)) && !StoreResidentSurplus(npc,poweredOrder)) {
+            const int destination=int(i)==shop.worker && shop.site>=0?shop.site:npc.home;
+            if(AtWorkStation(npc,destination)) {
+                npc.goalX=npc.worldX;
+                npc.goalY=npc.worldY;
+            }
+        }
+    }
+}
+
 void PrototypeWorld::Update(float deltaTime)
 {
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
@@ -438,9 +493,12 @@ void PrototypeWorld::Update(float deltaTime)
         }
     }
     IndexGuardCandidates();
-    for(auto& guard:m_Guards) {
+    m_ResidentThreats.assign(m_Residents.size(),-1);
+    for(size_t index=0;index<m_Guards.size();++index) {
+        auto& guard=m_Guards[index];
         const float offset=guard.offset;
         UpdateSupplyGuard(guard,motionDt);
+        SelectResidentThreat(index);
         const float segment=std::hypot(float(guard.approach[0]-guard.home[0]),float(guard.approach[1]-guard.home[1]));
         if(guard.offset!=offset) {
             const int dx=guard.approach[0]-guard.home[0],dy=guard.approach[1]-guard.home[1];
@@ -483,64 +541,19 @@ void PrototypeWorld::Update(float deltaTime)
         const float energyUsed=motionDt*(npc.walking && npc.machineRecovery<=0.f?1.25f:1.f);
         npc.hunger=fminf(ResidentNpc::MealHunger,npc.hunger+energyUsed);
         npc.fatigue=UpdateHumanFatigue(npc.fatigue,motionDt,npc.walking,npc.rest==ResidentRest::Sleeping);
+        const bool suspended=UpdateResidentThreat(npc,m_ResidentThreats[i],motionDt);
         if(npc.machineRecovery>0.f) {
             npc.walking=false; npc.stepDistance=0.f;
             npc.machineRecovery=fmaxf(0.f,npc.machineRecovery-motionDt);
             continue;
         }
-        if(npc.rest!=ResidentRest::Sleeping) {
-            if(npc.hydration<35.f && npc.drinkingWater>0) {
-                --npc.drinkingWater;
-                npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
-            }
-            const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
-                npc.meals==0 && npc.belongings[5]==0;
-            if(hungry && npc.pantry==0) TryShareResidentMeal(int(i));
-            EatResidentMeal(npc);
-        }
-        auto& shop=m_CityWorkshops[npc.village];
-        const bool crateReady=npc.crateOrderPending && npc.belongings[ItemArt::Wood]>=kCrateWood;
-        const bool poweredOrder=int(i)==shop.worker && npc.personalKnowledge>0 &&
-            (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
-        const bool poweredWork=poweredOrder && npc.belongings[ItemArt::Scrap]>0 &&
-            npc.belongings[ItemArt::MachinePart]>0;
-        const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
-            npc.meals==0 && npc.belongings[5]==0;
-        // Complete a nearby water stop before starting another trip home to rest.
-        const float drinkRange=kWaterRecovery*kResidentWalkSpeed/kHydrationLoss;
-        const bool finishingWater=npc.rest==ResidentRest::Awake && npc.supplyItem==ItemArt::RawWater &&
-            npc.workDestination==npc.supplySite && !npc.workRoute.empty() && npc.workRoute.size()<=drinkRange;
-        const bool takingCareOfNeeds=(!finishingWater && UpdateResidentRest(npc)) ||
-            (hungry && UpdateFoodWork(npc)) || UpdateResidentWater(npc) ||
-            (finishingWater && UpdateResidentRest(npc));
-        if(!takingCareOfNeeds && crateReady) {
-            if(AtWorkStation(npc,npc.crateWorkshop)) {
-                npc.belongings[ItemArt::Wood]-=kCrateWood;
-                ++npc.personalCrates;
-                npc.crateOrderPending=false;
-                RecordMonitorEvent(npc.village,"crate_produced","주민이 개인 보관 상자를 만들었습니다.",GetWorkSite(npc.crateWorkshop).district);
-                FinishResidentWork(npc);
-            }
-        } else if(!takingCareOfNeeds && poweredWork) {
-            UpdatePoweredWork(npc,shop);
-        } else if(!takingCareOfNeeds && npc.home>=0) {
-            const bool gathering=(npc.crateOrderPending && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
-                (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,1) ||
-                    ObtainResidentMaterial(npc,ItemArt::MachinePart,1)));
-            const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
-            if(!gathering && (!provision || !UpdateFoodWork(npc)) && !StoreResidentSurplus(npc,poweredOrder)) {
-                const int destination=int(i)==shop.worker && shop.site>=0?shop.site:npc.home;
-                if(AtWorkStation(npc,destination)) {
-                    npc.goalX=npc.worldX;
-                    npc.goalY=npc.worldY;
-                }
-            }
-        }
+        if(!suspended) UpdateResidentRoutine(i);
 
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
 		const float distance=sqrtf(dx*dx+dy*dy);
 		if(distance>.003f) {
-            const float step=(std::min)(distance,motionDt*kResidentWalkSpeed);
+            const float speed=suspended?PlayerMotion::RunSpeed:kResidentWalkSpeed;
+            const float step=(std::min)(distance,motionDt*speed);
             // Outdoor paths were checked against ground collision. Only cross a portal
             // when entering the resident's own home or finishing an indoor movement.
             const auto nearby=(npc.rest==ResidentRest::Entering || npc.usesBuildingSurface ||

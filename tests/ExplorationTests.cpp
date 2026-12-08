@@ -58,10 +58,11 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto threats=payload.rfind("\nRESIDENT_THREATS ");
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version>=28?survival:version==27?loot:version==26?backpack:
+        const auto end=version>=29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -1723,7 +1724,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-29 ")==0);
+        assert(header.find("REASCEND-30 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -1906,6 +1907,125 @@ struct WorldExplorationTests
         assert(world && world->m_Residents[worker].hydration==100.f &&
             world->m_Residents[worker].homeSupplies[ItemArt::Scrap]==0);
         std::cout<<"PASS: neighborhood water, shared stock and refill, wood, parts, household reserves and v24/v25/v26 saves\n";
+    }
+
+    static void CheckResidentWorkInterruption()
+    {
+        using GuardState=PrototypeWorld::GuardState;
+        using Stage=PrototypeWorld::WorkshopStage;
+        auto w=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        const int worker=w->m_LocalWorker,workshop=w->m_LocalWorkshop;
+        const auto entrance=w->GetWorkSite(workshop).access;
+        auto placeWorker=[&] {
+            auto& npc=w->m_Residents[worker];
+            npc.worldX=npc.goalX=float(entrance[0]);
+            npc.worldY=npc.goalY=float(entrance[1]);
+            npc.interior={};
+            npc.usesBuildingSurface=false;
+            npc.rethinkAt=w->m_WorldSeconds;
+            npc.rest=PrototypeWorld::ResidentRest::Awake;
+            npc.hydration=100.f;
+            npc.hunger=0.f;
+            npc.fatigue=0.f;
+        };
+        auto keepGuardsIdle=[&] {
+            for(auto& guard:w->m_Guards) {
+                guard.state=GuardState::Recovering;
+                guard.timer=5.f;
+                guard.target=PrototypeWorld::PlayerTarget;
+            }
+        };
+        auto threatenWorker=[&](float windup) {
+            auto& guard=w->m_Guards.front();
+            guard.home=entrance;
+            guard.approach={{entrance[0]+1,entrance[1]}};
+            guard.offset=0.f;
+            guard.patrol=false;
+            guard.target=worker;
+            guard.state=GuardState::Windup;
+            guard.timer=windup;
+        };
+
+        placeWorker();
+        keepGuardsIdle();
+        auto& before=w->m_Residents[worker];
+        before.crateWorkshop=workshop;
+        before.crateOrderPending=true;
+        before.belongings[ItemArt::Wood]=PrototypeWorld::kCrateWood;
+        before.workDestination=workshop;
+        before.workRoute={entrance};
+        threatenWorker(1.2f);
+        w->Update(.25f);
+        assert(before.threatWait>0.f && before.machineRecovery==0.f && before.crateOrderPending);
+        assert(before.workRoute.empty() && before.belongings[ItemArt::Wood]==PrototypeWorld::kCrateWood &&
+            before.personalCrates==0);
+        assert(std::hypot(before.worldX-entrance[0],before.worldY-entrance[1])>.05f);
+        assert(w->CanWalk(before.worldX,before.worldY));
+
+        const float interrupted=before.threatWait;
+        const int guard=before.retreatGuard;
+        assert(guard>=0);
+        const auto path=SaveFixturePath();
+        assert(w->SaveGame(path));
+        w=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(w && w->m_Residents[worker].threatWait==interrupted &&
+            w->m_Residents[worker].retreatGuard==guard && w->m_Residents[worker].crateOrderPending);
+        auto& npc=w->m_Residents[worker];
+        keepGuardsIdle();
+        --npc.belongings[ItemArt::Wood];
+        for(const int id:w->m_ResidentSupplySites[ItemArt::Wood]) {
+            const auto source=w->GetWorkSite(id);
+            source.stock.resourceTaken=w->ResourceFor(source.type).stock;
+        }
+        for(int i=0;i<7;++i) w->Update(.25f);
+        assert(npc.threatWait==0.f && npc.personalCrates==0 && npc.crateOrderPending);
+        assert(npc.belongings[ItemArt::Wood]==PrototypeWorld::kCrateWood-1);
+
+        ++npc.belongings[ItemArt::Wood];
+        npc.rethinkAt=w->m_WorldSeconds;
+        const float away=std::hypot(npc.worldX-entrance[0],npc.worldY-entrance[1]);
+        assert(away>.05f);
+        for(int i=0;i<160 && npc.crateOrderPending;++i) {
+            keepGuardsIdle();
+            w->Update(.25f);
+        }
+        assert(npc.personalCrates==1 && !npc.crateOrderPending && npc.belongings[ItemArt::Wood]==0);
+        assert(std::hypot(npc.worldX-entrance[0],npc.worldY-entrance[1])<.01f);
+
+        placeWorker();
+        keepGuardsIdle();
+        npc.personalKnowledge=1;
+        npc.belongings[ItemArt::Scrap]=1;
+        npc.belongings[ItemArt::MachinePart]=1;
+        auto& shop=w->m_CityWorkshops[w->m_StartCity];
+        assert(shop.worker==worker && shop.site==workshop);
+        shop.stage=Stage::Powered;
+        threatenWorker(.1f);
+        w->Update(.25f);
+        assert(npc.machineRecovery>0.f && npc.threatWait>0.f && shop.stage==Stage::Powered);
+        assert(npc.belongings[ItemArt::Scrap]==1 && npc.belongings[ItemArt::MachinePart]==1);
+
+        shop.stage=Stage::ShaftReady;
+        for(int i=0;i<44;++i) {
+            keepGuardsIdle();
+            w->Update(.25f);
+        }
+        assert(npc.machineRecovery==0.f && npc.threatWait==0.f && shop.stage==Stage::ShaftReady);
+        assert(npc.belongings[ItemArt::Scrap]==1 && npc.belongings[ItemArt::MachinePart]==1);
+        placeWorker();
+        shop.stage=Stage::Powered;
+        keepGuardsIdle();
+        w->Update(.25f);
+        assert(shop.stage==Stage::DrillReady && npc.belongings[ItemArt::Scrap]==0 && npc.belongings[ItemArt::MachinePart]==0);
+        keepGuardsIdle();
+        w->Update(.25f);
+        assert(shop.stage==Stage::DrillReady && npc.personalCrates==1);
+
+        WriteOlderSave(path,29);
+        auto legacy=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(legacy && legacy->m_Residents[worker].threatWait==0.f && legacy->m_Residents[worker].crateOrderPending);
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: resident retreats before impact, resumes after safe wait, rechecks materials and power, v29/v30 save"<<std::endl;
     }
 
     static void CheckPlayerSurvival()
@@ -2777,6 +2897,9 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckResidentLife();
         return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--resident-threat")==0) {
+        WorldExplorationTests::CheckResidentWorkInterruption();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--player-survival")==0) {
         WorldExplorationTests::CheckPlayerSurvival();return 0;
     }
@@ -2837,7 +2960,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
@@ -2847,6 +2970,7 @@ int main(int argc,char** argv) {
     WorldExplorationTests::CheckFoodProduction();
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
+    WorldExplorationTests::CheckResidentWorkInterruption();
     WorldExplorationTests::CheckPlayerSurvival();
     WorldExplorationTests::StarterLoop();
     WorldExplorationTests::CheckOrdinaryWorkshop();

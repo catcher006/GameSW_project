@@ -42,7 +42,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 29;
+constexpr int kCurrentSaveVersion = 30;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -257,6 +257,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         if(ArchiveLootInventory(archive)) {
             payload<<"\nPLAYER_SURVIVAL ";
             archive(m_Bleeding,m_WoundRestRemaining);
+            payload<<"\nRESIDENT_THREATS ";
+            for(auto& npc:m_Residents) archive(npc.threatWait,npc.retreatGuard);
             ok=WriteSaveFile(path,payload.str());
         }
     }
@@ -549,6 +551,15 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!archive.good() || !(world->m_WoundRestRemaining>=0.f &&
             world->m_WoundRestRemaining<=kWoundRestSeconds) ||
             (world->m_Bleeding && (world->m_WoundRestRemaining==0.f || world->m_Sleeping))) return {};
+    }
+    if(format>=30) {
+        std::string marker;
+        if(!(input>>marker) || marker!="RESIDENT_THREATS") return {};
+        for(auto& npc:world->m_Residents) {
+            archive(npc.threatWait,npc.retreatGuard);
+            if(!archive.good() || !(npc.threatWait>=0.f && npc.threatWait<=kGuardWarningSeconds) ||
+               npc.retreatGuard<-1 || npc.retreatGuard>=int(world->m_Guards.size())) return {};
+        }
     }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};

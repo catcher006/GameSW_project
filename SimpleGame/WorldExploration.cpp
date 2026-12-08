@@ -2575,7 +2575,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     guard.timer=fmaxf(0.f,guard.timer-dt);
     if(guard.state==GuardState::Idle) {
         guard.state=GuardState::Warning;
-        guard.timer=1.5f;
+        guard.timer=kGuardWarningSeconds;
         if(selected==PlayerTarget) SetDialogue("[경비 로봇] 감지등이 켜지고 경고음이 울립니다.");
         return;
     }
@@ -2602,7 +2602,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         guard.timer=2.f;
         return;
     }
-    if(!guard.patrol && homeDistance>1.9f) {
+    if(!guard.patrol && homeDistance>kGuardPursuitLimit) {
         guard.state=GuardState::Warning;
         guard.offset=fmaxf(0.f,guard.offset-dt*.5f);
         return;
@@ -2620,6 +2620,96 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     const float target=fmaxf(0.f,fminf(1.f,along/(std::max)(1.f,length2)));
     const float step=dt*.6f/std::sqrt((std::max)(1.f,length2));
     guard.offset+=fmaxf(-step,fminf(step,target-guard.offset));
+}
+
+void PrototypeWorld::SelectResidentThreat(size_t guardIndex)
+{
+    const auto& guard=m_Guards[guardIndex];
+    if(guard.target<0 || guard.state==GuardState::Idle || guard.state==GuardState::Recovering) return;
+    const auto& npc=m_Residents[guard.target];
+    if(guard.state!=GuardState::Windup) {
+        const auto position=guard.Position();
+        const float centreX=guard.patrol?position[0]:float(guard.home[0]);
+        const float centreY=guard.patrol?position[1]:float(guard.home[1]);
+        // Distant detection can keep a narrow passage blocked even as the patrol moves away.
+        // The first actionable warning is enough to reroute. React again if the guard can strike.
+        if(npc.threatWait<=0.f && npc.retreatGuard==int(guardIndex)) return;
+        if(std::hypot(npc.worldX-centreX,npc.worldY-centreY)>kGuardPursuitLimit) return;
+    }
+
+    const auto distance=[&](const DistrictGuard& enemy) {
+        const auto position=enemy.Position();
+        return std::hypot(npc.worldX-position[0],npc.worldY-position[1]);
+    };
+    int& closest=m_ResidentThreats[guard.target];
+    if(closest<0 || distance(guard)<distance(m_Guards[closest])) closest=int(guardIndex);
+}
+
+void PrototypeWorld::ChooseResidentRetreat(ResidentNpc& npc,const DistrictGuard& guard)
+{
+    const auto position=guard.Position();
+    const float ox=guard.patrol?position[0]:float(guard.home[0]);
+    const float oy=guard.patrol?position[1]:float(guard.home[1]);
+    const auto clearance=[&](float x,float y) {return std::hypot(x-ox,y-oy);};
+    const float fromGuard=std::hypot(npc.worldX-position[0],npc.worldY-position[1]);
+    float best=clearance(npc.worldX,npc.worldY);
+    npc.goalX=npc.worldX;
+    npc.goalY=npc.worldY;
+    constexpr float d=.70710678f;
+    const float directions[][2]={{1,0},{0,1},{-1,0},{0,-1},{d,d},{-d,d},{-d,-d},{d,-d}};
+    for(const auto& dir:directions) {
+        const float x=npc.worldX+dir[0],y=npc.worldY+dir[1];
+        const float distance=clearance(x,y);
+        if(distance<=best || std::hypot(x-position[0],y-position[1])<fromGuard) continue;
+        bool clear=true;
+        for(int step=1;step<=25 && clear;++step) {
+            const float t=step*.04f;
+            const float nextX=npc.worldX+dir[0]*t,nextY=npc.worldY+dir[1]*t;
+            clear=CanWalk(nextX,nextY-dir[1]*.04f) && CanWalk(nextX,nextY);
+        }
+        if(clear) {
+            npc.goalX=x;
+            npc.goalY=y;
+            best=distance;
+        }
+    }
+    npc.rethinkAt=m_WorldSeconds+kGuardWarningSeconds;
+}
+
+bool PrototypeWorld::UpdateResidentThreat(ResidentNpc& npc,int guardIndex,float dt)
+{
+    if(guardIndex>=0 || npc.machineRecovery>0.f) {
+        if(npc.threatWait<=0.f) {
+            // Keep the work order and inventory. Rebuild the route and validate the source on return.
+            npc.workRoute.clear();
+            npc.workDestination=-1;
+            npc.supplyItem=-1;
+            npc.supplySite=-1;
+            npc.waterToCarry=0;
+            npc.rethinkAt=m_WorldSeconds;
+        }
+        npc.threatWait=kGuardWarningSeconds;
+        if(npc.machineRecovery>0.f) {
+            npc.goalX=npc.worldX;
+            npc.goalY=npc.worldY;
+            return true;
+        }
+        npc.rest=ResidentRest::Awake;
+        const bool reached=npc.walking && std::hypot(npc.goalX-npc.worldX,npc.goalY-npc.worldY)<.003f;
+        if(npc.retreatGuard!=guardIndex || reached || m_WorldSeconds>=npc.rethinkAt) {
+            ChooseResidentRetreat(npc,m_Guards[guardIndex]);
+            npc.retreatGuard=guardIndex;
+        }
+        return true;
+    }
+    if(npc.threatWait<=0.f) return false;
+    npc.threatWait=fmaxf(0.f,npc.threatWait-dt);
+    if(npc.threatWait>0.f) return true;
+
+    npc.goalX=npc.worldX;
+    npc.goalY=npc.worldY;
+    npc.rethinkAt=m_WorldSeconds;
+    return false;
 }
 
 void PrototypeWorld::BlockSupplyGuard()
@@ -2805,7 +2895,7 @@ PrototypeWorld::WalkTile PrototypeWorld::ResidentRouteStart(const ResidentNpc& n
 
 bool PrototypeWorld::AtWorkStation(ResidentNpc& npc,int destination)
 {
-    if(destination<0) return false;
+    if(destination<0 || npc.threatWait>0.f || npc.machineRecovery>0.f) return false;
     if(npc.interior.model>=0) {
         const int inside=npc.interior.facility?npc.interior.index:int(m_Facilities.size())+npc.interior.index;
         if(npc.floor!=0) return false;
@@ -2830,9 +2920,7 @@ bool PrototypeWorld::AtWorkStation(ResidentNpc& npc,int destination)
         if(m_WorldSeconds<npc.rethinkAt) return false;
         npc.workDestination=destination;
         const WalkTile start=ResidentRouteStart(npc);
-        npc.workRoute=VillagePath(start,end);
-        // A straight line between home and field can cross the river far from a bridge.
-        if(npc.workRoute.empty()) npc.workRoute=VillagePath(start,end,100);
+        npc.workRoute=ResidentWorkPath(npc,start,end);
         std::reverse(npc.workRoute.begin(),npc.workRoute.end());
         if(npc.workRoute.empty()) {
             npc.goalX=npc.worldX; npc.goalY=npc.worldY;
@@ -3063,7 +3151,8 @@ bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
     const auto& hungry=m_Residents[requester];
     const auto& neighbor=m_Residents[donor];
     if(hungry.village!=neighbor.village || neighbor.rest==ResidentRest::Sleeping ||
-       neighbor.machineRecovery>0.f || neighbor.belongings[5]<2) return false;
+       neighbor.machineRecovery>0.f || neighbor.threatWait>0.f ||
+       (size_t(donor)<m_ResidentThreats.size() && m_ResidentThreats[donor]>=0) || neighbor.belongings[5]<2) return false;
     const int affinity=ResidentAffinity(requester,donor);
     if(affinity<=-25 || affinity+neighbor.generosity<50) return false;
 
@@ -3175,8 +3264,7 @@ bool PrototypeWorld::FindResidentSupplyRoute(ResidentNpc& npc,int item)
     for(const auto& candidate:candidates) {
         const int id=candidate.second;
         const auto end=WorkAccess(id);
-        auto route=VillagePath(from,end);
-        if(route.empty()) route=VillagePath(from,end,100);
+        auto route=ResidentWorkPath(npc,from,end);
         if(route.empty()) continue;
         npc.supplyItem=item;
         npc.supplySite=id;
@@ -3319,7 +3407,18 @@ bool PrototypeWorld::NearWaterPoint() const
 }
 
 // A tile centre alone does not establish that the intervening pavement is clear.
-std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start,WalkTile goal,int margin) const
+std::vector<PrototypeWorld::WalkTile> PrototypeWorld::ResidentWorkPath(
+    const ResidentNpc& npc,WalkTile start,WalkTile goal) const
+{
+    const auto* avoid=npc.retreatGuard>=0?&m_Guards[npc.retreatGuard]:nullptr;
+    auto route=VillagePath(start,goal,20,avoid);
+    // A straight line between home and work can cross the river far from a bridge.
+    if(route.empty()) route=VillagePath(start,goal,100,avoid);
+    return route;
+}
+
+std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start,WalkTile goal,int margin,
+    const DistrictGuard* avoid) const
 {
     const int left=(std::min)(start[0],goal[0])-margin, top=(std::min)(start[1],goal[1])-margin;
     const int width=abs(start[0]-goal[0])+2*margin+1,height=abs(start[1]-goal[1])+2*margin+1;
@@ -3329,6 +3428,23 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start
     using Entry=std::pair<int,int>;
     std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> pending;
     std::vector<int> parent(width*height,-1),distance(width*height,INT_MAX);
+    const auto dangerCost=[&](WalkTile tile) {
+        if(!avoid) return 0;
+        const auto& from=avoid->home;
+        const auto& to=avoid->approach;
+        const float dx=float(to[0]-from[0]),dy=float(to[1]-from[1]);
+        const float lengthSquared=dx*dx+dy*dy;
+        const float progress=avoid->patrol && lengthSquared>0.f?
+            fmaxf(0.f,fminf(1.f,((tile[0]-from[0])*dx+(tile[1]-from[1])*dy)/lengthSquared)):0.f;
+        const float x=tile[0]-from[0]-progress*dx,y=tile[1]-from[1]-progress*dy;
+        const float radius=kGuardPursuitLimit;
+        if(x*x+y*y>radius*radius) return 0;
+        for(int sample=1;sample<=12;++sample) {
+            const float t=sample/12.f;
+            if(!CanWalk(tile[0]-x*t,tile[1]-y*t)) return 0;
+        }
+        return 100;
+    };
     const int first=index(start),last=index(goal);
     pending.emplace(remaining(start),first);
     distance[first]=0;
@@ -3370,8 +3486,9 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start
                 stepCost=clear?(wide?1:12):0;
                 m_OutdoorStepCosts.emplace(key,stepCost);
             }
-            const int cost=distance[current]+stepCost;
-            if(!stepCost || cost>=distance[n]) continue;
+            if(!stepCost) continue;
+            const int cost=distance[current]+stepCost+dangerCost(next);
+            if(cost>=distance[n]) continue;
             parent[n]=current;
             distance[n]=cost;
             pending.emplace(distance[n]+remaining(next),n);

@@ -132,6 +132,8 @@ private:
 		int personalKnowledge=0;
 		int workDone=0;
         float machineRecovery=0.f, gaitPhase=0.f, stepDistance=0.f;
+        float threatWait=0.f;
+        int retreatGuard=-1;
         int facing=0;
         bool walking=false;
         int carriedCrops=0, workDestination=-1;
@@ -361,6 +363,7 @@ private:
     int TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity);
     bool TryFillWaterFromOutlet();
     std::vector<NeighborhoodWater> m_NeighborhoodWater;
+    void UpdateResidentRoutine(size_t index);
     void EatResidentMeal(ResidentNpc& npc);
     bool UpdateResidentRest(ResidentNpc& npc);
     InteriorTarget ResidentHomeEntrance(const ResidentNpc& npc) const;
@@ -393,12 +396,16 @@ private:
     void FinishResidentWork(ResidentNpc& npc);
     mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
     WalkTile ResidentRouteStart(const ResidentNpc& npc) const;
-    std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20) const;
+    struct DistrictGuard;
+    std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20,
+        const DistrictGuard* avoid=nullptr) const;
+    std::vector<WalkTile> ResidentWorkPath(const ResidentNpc& npc,WalkTile start,WalkTile goal) const;
     void InitializeVillageWalk();
     bool NearWaterPoint() const;
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
     enum class GuardState { Idle, Warning, Pursuit, Windup, Recovering };
     static constexpr int PlayerTarget=-1, NoTarget=-2;
+    static constexpr float kGuardWarningSeconds=1.5f, kGuardPursuitLimit=1.9f;
     struct DistrictGuard {
         int district=-1,target=NoTarget;
         GuardState state=GuardState::Idle;
@@ -410,6 +417,10 @@ private:
         std::array<float,2> Position() const;
     };
     std::vector<DistrictGuard> m_Guards;
+    std::vector<int> m_ResidentThreats;
+    void SelectResidentThreat(size_t guardIndex);
+    bool UpdateResidentThreat(ResidentNpc& npc,int guardIndex,float dt);
+    void ChooseResidentRetreat(ResidentNpc& npc,const DistrictGuard& guard);
     void PlaceSupplyGuards();
     void ExpandDistrictPopulation();
     size_t m_OriginalResidents=0;
