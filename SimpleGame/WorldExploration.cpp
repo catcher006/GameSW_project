@@ -1743,6 +1743,8 @@ std::string PrototypeWorld::InspectionText(const Facility& site) const
         actions=(m_CityWorkshops[city].stage<WorkshopStage::Powered?"빈 구동축 결합부 · ":"")+PoweredWorkshopNote(city);
     if(site.type==TypeId(FacilityType::MineralExtractionSorting))
         actions=site.bedrockMined?"암반 광맥 소진 · G 표층 채집":"단단한 암반 발견 · Shift+G 착암기 · G 표층 채집";
+    if(site.type==TypeId(FacilityType::CropProduction))
+        actions="G 기존 작물 회수 · 입구에서 Enter 개인 재배 · "+CropPlotStatus(site.playerCropPlot);
     return "[건물] "+FacilitySignText(site)+"\n[유형] "+FacilityTypeName(site)+
         "\n[위치] "+FacilityAddress(site)+resource+
         "\n[지식] "+kDomains[kSites[site.type].domain]+" · "+kLevels[level]+
@@ -2110,6 +2112,86 @@ void PrototypeWorld::TakeHarvest(HarvestStock& site,const ResourceRule& rule,int
     if(rule.renewal>0 && site.resourceTaken>=rule.stock) site.resourceReadyAt=m_WorldSeconds+rule.renewal;
 }
 
+PrototypeWorld::CropAction PrototypeWorld::NextCropAction(const CropPlot& plot) const
+{
+    if(plot.stage==CropStage::Empty) return CropAction::Plant;
+    if(m_WorldSeconds<plot.readyAt) return CropAction::Wait;
+    return plot.stage==CropStage::Sprouting?CropAction::Water:CropAction::Harvest;
+}
+
+void PrototypeWorld::WaterCropPlot(CropPlot& plot,const ResourceRule& rule)
+{
+    plot.stage=plot.stage==CropStage::Empty?CropStage::Sprouting:CropStage::Growing;
+    // Use the existing field's renewal duration as the total watered growth time.
+    plot.readyAt=m_WorldSeconds+rule.renewal*.5f;
+}
+
+std::string PrototypeWorld::CropPlotStatus(const CropPlot& plot) const
+{
+    switch(NextCropAction(plot)) {
+    case CropAction::Plant: return "빈 구획 · 종자와 물로 심기";
+    case CropAction::Water: return "물 주기 필요";
+    case CropAction::Harvest: return "수확 가능";
+    case CropAction::Wait:
+        return "성장 중 · " + std::to_string(int(std::ceil(plot.readyAt-m_WorldSeconds))) +
+            (plot.stage==CropStage::Sprouting?"초 뒤 물 주기":"초 뒤 수확");
+    }
+    return {};
+}
+
+bool PrototypeWorld::TendPlayerCrop()
+{
+    const int index=FindNearbyFacility();
+    if(index<0 || m_Facilities[index].type!=TypeId(FacilityType::CropProduction)) return false;
+    auto& site=m_Facilities[index];
+    const auto access=WorkAccess(index);
+    const float dx=access[0]-m_PlayerX,dy=access[1]-m_PlayerY;
+    bool reachable=m_Interior.model<0 && !m_PlayerUsesBuildingSurface &&
+        std::hypot(dx,dy)<=WorldContent::MetresToTiles(1.5f);
+    for(int step=1;step<=8 && reachable;++step)
+        reachable=CanWalk(m_PlayerX+dx*step/8.f,m_PlayerY+dy*step/8.f);
+    if(!reachable) {SetDialogue("[개인 재배] 재배 시설 입구로 이동하세요.");return true;}
+    if(!site.inspected) {SetDialogue("[개인 재배] 먼저 Q로 재배 시설을 조사하세요.");return true;}
+
+    auto& plot=site.playerCropPlot;
+    const auto action=NextCropAction(plot);
+    const auto rule=ResourceFor(site.type);
+    if(action==CropAction::Wait) {SetDialogue("[개인 재배] "+CropPlotStatus(plot));return true;}
+    if(action==CropAction::Harvest) {
+        if(120-ResourceLoad()<rule.amount+1) {
+            SetDialogue("[수확] 작물과 종자를 함께 담을 배낭 공간이 필요합니다.");
+            return true;
+        }
+        m_Resources[ItemArt::Crop]+=rule.amount;
+        ++m_Resources[ItemArt::Seed];
+        plot={};
+        SetDialogue("[수확] 작물 "+std::to_string(rule.amount)+"개와 종자 1개를 배낭에 넣었습니다.");
+        m_FeedbackItem=ItemArt::Crop;
+        return true;
+    }
+    if(action==CropAction::Plant && !m_Resources[ItemArt::Seed]) {
+        if(site.seedCacheTaken) {SetDialogue("[파종] 배낭에 종자가 없습니다.");return true;}
+        if(ResourceLoad()>=120) {SetDialogue("[종자 회수] 배낭이 가득 찼습니다.");return true;}
+        site.seedCacheTaken=true;
+        ++m_Resources[ItemArt::Seed];
+        SetDialogue("[종자 회수] 종자 1개를 챙겼습니다. K로 재배 기록을 학습한 뒤 물과 함께 심으세요.");
+        m_FeedbackItem=ItemArt::Seed;
+        return true;
+    }
+    if(action==CropAction::Plant && !site.studied && !m_Knowledge[kSites[site.type].domain]) {
+        SetDialogue("[파종] K로 재배 기록을 학습하세요.");
+        return true;
+    }
+    const int water=m_Resources[ItemArt::RawWater]>0?ItemArt::RawWater:ItemArt::Water;
+    if(!m_Resources[water]) {SetDialogue("[개인 재배] 원수 또는 식수 1회분이 필요합니다.");return true;}
+    if(action==CropAction::Plant) --m_Resources[ItemArt::Seed];
+    --m_Resources[water];
+    WaterCropPlot(plot,rule);
+    SetDialogue((action==CropAction::Plant?"[파종] 종자 1개를 심고 물을 주었습니다. ":"[물 주기] 물 1회분을 사용했습니다. ")+
+        CropPlotStatus(plot));
+    return true;
+}
+
 void PrototypeWorld::GatherResource()
 {
     const int index=FindNearbyFacility();
@@ -2229,14 +2311,15 @@ void PrototypeWorld::UseBagSlot(int slot)
     if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
-    if(i<int(m_Resources.size()) && !entry.count) {
+    const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Seed;
+    if(inInventory && !entry.count) {
         auto locker=m_PlayerLockers.find(CurrentWorkSite());
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
         const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
         if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
         m_Resources[i]+=amount;locker->second[i]-=amount;ShowResources();return;
     }
-    if(i<int(m_Resources.size()) && !m_Resources[i]) {ShowResources();return;}
+    if(inInventory && !m_Resources[i]) {ShowResources();return;}
     switch(i) {
     case ItemArt::Crop: case ItemArt::Fish: EatCrop(i);return;
     case ItemArt::Water: case ItemArt::Ration: case ItemArt::Medkit: case ItemArt::Upgrade: case ItemArt::Chip:
@@ -2744,7 +2827,8 @@ void PrototypeWorld::ShowWorkshopGuide()
     if(m_WaterInspected) text+="\n[급수 설비] "+PumpNote();
     text+="\n제작·정비공방에서 Q 조사·K로 상자 도면 학습. 도면과 배낭 목재 4개가 있으면 어느 제작·정비공방에서든 L로 제작합니다.";
     text+="\nO로 주민에게 도면 전수 · 주민이 작업할 마을 공방을 먼저 확인하세요. 주민에게 Y로 목재를 건네면 주민이 자신의 목재 4개로 제작합니다.";
-    text+="\n재배 시설에서 F로 작물을 채집하세요. 공방에서 Shift+L로 내 작업장을 선택하세요. Shift+J로 작물을 넣고, 배낭에 작물이 없을 때 같은 키로 회수합니다.";
+    text+="\n재배 시설 입구에서 Enter로 종자 회수·심기·물 주기·수확을 합니다. 주민 앞에서 Enter로 작물을 여분 보존식과 교환합니다.";
+    text+="\n재배 시설에서 F로 기존 작물을 채집하세요. 공방에서 Shift+L로 내 작업장을 선택하세요. Shift+J로 작물을 넣고, 배낭에 작물이 없을 때 같은 키로 회수합니다.";
     if(m_CrateWorkshop>=0) {
         const auto site=GetWorkSite(m_CrateWorkshop);
         text+="\n[내 공방] "+WorkSiteAddress(m_CrateWorkshop)+" · "+DirectionTo(float(site.x),float(site.y))+
@@ -3211,6 +3295,7 @@ bool PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
         return true;
     }
     if(carried>=reserve) return false;
+    if(NextCropAction(npc.cropPlot)==CropAction::Harvest && UpdateResidentFarm(npc)) return true;
     int source=npc.field;
     if(npc.foodSupply>=0) {
         auto& supply=m_Facilities[npc.foodSupply];
@@ -3224,10 +3309,49 @@ bool PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
     if(amount>0) {
         TakeHarvest(site.stock,rule,amount);
         if(source==npc.foodSupply) npc.meals+=amount; // Packaged bread and tins from the local supply shop.
-        else npc.belongings[5]+=amount;
+        else {
+            npc.belongings[ItemArt::Crop]+=amount;
+            if(npc.role==0 && npc.cropPlot.stage==CropStage::Empty) npc.hasCropSeed=true;
+        }
         FinishResidentWork(npc);
         npc.rethinkAt=m_WorldSeconds;
     }
+    return true;
+}
+
+bool PrototypeWorld::UpdateResidentFarm(ResidentNpc& npc)
+{
+    if(npc.role!=0 || npc.field<0) return false;
+    const auto action=NextCropAction(npc.cropPlot);
+    if(action==CropAction::Wait || (action==CropAction::Plant && !npc.hasCropSeed)) return false;
+    const auto& site=m_Facilities[npc.field];
+    const auto rule=ResourceFor(site.type);
+    // Keep a serving for the resident and leave any unavailable farm task pending.
+    if(action==CropAction::Harvest) {
+        if(npc.belongings[ItemArt::Crop]>kResidentStorageLimit-rule.amount) return false;
+    } else if(npc.drinkingWater<2) {
+        const int refill=(std::min)(2-npc.drinkingWater,npc.homeWater-1);
+        if(refill<=0) return false;
+        if(AtWorkStation(npc,npc.home)) {
+            npc.homeWater-=refill;
+            npc.drinkingWater+=refill;
+            FinishResidentWork(npc);
+        }
+        return true;
+    }
+    if(!AtWorkStation(npc,npc.field)) return true;
+
+    if(action==CropAction::Harvest) {
+        npc.belongings[ItemArt::Crop]+=rule.amount;
+        npc.hasCropSeed=true;
+        npc.cropPlot={};
+        RecordMonitorEvent(npc.village,"resident_harvest","주민이 직접 재배한 작물을 수확했습니다.",site.district);
+    } else {
+        if(action==CropAction::Plant) npc.hasCropSeed=false;
+        --npc.drinkingWater;
+        WaterCropPlot(npc.cropPlot,rule);
+    }
+    FinishResidentWork(npc);
     return true;
 }
 

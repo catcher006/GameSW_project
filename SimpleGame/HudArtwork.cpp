@@ -89,6 +89,7 @@ void HudArtwork::DrawLogo(HDC dc,const RECT& bounds)
 void HudArtwork::DrawItem(HDC dc,int item,int x,int y,int size)
 {
     if(!itemAtlas || item<0 || item>=ItemArt::Count) return;
+    if(item==ItemArt::Seed) item=ItemArt::Crop;
     POINT ends[]={{x,y},{x+size,y+size}};
     LPtoDP(dc,ends,2);
     const int saved=SaveDC(dc);

@@ -58,11 +58,12 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto farming=payload.rfind("\nFARMING ");
         const auto threats=payload.rfind("\nRESIDENT_THREATS ");
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version>=29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -1065,6 +1066,166 @@ struct WorldExplorationTests
         std::cout<<"PASS: 87 district guards, remote block and restore, 10 local workshops taught, powered and drills collected, seed "<<seed<<std::endl;
     }
 
+    static void CheckFarmingAndTrade()
+    {
+        using Stage=PrototypeWorld::CropStage;
+        using Action=PrototypeWorld::CropAction;
+        auto w=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        const int field=w->m_LocalField,locker=w->m_LocalWorkshop;
+        assert(field>=0 && locker>=0);
+        const auto entrance=w->WorkAccess(field);
+        const auto placePlayerAtField=[&] {
+            w->m_PlayerX=float(entrance[0]);
+            w->m_PlayerY=float(entrance[1]);
+            w->m_Interior={};
+        };
+        placePlayerAtField();
+        w->InspectFacility();
+        auto& bag=w->m_Resources;
+        auto& initial=w->m_Facilities[field];
+        const auto rule=w->ResourceFor(initial.type);
+        assert(initial.inspected && rule.amount>0);
+        bag[ItemArt::Wood]=120;
+        w->UseSite();
+        assert(!initial.seedCacheTaken && bag[ItemArt::Seed]==0);
+        bag[ItemArt::Wood]=0;
+        w->UseSite();
+        assert(initial.seedCacheTaken && bag[ItemArt::Seed]==1);
+        bag[ItemArt::RawWater]=1;
+        w->UseSite();
+        assert(initial.playerCropPlot.stage==Stage::Empty && bag[ItemArt::RawWater]==1);
+        w->m_Knowledge[0]=1;
+        w->StudyFacility();
+        assert(initial.studied);
+        w->UseSite();
+        const float sproutedAt=initial.playerCropPlot.readyAt;
+        assert(initial.playerCropPlot.stage==Stage::Sprouting && sproutedAt>w->m_WorldSeconds &&
+            bag[ItemArt::Seed]==0 && bag[ItemArt::RawWater]==0);
+
+        int farmer=-1;
+        for(int i=0;i<int(w->m_Residents.size());++i) {
+            if(w->m_Residents[i].role==0 && w->m_Residents[i].field>=0) {farmer=i;break;}
+        }
+        assert(farmer>=0);
+        const auto placeFarmer=[&] {
+            auto& npc=w->m_Residents[farmer];
+            const auto point=w->WorkAccess(npc.field);
+            npc.worldX=npc.goalX=float(point[0]);
+            npc.worldY=npc.goalY=float(point[1]);
+            npc.rethinkAt=w->m_WorldSeconds;
+            npc.workRoute.clear();
+            npc.interior={};
+        };
+        auto& farmerBefore=w->m_Residents[farmer];
+        farmerBefore.foodSupply=-1;
+        placeFarmer();
+        assert(w->UpdateFoodWork(farmerBefore) && farmerBefore.hasCropSeed);
+        const int foodBefore=farmerBefore.belongings[ItemArt::Crop];
+        farmerBefore.drinkingWater=1;
+        assert(!w->UpdateResidentFarm(farmerBefore) && farmerBefore.drinkingWater==1);
+        const auto farmerHome=w->WorkAccess(farmerBefore.home);
+        farmerBefore.worldX=farmerBefore.goalX=float(farmerHome[0]);
+        farmerBefore.worldY=farmerBefore.goalY=float(farmerHome[1]);
+        farmerBefore.rethinkAt=w->m_WorldSeconds;
+        farmerBefore.workRoute.clear();
+        farmerBefore.homeWater=2;
+        assert(w->UpdateResidentFarm(farmerBefore) && farmerBefore.drinkingWater==2 && farmerBefore.homeWater==1);
+        placeFarmer();
+        assert(w->UpdateResidentFarm(farmerBefore) && farmerBefore.drinkingWater==1);
+        assert(!farmerBefore.hasCropSeed && farmerBefore.cropPlot.stage==Stage::Sprouting);
+
+        w->m_PlayerLockers[locker][ItemArt::Seed]=1;
+        const auto path=SaveFixturePath();
+        assert(w->SaveGame(path));
+        w=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(w && w->m_PlayerLockers.at(locker)[ItemArt::Seed]==1);
+        auto& plot=w->m_Facilities[field].playerCropPlot;
+        auto& npc=w->m_Residents[farmer];
+        assert(plot.stage==Stage::Sprouting && plot.readyAt==sproutedAt);
+        assert(w->m_Facilities[field].seedCacheTaken && npc.cropPlot.stage==Stage::Sprouting);
+        w->m_WorldSeconds=sproutedAt-.25f;
+        w->UseSite();
+        assert(w->NextCropAction(plot)==Action::Wait);
+        w->m_WorldSeconds=sproutedAt+12.f*rule.renewal;
+        w->UseSite();
+        assert(w->NextCropAction(plot)==Action::Water && w->m_Resources[ItemArt::Crop]==0);
+        npc.drinkingWater=2;
+        placeFarmer();
+        assert(w->UpdateResidentFarm(npc) && npc.cropPlot.stage==Stage::Growing && npc.drinkingWater==1);
+        w->m_Resources[ItemArt::Water]=1;
+        w->UseSite();
+        assert(plot.stage==Stage::Growing && !w->m_Resources[ItemArt::Water]);
+        const float harvestAt=plot.readyAt;
+        w->m_WorldSeconds=harvestAt;
+        w->m_Resources[ItemArt::Wood]=120-rule.amount;
+        w->UseSite();
+        assert(w->NextCropAction(plot)==Action::Harvest && !w->m_Resources[ItemArt::Crop] &&
+            !w->m_Resources[ItemArt::Seed]);
+        --w->m_Resources[ItemArt::Wood];
+        w->UseSite();
+        assert(plot.stage==Stage::Empty && w->m_Resources[ItemArt::Crop]==rule.amount &&
+            w->m_Resources[ItemArt::Seed]==1 && w->ResourceLoad()==120);
+        w->UseSite();
+        assert(w->m_Resources[ItemArt::Crop]==rule.amount && w->m_Resources[ItemArt::Seed]==1);
+        placeFarmer();
+        assert(w->UpdateResidentFarm(npc) && npc.cropPlot.stage==Stage::Empty && npc.hasCropSeed);
+        assert(npc.belongings[ItemArt::Crop]==foodBefore+rule.amount && w->m_Resources[ItemArt::Crop]==rule.amount);
+
+        const auto home=w->WorkAccess(npc.home);
+        for(size_t i=0;i<w->m_Residents.size();++i) {
+            auto& other=w->m_Residents[i];
+            if(int(i)==farmer) continue;
+            other.worldX=float(home[0])+100.f;
+            other.worldY=float(home[1])+100.f;
+        }
+        npc.worldX=w->m_PlayerX=float(home[0]);
+        npc.worldY=w->m_PlayerY=float(home[1]);
+        w->m_SceneGraph.FindActor(w->m_ResidentActors[farmer])->SetPosition(npc.worldX,npc.worldY);
+        w->m_SceneGraph.Cull(npc.worldX,npc.worldY,16,1);
+        assert(w->FindNearbyResident()==farmer);
+        const auto beforeTrade=w->m_Resources;
+        npc.relationship=-1;
+        npc.meals=2;
+        w->UseSite();
+        assert(w->m_Resources==beforeTrade && npc.meals==2);
+        npc.relationship=0;
+        npc.meals=1;
+        w->UseSite();
+        assert(w->m_Resources==beforeTrade && npc.meals==1);
+        npc.meals=2;
+        npc.machineRecovery=1.f;
+        w->UseSite();
+        assert(w->m_Resources==beforeTrade && npc.meals==2);
+        npc.machineRecovery=0.f;
+        w->UseSite();
+        assert(w->ResourceLoad()==120 && w->m_Resources[ItemArt::Crop]==rule.amount-1 &&
+            w->m_Resources[ItemArt::Ration]==1 && npc.meals==1 &&
+            npc.belongings[ItemArt::Crop]==foodBefore+rule.amount+1);
+
+        // A second cycle uses the harvested seed and never refills the starter cache.
+        placePlayerAtField();
+        w->m_Resources[ItemArt::Wood]=0;
+        w->m_Resources[ItemArt::RawWater]=2;
+        w->UseSite();
+        assert(plot.stage==Stage::Sprouting && !w->m_Resources[ItemArt::Seed]);
+        w->m_WorldSeconds=plot.readyAt;
+        w->UseSite();
+        assert(plot.stage==Stage::Growing && !w->m_Resources[ItemArt::RawWater]);
+        w->m_WorldSeconds=plot.readyAt;
+        w->UseSite();
+        assert(plot.stage==Stage::Empty && w->m_Resources[ItemArt::Crop]==2*rule.amount-1 &&
+            w->m_Resources[ItemArt::Seed]==1);
+
+        assert(w->SaveGame(path));
+        WriteOlderSave(path,30);
+        auto older=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(older && older->m_Resources[ItemArt::Ration]==1 && older->m_Resources[ItemArt::Seed]==0 &&
+            older->m_Facilities[field].playerCropPlot.stage==Stage::Empty &&
+            !older->m_Facilities[field].seedCacheTaken && !older->m_Residents[farmer].hasCropSeed);
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: two-stage irrigated farming, resident ownership, bag capacity, neutral barter and v30/v31 saves\n";
+    }
+
     static void CheckFoodProduction(uint32_t seed=20260915u)
     {
         PrototypeWorld w(nullptr,1280,720,seed);
@@ -1724,7 +1885,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-30 ")==0);
+        assert(header.find("REASCEND-31 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -2897,6 +3058,9 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckResidentLife();
         return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--farming-trade")==0) {
+        WorldExplorationTests::CheckFarmingAndTrade();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--resident-threat")==0) {
         WorldExplorationTests::CheckResidentWorkInterruption();return 0;
     }
@@ -2960,13 +3124,14 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --farming-trade | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
     WorldExplorationTests::CheckLayoutSave();
     WorldExplorationTests::CheckPoweredWorkshop(20260915,true);
     WorldExplorationTests::CheckPoweredWorkshop(42,false);
+    WorldExplorationTests::CheckFarmingAndTrade();
     WorldExplorationTests::CheckFoodProduction();
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();

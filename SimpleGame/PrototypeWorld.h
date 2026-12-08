@@ -52,6 +52,7 @@ public:
     bool IsSleeping() const { return m_Sleeping; }
     bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
+    void UseSite();
 	void ShareKnowledge();
 	void PioneerKnowledge();
 	void ShowVillage();
@@ -103,7 +104,8 @@ public:
 
 private:
 	template<class Archive> bool ArchiveProgress(Archive& archive);
-    template<class Archive> bool ArchiveLootInventory(Archive& archive);
+    template<class Archive> bool ArchiveInventoryRange(Archive& archive,int first,int last);
+    template<class Archive> bool ArchiveFarming(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -121,6 +123,9 @@ private:
     };
 	using WalkTile=std::array<int,2>;
     enum class ResidentRest { Awake, Returning, Entering, Sleeping };
+    enum class CropStage { Empty, Sprouting, Growing };
+    enum class CropAction { Plant, Wait, Water, Harvest };
+    struct CropPlot { CropStage stage=CropStage::Empty; float readyAt=0.f; };
 	struct ResidentNpc
 	{
 		float worldX;
@@ -144,6 +149,8 @@ private:
         int supplySite=-1, supplyItem=-1;
         std::array<float,17> supplyRetryAt{};
         int home=-1, field=-1, foodSupply=-1, meals=0, personalCrates=0, pantry=0;
+        CropPlot cropPlot;
+        bool hasCropSeed=false;
         static constexpr float MealHunger=DayLighting::SecondsPerDay/2.f;
         float hunger=0.f;
         int mealsToday=0;
@@ -280,6 +287,8 @@ private:
 		int crateCount=0, storedCrops=0;
         bool bedrockMined=false;
         bool formerMarket=false;
+        CropPlot playerCropPlot;
+        bool seedCacheTaken=false;
         const char* annexRecord=nullptr;
         const char* ResearchMaterial() const {
             if(annexRecord) return annexRecord;
@@ -294,7 +303,7 @@ private:
     void TakeHarvest(HarvestStock& site,const ResourceRule& rule,int amount);
 	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
-	using PlayerInventory=std::array<int,ItemArt::Chip+1>;
+	using PlayerInventory=std::array<int,ItemArt::Seed+1>;
 	PlayerInventory m_Resources{};
 	std::array<std::array<int,17>,29> m_DistrictStores{};
     int WorkshopDistrict() const;
@@ -372,6 +381,12 @@ private:
     bool TryShareResidentMeal(int requester);
     bool CanShareResidentMeal(int requester,int donor) const;
     bool UpdateFoodWork(ResidentNpc& npc);
+    bool UpdateResidentFarm(ResidentNpc& npc);
+    CropAction NextCropAction(const CropPlot& plot) const;
+    void WaterCropPlot(CropPlot& plot,const ResourceRule& rule);
+    std::string CropPlotStatus(const CropPlot& plot) const;
+    bool TendPlayerCrop();
+    void BarterCrop(int resident);
     bool UpdateResidentWater(ResidentNpc& npc);
     bool ObtainResidentMaterial(ResidentNpc& npc,int item,int needed);
     bool GatherResidentSupply(ResidentNpc& npc,int item);

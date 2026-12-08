@@ -68,7 +68,7 @@ constexpr Shortcut kNearbyActions[] = {
 };
 constexpr Shortcut kSurvivalActions[] = {
     {L"배낭", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
-    {L"수면 · 기상", GLFW_KEY_R, GLFW_MOD_SHIFT}, {L"급수 펌프 · 정수", GLFW_KEY_ENTER},
+    {L"수면 · 기상", GLFW_KEY_R, GLFW_MOD_SHIFT}, {L"시설 사용 · 작물 교환", GLFW_KEY_ENTER},
     {L"물품 보관 · 회수", GLFW_KEY_V}, {L"작물 상자 이용", GLFW_KEY_J, GLFW_MOD_SHIFT},
 };
 constexpr Shortcut kWorkshopActions[] = {
@@ -557,7 +557,7 @@ void RunGameShortcut(int key, int mods)
     if(g_World->BagOpen() && key==GLFW_KEY_5) {g_World->ToggleBackpack();return;}
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
-	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
+	if (key == GLFW_KEY_ENTER) g_World->UseSite();
     if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();
     if (key == GLFW_KEY_L) {
         if(mods & GLFW_MOD_SHIFT) g_World->SelectProductionCrate();

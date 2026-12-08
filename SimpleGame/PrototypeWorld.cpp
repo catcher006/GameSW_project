@@ -387,7 +387,8 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i)
             (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,1) ||
                 ObtainResidentMaterial(npc,ItemArt::MachinePart,1)));
         const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
-        if(!gathering && (!provision || !UpdateFoodWork(npc)) && !StoreResidentSurplus(npc,poweredOrder)) {
+        if(!gathering && (!provision || !UpdateFoodWork(npc)) && !UpdateResidentFarm(npc) &&
+           !StoreResidentSurplus(npc,poweredOrder)) {
             const int destination=int(i)==shop.worker && shop.site>=0?shop.site:npc.home;
             if(AtWorkStation(npc,destination)) {
                 npc.goalX=npc.worldX;
@@ -657,6 +658,45 @@ void PrototypeWorld::ExchangeCrop(bool request)
         --m_Resources[5]; ++npc.belongings[5];
     }
     ShowVillage();
+}
+
+void PrototypeWorld::UseSite()
+{
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
+    if(TendPlayerCrop()) return;
+    if(!NearWaterPoint() && InteractionSiteType()!=WorldContent::TypeId(WorldContent::FacilityType::IntegratedWaterFacility)) {
+        const int resident=FindNearbyResident();
+        if(resident>=0) { BarterCrop(resident); return; }
+    }
+    ServiceWaterPump();
+}
+
+void PrototypeWorld::BarterCrop(int resident)
+{
+    auto& npc=m_Residents[resident];
+    if(npc.relationship<0 || npc.rest!=ResidentRest::Awake || npc.threatWait>0.f || npc.machineRecovery>0.f) {
+        SetDialogue("[작물 교환] 주민이 지금은 교환할 수 없습니다.");
+        return;
+    }
+    if(m_Resources[ItemArt::Crop]<=0) {
+        SetDialogue("[작물 교환] 교환할 작물이 배낭에 없습니다.");
+        return;
+    }
+    if(npc.belongings[ItemArt::Crop]>=kResidentStorageLimit) {
+        SetDialogue("[작물 교환] 주민에게 작물을 더 받을 공간이 없습니다.");
+        return;
+    }
+    if(npc.meals<2) {
+        SetDialogue("[작물 교환] 주민에게 교환할 여분 보존식이 없습니다.");
+        return;
+    }
+    // The offered crop replaces one meal in the resident's own inventory.
+    --m_Resources[ItemArt::Crop];
+    ++m_Resources[ItemArt::Ration];
+    --npc.meals;
+    ++npc.belongings[ItemArt::Crop];
+    SetDialogue("[작물 교환] 내 작물 1개를 건네고 주민의 보존 식량 1개를 받았습니다.");
+    m_FeedbackItem=ItemArt::Ration;
 }
 
 void PrototypeWorld::ToggleSleep()
