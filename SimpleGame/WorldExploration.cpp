@@ -2128,10 +2128,11 @@ void PrototypeWorld::GatherResource()
     if(available<=0) { SetDialogue("[채집]"+ResourceStatus(stock,rule)); return; }
     const int amount=(std::min)(available,120-ResourceLoad());
     if(amount<=0) { SetDialogue("[배낭] 120개 한도에 도달했습니다. 제작·정비공방이나 물류창고에서 V로 보관하세요."); return; }
-    if(m_Stamina<2.f) { SetDialogue("[채집] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
+    const float effort=PhysicalEffort(2.f);
+    if(m_Stamina<effort) { SetDialogue("[채집] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
     m_Resources[rule.item]+=amount;
     TakeHarvest(stock,rule,amount);
-    m_Stamina-=2.f;
+    m_Stamina-=effort;
     m_GatherReadyAt=m_WorldSeconds+1.f;
     SetDialogue("[채집 완료] "+std::string(kResourceNames[rule.item])+" +"+std::to_string(amount)+
         "\n"+(parcel?BuildingAddress(*parcel):FacilityAddress(m_Facilities[index]))+"\n배낭 "+std::to_string(ResourceLoad())+"/120 · B 목록"+ResourceStatus(stock,rule)+
@@ -2161,7 +2162,8 @@ void PrototypeWorld::ShowResources()
         case ItemArt::Medkit: action=L"치료";break;
         case ItemArt::Upgrade: action=L"강화";break;
         case ItemArt::Chip: action=L"분석";break;
-        case ItemArt::Herb: case ItemArt::MedicalSupplies: action=L"치료";break;
+        case ItemArt::Herb: action=L"치료";break;
+        case ItemArt::MedicalSupplies: action=m_Bleeding?L"지혈":L"치료";break;
         case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
         case ItemArt::Wood: action=L"공방에서 상자 제작";break;
         case ItemArt::Stone: action=L"공방에서 채굴 도구 제작";break;
@@ -2188,7 +2190,7 @@ void PrototypeWorld::UseLootSupply(int item)
 {
     if((item==ItemArt::Water && m_Thirst>=99.f) ||
        (item==ItemArt::Ration && m_Satiety>=99.f && m_Stamina>=100.f) ||
-       (item==ItemArt::Medkit && m_Health>=100.f)) {
+       (item==ItemArt::Medkit && m_Health>=100.f && (m_Bleeding || m_WoundRestRemaining<=0.f))) {
         m_DialogueText=L"지금은 충분히 회복했습니다.";
         return;
     }
@@ -2205,6 +2207,7 @@ void PrototypeWorld::UseLootSupply(int item)
         break;
     case ItemArt::Medkit:
         m_Health=fminf(100.f,m_Health+42.f);
+        if(!m_Bleeding) m_WoundRestRemaining=0.f;
         AddSurvivalExperience(12.f);
         break;
     case ItemArt::Upgrade:
@@ -2222,7 +2225,7 @@ void PrototypeWorld::UseLootSupply(int item)
 
 void PrototypeWorld::UseBagSlot(int slot)
 {
-    if(!m_BagOpen || BackpackBusy() || m_Sleeping || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
+    if(IsIncapacitated() || !m_BagOpen || BackpackBusy() || m_Sleeping || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
     if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
@@ -2238,7 +2241,17 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::Crop: case ItemArt::Fish: EatCrop(i);return;
     case ItemArt::Water: case ItemArt::Ration: case ItemArt::Medkit: case ItemArt::Upgrade: case ItemArt::Chip:
         UseLootSupply(i);return;
-    case ItemArt::Herb: case ItemArt::MedicalSupplies:
+    case ItemArt::MedicalSupplies:
+        if(m_Bleeding) {
+            --m_Resources[i];
+            m_Bleeding=false;
+            SetDialogue("[지혈] 의료 소모품 1개를 사용했습니다. 실내에서 쉬면 상처가 회복됩니다.");
+            m_FeedbackItem=i;
+            return;
+        }
+        // When the player is not bleeding, medical supplies retain their basic healing use.
+        // Fall through to basic treatment.
+    case ItemArt::Herb:
         if(m_Health>=100.f) {SetDialogue("체력이 충분합니다.");return;}
         --m_Resources[i];m_Health=fminf(100.f,m_Health+(i==ItemArt::Herb?10.f:25.f));
         SetDialogue("[치료] "+std::string(kResourceNames[i])+" 1개를 사용했습니다.");m_FeedbackItem=i;return;
@@ -2428,10 +2441,11 @@ void PrototypeWorld::DrillBedrock()
     const int amount=ResourceFor(site.type).amount;
     if(120-ResourceLoad()<amount) { SetDialogue("[암반 채굴] 광석을 담을 배낭 공간이 부족합니다."); return; }
     if(m_WorldSeconds<m_GatherReadyAt) return;
-    if(m_Stamina<2.f) { SetDialogue("[암반 채굴] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
+    const float effort=PhysicalEffort(2.f);
+    if(m_Stamina<effort) { SetDialogue("[암반 채굴] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
     m_Resources[Ore]+=amount;
     site.bedrockMined=true;
-    m_Stamina-=2.f;
+    m_Stamina-=effort;
     m_GatherReadyAt=m_WorldSeconds+1.f;
     SetDialogue("[암반 채굴] 착암기로 단단한 암반을 뚫어 광석 "+std::to_string(amount)+"개를 회수했습니다.");
 }
@@ -2532,13 +2546,13 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     };
     // Commit the warning and strike to one target; losing sight cancels that attack.
     if(guard.state==GuardState::Windup) {
-        if(guard.target==PlayerTarget && m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
+        if(guard.target==PlayerTarget && m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
         if(guard.target>=0) {
             const auto& npc=m_Residents[guard.target];
             if(npc.interior.model<0) consider(guard.target,npc.worldX,npc.worldY);
         }
     } else {
-        if(m_Interior.model<0) consider(PlayerTarget,m_PlayerX,m_PlayerY);
+        if(m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
         for(int i:m_GuardCandidates[GuardStrip(guard.patrol?pos[0]:float(home[0]))]) {
             const auto& npc=m_Residents[i];
             if(npc.interior.model<0 && npc.machineRecovery<=0.f) consider(i,npc.worldX,npc.worldY);
@@ -2571,8 +2585,12 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     if(guard.state==GuardState::Windup) {
         if(distance<=reach) {
             if(selected==PlayerTarget) {
-                m_Health=fmaxf(0.f,m_Health-8.f);
-                SetDialogue("[부상] 경비 로봇에 맞았습니다. 물자를 챙겨 물러나세요.");
+                m_WoundRestRemaining=kWoundRestSeconds;
+                m_Bleeding=true;
+                m_Sleeping=false;
+                ApplyPlayerDamage(8.f);
+                if(!IsIncapacitated())
+                    SetDialogue("[부상] 출혈이 시작됐습니다. 안전한 곳에서 의료 소모품으로 지혈하세요.");
             } else {
                 auto& resident=m_Residents[selected];
                 resident.machineRecovery=8.f;

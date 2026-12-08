@@ -536,6 +536,7 @@ void RunGameShortcut(int key, int mods)
 		return;
 	}
 
+    if(g_World->IsIncapacitated() && key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
 	if(key==GLFW_KEY_R && (mods & GLFW_MOD_SHIFT)) {g_World->ToggleSleep();return;}
     if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if(g_World->BackpackBusy() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;

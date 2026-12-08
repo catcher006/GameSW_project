@@ -323,15 +323,36 @@ void PrototypeWorld::FinishResidentWork(ResidentNpc& npc)
     }
 }
 
+float PrototypeWorld::PhysicalEffort(float base) const
+{
+    return m_Thirst<kLowNeed?base*1.5f:base;
+}
+
+void PrototypeWorld::ApplyPlayerDamage(float amount)
+{
+    if(IsIncapacitated()) return;
+    m_Health=fmaxf(0.f,m_Health-amount);
+    if(!IsIncapacitated()) return;
+
+    m_Sleeping=false;
+    m_PlayerVelocity={};
+    m_BackpackState=BackpackOnGround()?BackpackState::Grounded:BackpackState::Worn;
+    m_BackpackAction=BackpackEquipped()?0.f:1.f;
+    m_BackpackSettle=0.f;
+    SetDialogue("[행동불능] 체력이 바닥났습니다. F9로 저장한 월드를 불러오거나 새 게임을 시작하세요.");
+}
+
 void PrototypeWorld::Update(float deltaTime)
 {
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
     AdvanceDoors(motionDt);
+    if(m_Bleeding) ApplyPlayerDamage(kBleedingPerSecond*motionDt);
+    const bool incapacitated=IsIncapacitated();
     const bool handlingBackpack=BackpackBusy();
     const auto previousMotion=m_PlayerMotion;
     const float previousPoseSpeed=m_PlayerPoseSpeed;
     const float oldX=m_PlayerX,oldY=m_PlayerY;
-    float actualDistance=UpdateBackpack(motionDt);
+    float actualDistance=incapacitated?0.f:UpdateBackpack(motionDt);
     float targetYaw=m_PlayerYaw;
     const float previousDay=DayLighting::WorldDay(m_WorldSeconds);
 	m_WorldSeconds += motionDt;
@@ -346,14 +367,16 @@ void PrototypeWorld::Update(float deltaTime)
 
 	if (m_MoveDown) screenMoveY -= 1.f;
     const float inputLength=std::hypot(screenMoveX,screenMoveY);
-    const bool hasMovementInput=!handlingBackpack && inputLength>0.f;
-    if(handlingBackpack) {
+    const bool hasMovementInput=!incapacitated && !handlingBackpack && inputLength>0.f;
+    if(incapacitated || handlingBackpack) {
         m_PlayerVelocity={};
     } else if(hasMovementInput || m_PlayerVelocity.Speed()>0.f) {
         PlayerMotion::GroundVelocity target;
         if(hasMovementInput) {
             // Convert screen-relative input to a direction on the ground plane.
-            const float scale=(m_RunHeld?PlayerMotion::RunSpeed:kPlayerSpeed)*.70710678f/inputLength;
+            const bool sprint=m_RunHeld && m_Stamina>18.f && m_Satiety>=kLowNeed &&
+                m_Thirst>=kLowNeed && m_Fatigue<=kHighFatigue;
+            const float scale=(sprint?PlayerMotion::RunSpeed:kPlayerSpeed)*.70710678f/inputLength;
             target={(screenMoveX+screenMoveY)*scale,(screenMoveY-screenMoveX)*scale};
         }
         const auto step=PlayerMotion::ApproachVelocity(m_PlayerVelocity,target,motionDt,
@@ -375,16 +398,27 @@ void PrototypeWorld::Update(float deltaTime)
     }
     m_PlayerMoving=actualDistance>.0001f;
     if(hasMovementInput || m_PlayerMoving) m_Sleeping=false;
-    m_Satiety=fmaxf(0.f,m_Satiety-motionDt*(m_PlayerMoving?.09f:.05f));
-    m_Fatigue=UpdateHumanFatigue(m_Fatigue,motionDt,m_PlayerMoving,m_Sleeping);
-    if(m_Sleeping && m_Fatigue<=0.f) {m_Sleeping=false;SetDialogue("[수면] 충분히 쉬었습니다.");}
+    if(!incapacitated) {
+        m_Satiety=fmaxf(0.f,m_Satiety-motionDt*(m_PlayerMoving?.09f:.05f));
+        m_Thirst=fmaxf(0.f,m_Thirst-motionDt*kHydrationLoss);
+        m_Fatigue=UpdateHumanFatigue(m_Fatigue,motionDt,m_PlayerMoving,m_Sleeping);
+        if(m_Sleeping && !m_Bleeding) {
+            m_WoundRestRemaining=fmaxf(0.f,m_WoundRestRemaining-motionDt);
+            m_Health=fminf(100.f,m_Health+motionDt*kSleepHealingPerSecond);
+            if(m_Fatigue<=0.f && m_WoundRestRemaining<=0.f) {
+                m_Sleeping=false;
+                SetDialogue("[수면] 충분히 쉬었습니다.");
+            }
+        }
+    }
 
     if(m_PlayerMoving) {
         const float dx=m_PlayerX-oldX,dy=m_PlayerY-oldY;
         m_PlayerFacing=PlayerMotion::Direction(dx-dy,dx+dy);
         targetYaw=PlayerMotion::Heading(dx-dy,dx+dy);
         if(!handlingBackpack) {
-            m_Stamina=fmaxf(18.f,m_Stamina-actualDistance*(m_PlayerVelocity.Speed()>kPlayerSpeed+PlayerMotion::StopSpeed?.66f:.22f));
+            const float effort=PhysicalEffort(m_PlayerVelocity.Speed()>kPlayerSpeed+PlayerMotion::StopSpeed?.66f:.22f);
+            m_Stamina=fmaxf(fminf(m_Stamina,18.f),m_Stamina-actualDistance*effort);
             m_ExerciseDistance+=actualDistance;
             if(m_ExerciseDistance>=24.f) {
                 m_ExerciseDistance=0.f;
@@ -394,8 +428,14 @@ void PrototypeWorld::Update(float deltaTime)
     } else if(hasMovementInput) {
         m_PlayerFacing=PlayerMotion::Direction(screenMoveX,screenMoveY);
         targetYaw=PlayerMotion::Heading(screenMoveX,screenMoveY);
-    } else if(!handlingBackpack) {
-        m_Stamina=fminf(100.f,m_Stamina+motionDt*7.f*(m_Satiety<20.f?.45f:1.f)*(m_Thirst<20.f?.5f:1.f)*(m_Fatigue>75.f?.5f:1.f));
+    } else if(!incapacitated && !handlingBackpack) {
+        const bool fatigued=m_Fatigue>kHighFatigue;
+        const float cap=fatigued?kFatiguedStaminaCap:100.f;
+        if(m_Stamina<cap) {
+            const float recovery=7.f*(m_Satiety<kLowNeed?.45f:1.f)*(m_Thirst<kLowNeed?.5f:1.f)*
+                (fatigued?.5f:1.f)*(m_WoundRestRemaining>0.f?.5f:1.f);
+            m_Stamina=fminf(cap,m_Stamina+motionDt*recovery);
+        }
     }
     IndexGuardCandidates();
     for(auto& guard:m_Guards) {
@@ -536,12 +576,11 @@ void PrototypeWorld::Update(float deltaTime)
 	if (m_Weapons.FinishReload(deltaTime))
 		SetDialogue("[장전 완료] 전투 경험치가 높을수록 장전 시간이 짧아집니다.");
 
-	m_Thirst = fmaxf(0.f, m_Thirst - deltaTime * kHydrationLoss);
-
 }
 
 void PrototypeWorld::Interact(bool conversationOnly,bool includeNearbyLoot)
 {
+    if(IsIncapacitated()) return;
     if(!conversationOnly && NearWaterPoint()) {QuickCollect();return;}
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
@@ -609,7 +648,9 @@ void PrototypeWorld::ExchangeCrop(bool request)
 
 void PrototypeWorld::ToggleSleep()
 {
+    if(IsIncapacitated()) return;
     if(m_Sleeping) {m_Sleeping=false; SetDialogue("[수면] 잠에서 깼습니다.");return;}
+    if(m_Bleeding) {SetDialogue("[수면] 먼저 배낭의 의료 소모품으로 지혈하세요.");return;}
     if(m_Interior.model<0) {SetDialogue("[수면] 실내에 들어가서 잠을 청하세요.");return;}
     if(HomeResident(CurrentWorkSite())>=0) {SetDialogue("[수면] 거주자가 있는 집입니다. 빈 건물을 찾으세요.");return;}
     m_Sleeping=true;
@@ -619,6 +660,7 @@ void PrototypeWorld::ToggleSleep()
 
 void PrototypeWorld::EatCrop(int food)
 {
+    if(IsIncapacitated()) return;
     if((food!=ItemArt::Crop && food!=ItemArt::Fish) || !m_Resources[food]) {SetDialogue("[식사] 배낭에 먹을 식량이 없습니다.");return;}
     if(m_Satiety>=99.f && m_Stamina>=100.f && m_Health>=100.f) {SetDialogue("[식사] 지금은 충분히 회복했습니다.");return;}
     --m_Resources[food];
@@ -734,7 +776,7 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 }
 void PrototypeWorld::InteractAt(float screenX,float screenY)
 {
-    if(m_Sleeping || BackpackBusy() || m_BagOpen) return;
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy() || m_BagOpen) return;
     int picked=-1;
     float best=(std::numeric_limits<float>::max)();
     if(m_Interior.model<0) {
@@ -768,7 +810,7 @@ void PrototypeWorld::InteractAt(float screenX,float screenY)
 
 void PrototypeWorld::QuickCollect(bool includeNearbyLoot)
 {
-    if(BackpackBusy() || TryPickUpBackpack()) return;
+    if(IsIncapacitated() || BackpackBusy() || TryPickUpBackpack()) return;
     if(NearWaterPoint()) {
         m_WaterInspected=true;
         Pickup();
@@ -871,7 +913,7 @@ bool PrototypeWorld::TryPickUpBackpack()
 
 void PrototypeWorld::ToggleBackpack()
 {
-    if(!m_BagOpen || BackpackBusy()) return;
+    if(IsIncapacitated() || !m_BagOpen || BackpackBusy()) return;
     if(BackpackEquipped()) {
         if(!FindBackpackPlacement()) {
             SetDialogue("[배낭] 내려놓을 수 있는 평평한 공간으로 이동하세요.");
@@ -944,6 +986,7 @@ float PrototypeWorld::UpdateBackpack(float dt)
 
 void PrototypeWorld::Pickup()
 {
+    if(IsIncapacitated()) return;
     if(NearWaterPoint()) {
         if(!m_WaterInspected) { SetDialogue("[식수 탱크] Q로 식수 표지와 저장량을 먼저 확인하세요."); return; }
         if(m_WaterServings==0) { SetDialogue("[식수 탱크] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
@@ -1016,13 +1059,14 @@ void PrototypeWorld::CollectGroundLoot(int index)
 void PrototypeWorld::MeleeAttack()
 {
 	const int guard=NearestGuard(2.8f);
-	if (!m_Weapons.hasKnife || m_Stamina < 14.f || guard<0)
+	const float effort=PhysicalEffort(14.f);
+	if (!m_Weapons.hasKnife || m_Stamina < effort || guard<0)
 	{
 		SetDialogue("[전투] 칼을 준비하고 시야 안의 경비 기계에 접근하세요.");
 		return;
 	}
 
-	m_Stamina -= 14.f;
+	m_Stamina -= effort;
 	InterruptGuard(guard,24.f + m_Weapons.upgradeLevel * 7.f);
 }
 

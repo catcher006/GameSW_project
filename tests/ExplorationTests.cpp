@@ -58,10 +58,11 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version>=27?loot:version==26?backpack:payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":
-            version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
+        const auto end=version>=28?survival:version==27?loot:version==26?backpack:
+            payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
             loot==std::string::npos?loot:loot-backpack):std::string{};
@@ -1481,7 +1482,12 @@ struct WorldExplorationTests
                 }
                 waitForWindup();
                 for(int i=0;i<14;++i) w.Update(.1f);
-                assert(w.m_Health==health-8 && w.m_Resources[5]==2);
+                assert(w.m_Bleeding && w.m_Health<=health-8 && w.m_Health>health-9 && w.m_Resources[5]==2);
+                const float healthAfterStrike=w.m_Health, timeAfterStrike=w.m_WorldSeconds;
+                const auto noFurtherStrike=[&] {
+                    const float bleedLoss=(w.m_WorldSeconds-timeAfterStrike)*PrototypeWorld::kBleedingPerSecond;
+                    return std::abs(w.m_Health-(healthAfterStrike-bleedLoss))<.05f;
+                };
                 waitForWindup();
                 assert(w.m_Guards.front().target==PrototypeWorld::PlayerTarget);
                 // The return trail can lead straight toward the guard. Pick a clear
@@ -1501,11 +1507,11 @@ struct WorldExplorationTests
                 assert(bestDistance>.85f);
                 WalkTile(w,escape,true);
                 for(int tick=0;tick<15 && w.m_Guards.front().state==State::Windup;++tick) w.Update(.1f);
-                assert(w.m_Health==health-8 && w.m_Guards.front().state!=State::Windup);
+                assert(noFurtherStrike() && w.m_Guards.front().state!=State::Windup);
                 WalkTile(w,field,true);
                 for(size_t step=1;step<w.m_FieldPath.size();++step)
                     WalkTile(w,w.m_FieldPath[w.m_FieldPath.size()-1-step],step<=3);
-                assert(w.m_Health==health-8 && w.m_Guards.front().target!=PrototypeWorld::PlayerTarget);
+                assert(noFurtherStrike() && w.m_Guards.front().target!=PrototypeWorld::PlayerTarget);
                 assert(std::hypot(w.m_PlayerX-w.m_StartX,w.m_PlayerY-w.m_StartY)<.003f);
                 std::cout<<"PASS supply trip seed "<<seed<<": drank at tank, gathered 2 crops, blocked strike, "
                          <<"evaded next armed strike on retreat, returned to village with crops"<<std::endl;
@@ -1717,7 +1723,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-28 ")==0);
+        assert(header.find("REASCEND-29 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -1900,6 +1906,98 @@ struct WorldExplorationTests
         assert(world && world->m_Residents[worker].hydration==100.f &&
             world->m_Residents[worker].homeSupplies[ItemArt::Scrap]==0);
         std::cout<<"PASS: neighborhood water, shared stock and refill, wood, parts, household reserves and v24/v25/v26 saves\n";
+    }
+
+    static void CheckPlayerSurvival()
+    {
+        using State=PrototypeWorld::GuardState;
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        auto& w=*world;
+        const auto start=w.m_FieldPath.front();
+        const auto movement=[&](float food,float water,float fatigue,float stamina) {
+            w.m_PlayerX=float(start[0]);w.m_PlayerY=float(start[1]);
+            w.m_PlayerVelocity={};
+            w.m_Satiety=food;w.m_Thirst=water;w.m_Fatigue=fatigue;w.m_Stamina=stamina;
+            w.SetMoveKey(1,true);w.SetRunKey(true);
+            w.Update(.2f);
+            w.SetMoveKey(1,false);w.SetRunKey(false);
+            return w.m_PlayerVelocity.Speed();
+        };
+        assert(movement(70.f,70.f,10.f,100.f)>PlayerMotion::WalkSpeed+.2f);
+        assert(movement(10.f,70.f,10.f,100.f)<=PlayerMotion::WalkSpeed+.001f);
+        assert(movement(70.f,10.f,10.f,100.f)<=PlayerMotion::WalkSpeed+.001f);
+        assert(movement(70.f,70.f,85.f,100.f)<=PlayerMotion::WalkSpeed+.001f);
+        assert(movement(70.f,70.f,10.f,0.f)<=PlayerMotion::WalkSpeed+.001f && w.m_Stamina==0.f);
+        w.m_PlayerVelocity={};
+        w.m_Fatigue=85.f;w.m_Stamina=59.9f;
+        w.Update(.25f);
+        assert(w.m_Stamina==PrototypeWorld::kFatiguedStaminaCap);
+        assert(w.PhysicalEffort(2.f)==2.f);
+        w.m_Thirst=10.f;
+        assert(w.PhysicalEffort(2.f)>2.f);
+
+        auto& guard=w.m_Guards.front();
+        const auto guardPos=guard.Position();
+        w.m_PlayerX=guardPos[0];w.m_PlayerY=guardPos[1];
+        w.m_Health=100.f;
+        guard.target=PrototypeWorld::PlayerTarget;
+        guard.state=State::Windup;guard.timer=.2f;
+        w.UpdateSupplyGuard(guard,.25f);
+        assert(w.m_Health==92.f && w.m_Bleeding && w.m_WoundRestRemaining==PrototypeWorld::kWoundRestSeconds);
+
+        const auto& shop=w.m_Facilities[w.m_LocalWorkshop];
+        w.m_Interior={ModularBuildings::ForFacility(shop.type),shop.x,shop.y,0,-1,w.m_LocalWorkshop,true};
+        w.m_PlayerX=float(shop.x);w.m_PlayerY=float(shop.y);
+        w.m_PlayerUsesBuildingSurface=true;
+        w.ToggleSleep();
+        assert(!w.IsSleeping());
+        w.Update(.25f);
+        assert(w.m_Health<92.f && w.m_Bleeding);
+        w.m_Resources[ItemArt::MedicalSupplies]=1;
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path));
+        auto restored=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_Bleeding && restored->m_Health==w.m_Health &&
+            restored->m_WoundRestRemaining==w.m_WoundRestRemaining);
+
+        const float bleedingHealth=restored->m_Health;
+        restored->ShowResources();
+        assert(restored->BagItems().front().item==ItemArt::MedicalSupplies);
+        restored->UseBagSlot(0);
+        assert(!restored->m_Bleeding && restored->m_Resources[ItemArt::MedicalSupplies]==0 &&
+            restored->m_Health==bleedingHealth && restored->m_WoundRestRemaining>0.f);
+        restored->Update(.25f);
+        assert(restored->m_Health==bleedingHealth);
+        restored->m_Fatigue=12.f;
+        restored->ToggleSleep();
+        assert(restored->IsSleeping());
+        restored->Update(.25f);
+        assert(restored->m_Health>bleedingHealth && restored->m_Fatigue<12.f &&
+            restored->m_WoundRestRemaining==PrototypeWorld::kWoundRestSeconds-.25f);
+        assert(restored->SaveGame(path));
+        auto sleeping=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(sleeping && sleeping->IsSleeping() && sleeping->m_WoundRestRemaining==restored->m_WoundRestRemaining);
+        for(int i=0;i<200 && sleeping->IsSleeping();++i) sleeping->Update(.25f);
+        assert(!sleeping->IsSleeping() && sleeping->m_Fatigue==0.f && sleeping->m_WoundRestRemaining==0.f);
+
+        WriteOlderSave(path,28);
+        auto earlier=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(earlier && !earlier->m_Bleeding && earlier->m_WoundRestRemaining==0.f);
+        DeleteFileW(path.c_str());
+
+        w.m_Health=.01f;
+        w.m_Resources[ItemArt::Water]=1;
+        const float x=w.m_PlayerX,y=w.m_PlayerY,thirst=w.m_Thirst;
+        w.SetMoveKey(1,true);w.SetRunKey(true);
+        w.Update(.25f);
+        assert(w.IsIncapacitated() && w.m_PlayerX==x && w.m_PlayerY==y);
+        w.ShowResources();
+        assert(w.BagItems()[0].item==ItemArt::MedicalSupplies && w.BagItems()[1].item==ItemArt::Water);
+        w.UseBagSlot(0);
+        w.UseBagSlot(1);
+        assert(w.m_Bleeding && w.m_Resources[ItemArt::MedicalSupplies]==1);
+        assert(w.m_Resources[ItemArt::Water]==1 && w.m_Thirst==thirst);
+        std::cout<<"PASS: survival limits, guard wounds, bleeding, first aid, sleep, incapacitation and v28/v29 saves"<<std::endl;
     }
 
     static void CheckSharedWaterOutlet()
@@ -2679,6 +2777,9 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckResidentLife();
         return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--player-survival")==0) {
+        WorldExplorationTests::CheckPlayerSurvival();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--item-controls")==0) {
         WorldExplorationTests::CheckItemControls();
         WorldExplorationTests::CheckGroundLootInventory();
@@ -2736,7 +2837,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
@@ -2746,6 +2847,7 @@ int main(int argc,char** argv) {
     WorldExplorationTests::CheckFoodProduction();
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
+    WorldExplorationTests::CheckPlayerSurvival();
     WorldExplorationTests::StarterLoop();
     WorldExplorationTests::CheckOrdinaryWorkshop();
     WorldExplorationTests::CheckAutonomousLife();

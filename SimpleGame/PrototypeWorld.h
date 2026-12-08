@@ -50,6 +50,7 @@ public:
     void EatCrop(int food=5);
     void ToggleSleep();
     bool IsSleeping() const { return m_Sleeping; }
+    bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
 	void ShareKnowledge();
 	void PioneerKnowledge();
@@ -301,6 +302,13 @@ private:
     static constexpr int kResidentStorageLimit=120;
     static constexpr float kResidentWalkSpeed=.35f;
     static constexpr float kHydrationLoss=.12f, kWaterRecovery=32.f;
+    // Initial values for the survival playtest.
+    static constexpr float kLowNeed=20.f, kHighFatigue=75.f, kFatiguedStaminaCap=60.f;
+    static constexpr float kWoundRestSeconds=DayLighting::SecondsPerHour;
+    static constexpr float kBleedingPerSecond=6.f/DayLighting::SecondsPerHour;
+    static constexpr float kSleepHealingPerSecond=2.f/DayLighting::SecondsPerHour;
+    float PhysicalEffort(float base) const;
+    void ApplyPlayerDamage(float amount);
     // A round trip within this range costs less hydration than one serving.
     static constexpr int kNeighborhoodWaterRange=40;
     bool m_HasGatheringTool = false;
@@ -603,6 +611,8 @@ private:
 	float m_Thirst = 74.f;
     float m_Satiety=75.f,m_Fatigue=10.f;
     bool m_Sleeping=false;
+    bool m_Bleeding=false;
+    float m_WoundRestRemaining=0.f;
 	float m_Contamination = 8.f;
 	float m_ExerciseDistance = 0.f;
 	float m_CombatExperience = 0.f;

@@ -42,7 +42,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 28;
+constexpr int kCurrentSaveVersion = 29;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -254,7 +254,11 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                 interior.facility,m_BackpackFacing);
         }
         payload<<"\nLOOT_INVENTORY ";
-        if(ArchiveLootInventory(archive)) ok=WriteSaveFile(path,payload.str());
+        if(ArchiveLootInventory(archive)) {
+            payload<<"\nPLAYER_SURVIVAL ";
+            archive(m_Bleeding,m_WoundRestRemaining);
+            ok=WriteSaveFile(path,payload.str());
+        }
     }
     SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
     return ok;
@@ -538,6 +542,15 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         std::string marker;
         if(!(input>>marker) || marker!="LOOT_INVENTORY" || !world->ArchiveLootInventory(archive)) return {};
     }
+    if(format>=29) {
+        std::string marker;
+        if(!(input>>marker) || marker!="PLAYER_SURVIVAL") return {};
+        archive(world->m_Bleeding,world->m_WoundRestRemaining);
+        if(!archive.good() || !(world->m_WoundRestRemaining>=0.f &&
+            world->m_WoundRestRemaining<=kWoundRestSeconds) ||
+            (world->m_Bleeding && (world->m_WoundRestRemaining==0.f || world->m_Sleeping))) return {};
+    }
+    if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};
     if(!expanded) {
         world->ExpandDistrictPopulation();
@@ -552,7 +565,9 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!actor) return {};
         actor->SetEnabled(!world->m_Loot[i].collected);
     }
-    world->SetDialogue("[이어하기] 저장한 월드를 불러왔습니다.");
+    world->SetDialogue(world->IsIncapacitated()?
+        "[이어하기] 행동불능 상태입니다. 다른 저장 상태를 불러오거나 새 게임을 시작하세요.":
+        "[이어하기] 저장한 월드를 불러왔습니다.");
     return world;
 }
 
