@@ -1,4 +1,5 @@
 #pragma once
+#include "ItemArt.h"
 #include "WorldLayout.h"
 #include "DayLighting.h"
 #include "PlayerAnimation.h"
@@ -42,7 +43,8 @@ public:
 	std::array<float,4> GetFrameProfilePositions() const { return {{m_PlayerX,m_PlayerY,m_CameraX,m_CameraY}}; }
 	void SetMoveKey(int direction, bool pressed);
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
-	void Interact(bool conversationOnly=false);
+	void Interact(bool conversationOnly=false,bool includeNearbyLoot=true);
+    void InteractAt(float screenX,float screenY);
 	std::wstring GetInteractionPrompt() const;
 	void HelpResident(bool parts=false);
     void EatCrop(int food=5);
@@ -76,12 +78,16 @@ public:
 	void ShowJournal();
 	void ShowLocation();
 	void NextDialoguePage();
+    bool HasDialoguePages() const { return m_DialoguePages.size()>1; }
 	void DismissDialogue();
 	std::array<int,6> GetHudValues() const;
 	const std::wstring& GetEquipmentText() const;
-    void QuickCollect();
+    void QuickCollect(bool includeNearbyLoot=true);
     struct BagEntry { int item,count,stored; std::wstring action; };
     bool BagOpen() const { return m_BagOpen; }
+    bool BackpackEquipped() const { return m_BackpackState==BackpackState::Worn; }
+    bool BackpackBusy() const;
+    void ToggleBackpack();
     const std::vector<BagEntry>& BagItems() const { return m_BagItems; }
     int BagPage() const { return m_BagPage; }
     void UseBagSlot(int slot);
@@ -96,6 +102,7 @@ public:
 
 private:
 	template<class Archive> bool ArchiveProgress(Archive& archive);
+    template<class Archive> bool ArchiveLootInventory(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -112,6 +119,7 @@ private:
         bool facility=false;
     };
 	using WalkTile=std::array<int,2>;
+    enum class ResidentRest { Awake, Returning, Entering, Sleeping };
 	struct ResidentNpc
 	{
 		float worldX;
@@ -127,10 +135,19 @@ private:
         bool walking=false;
         int carriedCrops=0, workDestination=-1;
         std::array<int,17> belongings{};
+        std::array<int,17> homeSupplies{};
+        float hydration=100.f;
+        int drinkingWater=0, homeWater=0, waterToCarry=0, waterOutlet=-1;
+        int supplySite=-1, supplyItem=-1;
+        std::array<float,17> supplyRetryAt{};
         int home=-1, field=-1, foodSupply=-1, meals=0, personalCrates=0, pantry=0;
         static constexpr float MealHunger=DayLighting::SecondsPerDay/2.f;
         float hunger=0.f;
         int mealsToday=0;
+        float fatigue=0.f, restThreshold=70.f;
+        int generosity=50;
+        ResidentRest rest=ResidentRest::Awake;
+        float nextFoodRequestAt=0.f;
         std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
         bool crateOrderPending=false;
@@ -164,6 +181,12 @@ private:
 	enum class Terrain : unsigned char { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
 	struct City { int x, y, radius, firstDistrict, districtCount; };
     struct HarvestStock { int resourceTaken=0; float resourceReadyAt=0.f; };
+    struct NeighborhoodWater {
+        WalkTile access;
+        int district;
+        int residents=0;
+        HarvestStock stock;
+    };
     struct BuildingParcel {
         int x,y,facingX,facingY,roadDistance,appearance,zone,damage; // appearance is a WorldContent facility type ID
         WorldContent::DevelopmentStage developmentStage = WorldContent::DevelopmentStage::Ruined;
@@ -191,7 +214,6 @@ private:
     float m_PlayerElevation=0.f;
     bool m_PlayerUsesBuildingSurface=false;
     InteriorTarget FindInteriorEntrance(bool includeApproach=false) const;
-    InteriorTarget FindResidentEntrance(const ResidentNpc& npc) const;
     static CameraProjection::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
     float DoorProgress(bool facility,int index) const;
     bool IsInteriorDoorOpen(bool facility,int index) const;
@@ -200,6 +222,15 @@ private:
     bool TryMoveCharacter(MovementLocation& location,float x,float y,const InteriorTarget& nearby) const;
     bool TryMovePlayer(float x,float y,const InteriorTarget& nearby);
     bool TryMoveResident(ResidentNpc& npc,float x,float y,const InteriorTarget& nearby);
+    bool BackpackSurfaceMatches(const MovementLocation& location,const MovementLocation& surface) const;
+    bool TraceBackpackPath(float x,float y,MovementLocation& result) const;
+    bool FindBackpackPlacement();
+    bool BackpackWithinReach() const;
+    bool TryPickUpBackpack();
+    bool BackpackOnGround() const;
+    float UpdateBackpack(float deltaTime);
+    void FaceBackpackForAction();
+    float BackpackRenderElevation() const;
     std::string InteriorLocationText() const;
     ModularBuildings::Visibility BuildingVisibility(int model,int index,bool facility) const;
     float PlayerRenderElevation() const;
@@ -260,12 +291,18 @@ private:
     void TakeHarvest(HarvestStock& site,const ResourceRule& rule,int amount);
 	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
-	std::array<int, 17> m_Resources = {{}};
+	using PlayerInventory=std::array<int,ItemArt::Chip+1>;
+	PlayerInventory m_Resources{};
 	std::array<std::array<int,17>,29> m_DistrictStores{};
     int WorkshopDistrict() const;
 	bool KnowsCropCratePlan() const;
 	int m_CrateWorkshop=-1;
     static constexpr int kCrateWood=4;
+    static constexpr int kResidentStorageLimit=120;
+    static constexpr float kResidentWalkSpeed=.35f;
+    static constexpr float kHydrationLoss=.12f, kWaterRecovery=32.f;
+    // A round trip within this range costs less hydration than one serving.
+    static constexpr int kNeighborhoodWaterRange=40;
     bool m_HasGatheringTool = false;
 	float m_WorldSeconds = 0.f;
 	struct MonitorEvent { unsigned id; int city; float time; std::string type, message; int district; };
@@ -299,16 +336,36 @@ private:
         bool inspected;
         int& crateCount;
         int& storedCrops;
+        HarvestStock& stock;
     };
     WorkSite GetWorkSite(int index);
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
     std::string WorkSiteAddress(int index) const;
     void RegisterCropBox(int index,bool select=false);
-    std::unordered_map<int,std::array<int,17>> m_PlayerLockers;
+    std::unordered_map<int,PlayerInventory> m_PlayerLockers;
     void InitializeResidentFood(size_t first);
+    void PlaceNeighborhoodWater(size_t first);
+    int WaterOutletAddress(size_t index) const { return int(m_Facilities.size()+m_Buildings.size()+index); }
+    NeighborhoodWater* WaterOutletAt(int address);
+    WalkTile WorkAccess(int address);
+    ResourceRule WaterOutletRule(const NeighborhoodWater& outlet) const;
+    std::vector<NeighborhoodWater> m_NeighborhoodWater;
     void EatResidentMeal(ResidentNpc& npc);
+    bool UpdateResidentRest(ResidentNpc& npc);
+    InteriorTarget ResidentHomeEntrance(const ResidentNpc& npc) const;
+    void WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarget& target,bool entering);
+    int ResidentAffinity(int first,int second) const;
+    bool TryShareResidentMeal(int requester);
+    bool CanShareResidentMeal(int requester,int donor) const;
     bool UpdateFoodWork(ResidentNpc& npc);
+    bool UpdateResidentWater(ResidentNpc& npc);
+    bool ObtainResidentMaterial(ResidentNpc& npc,int item,int needed);
+    bool GatherResidentSupply(ResidentNpc& npc,int item);
+    bool FindResidentSupplyRoute(ResidentNpc& npc,int item);
+    int ResidentSupplyAvailable(int address,int item);
+    bool StoreResidentSurplus(ResidentNpc& npc,bool poweredOrder);
+    std::array<std::vector<int>,17> m_ResidentSupplySites;
     bool AtWorkStation(ResidentNpc& npc,int destination);
     enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
     struct CityWorkshop {
@@ -325,6 +382,7 @@ private:
     std::string PoweredWorkshopNote(int city) const;
     void FinishResidentWork(ResidentNpc& npc);
     mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
+    WalkTile ResidentRouteStart(const ResidentNpc& npc) const;
     std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20) const;
     void InitializeVillageWalk();
     bool NearWaterPoint() const;
@@ -453,9 +511,11 @@ private:
     bool BuildingBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
     bool FacilityBlocksPoint(float x,float y,float radiusMetres,int doorway=-1) const;
 	float Noise(int x, int y, int salt) const;
-	bool CanTalkToResident(const ResidentNpc& npc,float distance) const;
+	bool CanReachResident(const MovementLocation& origin,const ResidentNpc& npc,float distance) const;
 	int FindNearbyResident() const;
 	int FindNearbyItem() const;
+    void CollectGroundLoot(int index);
+    void UseLootSupply(int item);
 	bool IsNearEquipmentCache() const;
 	int NearestGuard(float range) const;
 	void AddCombatExperience(float amount);
@@ -555,10 +615,10 @@ private:
 	bool m_PlayerMoving = false;
     bool m_RunHeld=false;
     int m_PlayerFacing=0;
+    float m_PlayerYaw=PlayerMotion::FacingAngle(0);
     PlayerMotion::State m_PlayerMotion=PlayerMotion::Idle;
-    PlayerMotion::State m_PreviousPlayerMotion=PlayerMotion::Idle;
-    float m_PreviousPlayerPhase=0.f,m_PlayerTransition=1.f;
-    float m_PlayerGaitPhase=0.f;
+    PlayerMotion::GroundVelocity m_PlayerVelocity;
+    float m_PlayerPoseSpeed=0.f,m_PlayerGaitPhase=0.f,m_PlayerIdlePhase=0.f;
     float m_PlayerEntryDistance=0.f;
 	int m_NpcConversationCount = 0;
 	std::wstring m_DialogueText;
@@ -567,6 +627,12 @@ private:
 	float m_DialogueRemaining = 0.f;
 	bool m_InspectionPanel = false;
     bool m_BagOpen=false;
+    enum class BackpackState { Worn, PuttingDown, Grounded, Approaching, PickingUp };
+    BackpackState m_BackpackState=BackpackState::Worn;
+    MovementLocation m_BackpackGround{};
+    int m_BackpackFacing=0;
+    float m_BackpackAction=0.f,m_BackpackSettle=0.f,m_BackpackStartTurn=0.f;
+    float m_BackpackApproachSpeed=0.f,m_BackpackStartSpeed=0.f,m_BackpackStartIdlePhase=0.f;
     int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
     unsigned m_BagRevision=0;
     std::vector<BagEntry> m_BagItems;

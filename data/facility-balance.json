@@ -636,7 +636,7 @@
       "affinity": 2,
       "basic_type": "수자원 시설",
       "ruin_resource": 4,
-      "ruin_stock": 12,
+      "ruin_stock": 24,
       "pickup_amount": 2,
       "renewal_seconds": 180,
       "requires_tool": 0,

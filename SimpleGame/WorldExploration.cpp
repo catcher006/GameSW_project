@@ -2150,13 +2150,17 @@ void PrototypeWorld::ShowResources()
     m_BagSite=site;
     m_BagItems.clear();
     m_DialoguePages.clear();
-    for(int i=0;i<WorldContent::kResourceTypeCount;++i) {
+    for(int i=0;i<int(m_Resources.size());++i) {
         const int stored=locker==m_PlayerLockers.end()?0:locker->second[i];
         if(!m_Resources[i] && !stored) continue;
         const wchar_t* action=L"공방·창고에 보관";
         if(!m_Resources[i]) action=L"보관함에서 꺼내기";
         else switch(i) {
-        case ItemArt::Crop: case ItemArt::Fish: action=L"먹기";break;
+        case ItemArt::Crop: case ItemArt::Fish: case ItemArt::Ration: action=L"먹기";break;
+        case ItemArt::Water: action=L"마시기";break;
+        case ItemArt::Medkit: action=L"치료";break;
+        case ItemArt::Upgrade: action=L"강화";break;
+        case ItemArt::Chip: action=L"분석";break;
         case ItemArt::Herb: case ItemArt::MedicalSupplies: action=L"치료";break;
         case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
         case ItemArt::Wood: action=L"공방에서 상자 제작";break;
@@ -2177,25 +2181,63 @@ void PrototypeWorld::ShowResources()
     ++m_BagRevision;
     m_BagOpen=true;m_InspectionPanel=false;m_FeedbackItem=-1;
     m_DialogueRemaining=1.f;
-    m_DialogueText=L"배낭  "+std::to_wstring(ResourceLoad())+L"/120     "+std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
+    m_DialogueText=L"소지품  "+std::to_wstring(ResourceLoad())+L"/120     "+std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
+}
+
+void PrototypeWorld::UseLootSupply(int item)
+{
+    if((item==ItemArt::Water && m_Thirst>=99.f) ||
+       (item==ItemArt::Ration && m_Satiety>=99.f && m_Stamina>=100.f) ||
+       (item==ItemArt::Medkit && m_Health>=100.f)) {
+        m_DialogueText=L"지금은 충분히 회복했습니다.";
+        return;
+    }
+    --m_Resources[item];
+    switch(item) {
+    case ItemArt::Water:
+        m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
+        AddSurvivalExperience(18.f);
+        break;
+    case ItemArt::Ration:
+        m_Stamina=fminf(100.f,m_Stamina+38.f);
+        m_Satiety=fminf(100.f,m_Satiety+24.f);
+        AddSurvivalExperience(15.f);
+        break;
+    case ItemArt::Medkit:
+        m_Health=fminf(100.f,m_Health+42.f);
+        AddSurvivalExperience(12.f);
+        break;
+    case ItemArt::Upgrade:
+        ++m_Weapons.upgradeLevel;
+        AddCombatExperience(25.f);
+        break;
+    case ItemArt::Chip:
+        AddSurvivalExperience(36.f);
+        break;
+    }
+    m_BagOpen=true;
+    ShowResources();
+    m_FeedbackItem=item;
 }
 
 void PrototypeWorld::UseBagSlot(int slot)
 {
-    if(!m_BagOpen || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
+    if(!m_BagOpen || BackpackBusy() || m_Sleeping || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
     if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
-    if(i<WorldContent::kResourceTypeCount && !entry.count) {
+    if(i<int(m_Resources.size()) && !entry.count) {
         auto locker=m_PlayerLockers.find(CurrentWorkSite());
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
         const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
         if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
         m_Resources[i]+=amount;locker->second[i]-=amount;ShowResources();return;
     }
-    if(i<WorldContent::kResourceTypeCount && !m_Resources[i]) {ShowResources();return;}
+    if(i<int(m_Resources.size()) && !m_Resources[i]) {ShowResources();return;}
     switch(i) {
     case ItemArt::Crop: case ItemArt::Fish: EatCrop(i);return;
+    case ItemArt::Water: case ItemArt::Ration: case ItemArt::Medkit: case ItemArt::Upgrade: case ItemArt::Chip:
+        UseLootSupply(i);return;
     case ItemArt::Herb: case ItemArt::MedicalSupplies:
         if(m_Health>=100.f) {SetDialogue("체력이 충분합니다.");return;}
         --m_Resources[i];m_Health=fminf(100.f,m_Health+(i==ItemArt::Herb?10.f:25.f));
@@ -2228,6 +2270,7 @@ void PrototypeWorld::UseBagSlot(int slot)
     }
     }
 }
+
 void PrototypeWorld::StoreResources()
 {
     const int type=InteractionSiteType();
@@ -2236,7 +2279,7 @@ void PrototypeWorld::StoreResources()
     }
     auto& store=m_PlayerLockers[CurrentWorkSite()];
     const bool deposit=ResourceLoad()>0;
-    for(int item=0;item<WorldContent::kResourceTypeCount;++item) {
+    for(int item=0;item<int(m_Resources.size());++item) {
         const int amount=deposit?m_Resources[item]:(std::min)(store[item],120-ResourceLoad());
         m_Resources[item]+=deposit?-amount:amount;
         store[item]+=deposit?amount:-amount;
@@ -2416,7 +2459,7 @@ void PrototypeWorld::ServiceWaterPump()
         if(!m_Resources[4]) {SetDialogue("[정수] 시설에서 F로 원수를 확보하세요.");return;}
         if(m_Thirst>=99.f) {SetDialogue("[정수] 지금은 물이 충분합니다.");return;}
         --m_Resources[4];
-        m_Thirst=fminf(100.f,m_Thirst+32.f);
+        m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         SetDialogue("[정수] 수자원시설에서 내 원수 한 개를 정수해 마셨습니다.");return;
     }
     if(!NearWaterPoint()) { SetDialogue("[급수 설비] 시작 마을의 청록 물탱크 곁에서 점검합니다."); return; }
@@ -2574,8 +2617,7 @@ void PrototypeWorld::BlockSupplyGuard()
 void PrototypeWorld::ShowWorkshopGuide()
 {
     std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
-        " · F 마시기. 녹색 말뚝은 재배지(F 식량 채집), 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
-    text+="\n[개인 생활] I 주민 위치·상태 · Ctrl+Y 작물 주기 · Alt+Y 여분 요청 · Shift+F 식사 · 실내 Shift+R 수면";
+        " · E로 마시기. 녹색 말뚝은 식량을 채집할 재배지, 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
     const int city=PlayerCity();
     if(city>=0 && m_CityWorkshops[city].site>=0) {
         const auto& shop=m_CityWorkshops[city];
@@ -2585,6 +2627,7 @@ void PrototypeWorld::ShowWorkshopGuide()
             (shop.site>=int(m_Facilities.size())?" · 작업대는 건물 안에 있습니다.":"")+
             (city==m_StartCity?"\n"+text:"");
     }
+    text+="\n[조작] WASD 이동 · Q 조사 · E 또는 클릭 행동 · 오른쪽 클릭/Tab 행동 메뉴";
     text+="\n[시야] 마우스 휠 또는 + / - 키로 거리와 출입구를 확대·축소합니다.";
     text+="\n[동력 공방] "+PoweredWorkshopNote(city)+" · 부품 V 개인 보관";
     text+="\n부품 탐색 · 고철은 자원재생공장, 기계부품은 금속제련·합금공장, 전자부품은 통신교환·관제국, 에너지 셀은 통합전력시설 등에서 회수합니다.";
@@ -2630,11 +2673,11 @@ PrototypeWorld::WorkSite PrototypeWorld::GetWorkSite(int index)
     if(index<int(m_Facilities.size())) {
         auto& f=m_Facilities[index];
         const auto offset=WorldContent::FacilityAccessOffset(f.type);
-        return {f.x,f.y,f.type,f.district,{{f.x+offset.x,f.y+offset.y}},f.inspected,f.crateCount,f.storedCrops};
+        return {f.x,f.y,f.type,f.district,{{f.x+offset.x,f.y+offset.y}},f.inspected,f.crateCount,f.storedCrops,f.stock};
     }
     auto& b=m_Buildings[index-m_Facilities.size()];
     const int step=WorldContent::OrdinaryAccessStep(b.model);
-    return {b.x,b.y,b.appearance,b.district,{{b.x+b.facingX*step,b.y+b.facingY*step}},b.inspected,b.crateCount,b.storedCrops};
+    return {b.x,b.y,b.appearance,b.district,{{b.x+b.facingX*step,b.y+b.facingY*step}},b.inspected,b.crateCount,b.storedCrops,b.stock};
 }
 
 std::string PrototypeWorld::WorkSiteAddress(int index) const
@@ -2717,22 +2760,58 @@ void PrototypeWorld::RegisterCropBox(int index,bool select)
     if(village.city==m_StartCity && index==m_LocalWorkshop && m_LocalField>=0) village.cropField=m_LocalField;
 }
 
+PrototypeWorld::WalkTile PrototypeWorld::ResidentRouteStart(const ResidentNpc& npc) const
+{
+    WalkTile nearest={{int(std::lround(npc.worldX)),int(std::lround(npc.worldY))}};
+    float best=(std::numeric_limits<float>::max)();
+    const int left=int(std::floor(npc.worldX)),top=int(std::floor(npc.worldY));
+    for(int y=top;y<=top+1;++y) {
+        for(int x=left;x<=left+1;++x) {
+            const float dx=x-npc.worldX,dy=y-npc.worldY;
+            const float distance=std::hypot(dx,dy);
+            if(distance>=best) continue;
+            const int steps=(std::max)(1,int(std::ceil(distance/.025f)));
+            bool clear=true;
+            for(int step=1;step<=steps && clear;++step) {
+                const float t=float(step)/steps;
+                clear=CanWalk(npc.worldX+t*dx,npc.worldY+t*dy);
+            }
+            if(clear) {
+                nearest={{x,y}};
+                best=distance;
+            }
+        }
+    }
+    return nearest;
+}
+
 bool PrototypeWorld::AtWorkStation(ResidentNpc& npc,int destination)
 {
     if(destination<0) return false;
     if(npc.interior.model>=0) {
         const int inside=npc.interior.facility?npc.interior.index:int(m_Facilities.size())+npc.interior.index;
-        if(inside!=destination || npc.floor!=0 || m_WorldSeconds<npc.rethinkAt) return false;
+        if(npc.floor!=0) return false;
+        if(inside!=destination) {
+            if(inside==npc.home) WalkResidentThroughDoor(npc,npc.interior,false);
+            return false;
+        }
+        if(m_WorldSeconds<npc.rethinkAt) return false;
         npc.goalX=npc.worldX;
         npc.goalY=npc.worldY;
         npc.rethinkAt=m_WorldSeconds+11.f;
         return true;
     }
-    const WalkTile end=GetWorkSite(destination).access;
+    if(npc.usesBuildingSurface) {
+        const auto home=ResidentHomeEntrance(npc);
+        if(home.model>=0) WalkResidentThroughDoor(npc,home,false);
+        npc.workRoute.clear();
+        return false;
+    }
+    const WalkTile end=WorkAccess(destination);
     if(destination!=npc.workDestination || npc.workRoute.empty()) {
         if(m_WorldSeconds<npc.rethinkAt) return false;
         npc.workDestination=destination;
-        const WalkTile start={{int(std::lround(npc.worldX)),int(std::lround(npc.worldY))}};
+        const WalkTile start=ResidentRouteStart(npc);
         npc.workRoute=VillagePath(start,end);
         // A straight line between home and field can cross the river far from a bridge.
         if(npc.workRoute.empty()) npc.workRoute=VillagePath(start,end,100);
@@ -2757,9 +2836,27 @@ bool PrototypeWorld::AtWorkStation(ResidentNpc& npc,int destination)
 
 void PrototypeWorld::InitializeResidentFood(size_t first)
 {
+    if(first==0) {
+        for(auto& sources:m_ResidentSupplySites) sources.clear();
+        for(int i=0;i<int(m_Facilities.size());++i) {
+            const auto& site=m_Facilities[i];
+            const auto rule=ResourceFor(site.type);
+            if(rule.stock<=0 || rule.tool || rule.item<0) continue;
+            if(rule.item==ItemArt::RawWater && site.type!=TypeId(FacilityType::IntegratedWaterFacility)) continue;
+            m_ResidentSupplySites[rule.item].push_back(i);
+        }
+        for(int i=0;i<int(m_Buildings.size());++i) {
+            const auto rule=ResourceFor(m_Buildings[i].appearance);
+            if(rule.item==ItemArt::Wood && rule.stock>0 && !rule.tool)
+                m_ResidentSupplySites[ItemArt::Wood].push_back(int(m_Facilities.size())+i);
+        }
+    }
     for(size_t i=first;i<m_Residents.size();++i) {
         auto& npc=m_Residents[i];
         npc.hunger=ResidentNpc::MealHunger*(.35f+.4f*Noise(int(i),npc.village,508));
+        const auto traits=WorldContent::UrbanHash(m_WorldSeed^uint32_t(i)*0x9e3779b9u);
+        npc.restThreshold=55.f+float(traits&255u)*(30.f/255.f);
+        npc.generosity=int((traits>>8u)&255u)*100/255;
         if(npc.home<0) continue;
         const auto home=GetWorkSite(npc.home);
         std::vector<std::pair<int,int>> candidates;
@@ -2775,6 +2872,157 @@ void PrototypeWorld::InitializeResidentFood(size_t first)
             break;
         }
     }
+    PlaceNeighborhoodWater(first);
+}
+
+void PrototypeWorld::PlaceNeighborhoodWater(size_t first)
+{
+    if(first==0) m_NeighborhoodWater.clear();
+    for(size_t i=first;i<m_Residents.size();++i) {
+        auto& resident=m_Residents[i];
+        resident.waterOutlet=-1;
+        if(resident.home<0) continue;
+        const auto home=GetWorkSite(resident.home);
+        const auto from=home.access;
+        const auto nearHome=[&](WalkTile access) {
+            if(std::abs(from[0]-access[0])+std::abs(from[1]-access[1])>kNeighborhoodWaterRange)
+                return false;
+            const auto path=VillagePath(from,access);
+            return !path.empty() && path.size()<=kNeighborhoodWaterRange+1;
+        };
+        for(size_t outlet=0;outlet<m_NeighborhoodWater.size();++outlet) {
+            auto& water=m_NeighborhoodWater[outlet];
+            if(water.district!=home.district || !nearHome(water.access)) continue;
+            resident.waterOutlet=WaterOutletAddress(outlet);
+            ++water.residents;
+            break;
+        }
+        if(resident.waterOutlet>=0) continue;
+
+        // Use public street frontage in the existing district water network.
+        WalkTile access=from;
+        bool found=false;
+        if(resident.foodSupply>=0) {
+            const auto shop=GetWorkSite(resident.foodSupply).access;
+            if(shop!=from && nearHome(shop)) {
+                access=shop;
+                found=true;
+            }
+        }
+        for(int radius=1;radius<=kNeighborhoodWaterRange && !found;++radius) {
+            for(int dy=-radius;dy<=radius && !found;++dy) {
+                const int dx=radius-std::abs(dy);
+                for(int x:{from[0]-dx,from[0]+dx}) {
+                    const WalkTile candidate={{x,from[1]+dy}};
+                    if(GetTerrain(candidate[0],candidate[1])!=Terrain::Road ||
+                       MonitoringDistrictAt(float(candidate[0]),float(candidate[1]),resident.village)!=home.district ||
+                       !nearHome(candidate)) continue;
+                    access=candidate;
+                    found=true;
+                    break;
+                }
+            }
+        }
+        if(!found) continue;
+        resident.waterOutlet=WaterOutletAddress(m_NeighborhoodWater.size());
+        m_NeighborhoodWater.push_back({access,home.district,1,{}});
+    }
+}
+
+PrototypeWorld::NeighborhoodWater* PrototypeWorld::WaterOutletAt(int address)
+{
+    const int index=address-WaterOutletAddress(0);
+    return index>=0 && index<int(m_NeighborhoodWater.size())?&m_NeighborhoodWater[index]:nullptr;
+}
+
+PrototypeWorld::WalkTile PrototypeWorld::WorkAccess(int address)
+{
+    if(const auto* outlet=WaterOutletAt(address)) return outlet->access;
+    return GetWorkSite(address).access;
+}
+
+PrototypeWorld::ResourceRule PrototypeWorld::WaterOutletRule(const NeighborhoodWater& outlet) const
+{
+    auto rule=ResourceFor(TypeId(FacilityType::IntegratedWaterFacility));
+    // Budget two draws per resident and the same reserve for later arrivals.
+    rule.stock=2*(outlet.residents+1)*rule.amount;
+    return rule;
+}
+
+bool PrototypeWorld::UpdateResidentRest(ResidentNpc& npc)
+{
+    if(npc.home<0) return false;
+    if(npc.rest==ResidentRest::Sleeping && npc.fatigue<=0.f) npc.rest=ResidentRest::Awake;
+    const auto home=ResidentHomeEntrance(npc);
+    if(home.model<0) return false;
+    const bool inside=npc.interior.model>=0 && npc.interior.facility==home.facility &&
+        npc.interior.index==home.index && npc.floor==0;
+    if(npc.rest==ResidentRest::Awake) {
+        const bool urgentFood=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+            npc.meals+npc.belongings[5]==0;
+        if(npc.fatigue<npc.restThreshold || urgentFood) return false;
+        npc.rest=inside?ResidentRest::Entering:ResidentRest::Returning;
+    }
+    if(npc.rest==ResidentRest::Returning) {
+        if(inside || AtWorkStation(npc,npc.home)) npc.rest=ResidentRest::Entering;
+        else return true;
+    }
+    if(npc.rest==ResidentRest::Entering) {
+        const auto local=InteriorLocalPosition(home,npc.worldX,npc.worldY,npc.elevation);
+        if(inside && local.y>=ModularBuildings::MainEntry(home.model).position.y+.80f) {
+            npc.rest=ResidentRest::Sleeping;
+            RecordMonitorEvent(npc.village,"resident_rest","주민이 자기 거처에서 휴식을 시작했습니다.",
+                GetWorkSite(npc.home).district);
+        } else {
+            WalkResidentThroughDoor(npc,home,true);
+            return true;
+        }
+    }
+    npc.goalX=npc.worldX;
+    npc.goalY=npc.worldY;
+    return true;
+}
+
+int PrototypeWorld::ResidentAffinity(int first,int second) const
+{
+    const auto pair=WorldContent::UrbanHash(m_WorldSeed ^
+        uint32_t((std::min)(first,second))*0x85ebca6bu ^ uint32_t((std::max)(first,second))*0xc2b2ae35u);
+    return int(pair%201u)-100;
+}
+
+bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
+{
+    if(requester==donor) return false;
+    const auto& hungry=m_Residents[requester];
+    const auto& neighbor=m_Residents[donor];
+    if(hungry.village!=neighbor.village || neighbor.rest==ResidentRest::Sleeping ||
+       neighbor.machineRecovery>0.f || neighbor.belongings[5]<2) return false;
+    const int affinity=ResidentAffinity(requester,donor);
+    if(affinity<=-25 || affinity+neighbor.generosity<50) return false;
+
+    const float distance=std::hypot(neighbor.worldX-hungry.worldX,neighbor.worldY-hungry.worldY);
+    return distance<=WorldContent::MetresToTiles(3.f) &&
+        CanReachResident({hungry.worldX,hungry.worldY,hungry.elevation,hungry.floor,
+                          hungry.usesBuildingSurface,hungry.interior},neighbor,distance);
+}
+
+bool PrototypeWorld::TryShareResidentMeal(int requester)
+{
+    auto& hungry=m_Residents[requester];
+    if(m_WorldSeconds<hungry.nextFoodRequestAt) return false;
+    hungry.nextFoodRequestAt=m_WorldSeconds+5.f;
+    int donor=-1, best=-101;
+    for(int i=0;i<int(m_Residents.size());++i) {
+        if(!CanShareResidentMeal(requester,i)) continue;
+        const int affinity=ResidentAffinity(requester,i);
+        if(affinity>best) {donor=i;best=affinity;}
+    }
+    if(donor<0) return false;
+    --m_Residents[donor].belongings[5];
+    ++hungry.belongings[5];
+    RecordMonitorEvent(hungry.village,"resident_food_shared","주민이 여분 작물을 이웃에게 직접 건넸습니다.",
+        MonitoringDistrictAt(hungry.worldX,hungry.worldY,hungry.village));
+    return true;
 }
 
 void PrototypeWorld::EatResidentMeal(ResidentNpc& npc)
@@ -2823,6 +3071,163 @@ bool PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
         else npc.belongings[5]+=amount;
         FinishResidentWork(npc);
         npc.rethinkAt=m_WorldSeconds;
+    }
+    return true;
+}
+
+int PrototypeWorld::ResidentSupplyAvailable(int address,int item)
+{
+    if(auto* outlet=WaterOutletAt(address))
+        return item==ItemArt::RawWater?AvailableHarvest(outlet->stock,WaterOutletRule(*outlet)):0;
+    const auto site=GetWorkSite(address);
+    if(item==ItemArt::Wood && HomeResident(address)>=0)
+        return 0;
+    return AvailableHarvest(site.stock,ResourceFor(site.type));
+}
+
+bool PrototypeWorld::FindResidentSupplyRoute(ResidentNpc& npc,int item)
+{
+    const bool leavingHome=npc.interior.model>=0 || npc.usesBuildingSurface;
+    const WalkTile from=leavingHome?GetWorkSite(npc.home).access:ResidentRouteStart(npc);
+    std::vector<std::pair<int,int>> candidates;
+    const auto consider=[&](int id) {
+        if(ResidentSupplyAvailable(id,item)<=0) return;
+        const auto access=WorkAccess(id);
+        candidates.emplace_back(std::abs(from[0]-access[0])+std::abs(from[1]-access[1]),id);
+    };
+    if(item==ItemArt::RawWater && npc.waterOutlet>=0) {
+        const int district=WaterOutletAt(npc.waterOutlet)->district;
+        for(size_t i=0;i<m_NeighborhoodWater.size();++i) {
+            if(m_NeighborhoodWater[i].district==district)
+                consider(WaterOutletAddress(i));
+        }
+    } else {
+        for(const int id:m_ResidentSupplySites[item]) consider(id);
+    }
+    std::sort(candidates.begin(),candidates.end());
+    for(const auto& candidate:candidates) {
+        const int id=candidate.second;
+        const auto end=WorkAccess(id);
+        auto route=VillagePath(from,end);
+        if(route.empty()) route=VillagePath(from,end,100);
+        if(route.empty()) continue;
+        npc.supplyItem=item;
+        npc.supplySite=id;
+        if(!leavingHome) {
+            npc.workDestination=id;
+            npc.workRoute.assign(route.rbegin(),route.rend());
+        }
+        return true;
+    }
+    npc.supplyRetryAt[item]=m_WorldSeconds+30.f;
+    return false;
+}
+
+bool PrototypeWorld::GatherResidentSupply(ResidentNpc& npc,int item)
+{
+    if(npc.supplyItem!=item || npc.supplySite<0 ||
+       ResidentSupplyAvailable(npc.supplySite,item)<=0) {
+        npc.supplySite=-1;
+        npc.supplyItem=-1;
+        if(m_WorldSeconds<npc.supplyRetryAt[item] || !FindResidentSupplyRoute(npc,item)) return false;
+    }
+    const int source=npc.supplySite;
+    if(!AtWorkStation(npc,source)) return true;
+
+    const int amount=ResidentSupplyAvailable(source,item);
+    if(amount<=0) return false;
+    int district;
+    if(auto* outlet=WaterOutletAt(source)) {
+        const auto rule=WaterOutletRule(*outlet);
+        outlet->stock.resourceTaken+=amount;
+        // The district feed refills the reservoir even after a partial draw.
+        if(outlet->stock.resourceReadyAt==0.f) outlet->stock.resourceReadyAt=m_WorldSeconds+rule.renewal;
+        district=outlet->district;
+    } else {
+        const auto site=GetWorkSite(source);
+        TakeHarvest(site.stock,ResourceFor(site.type),amount);
+        district=site.district;
+    }
+    if(item==ItemArt::RawWater) {
+        // As at the player's water facility, consume raw-water stock at the treatment point.
+        npc.drinkingWater+=amount;
+        if(npc.hydration<35.f) {
+            --npc.drinkingWater;
+            npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
+        }
+        if(npc.waterToCarry==0) {
+            const auto home=GetWorkSite(npc.home).access;
+            const auto access=WorkAccess(source);
+            auto route=VillagePath(access,home);
+            if(route.empty()) route=VillagePath(access,home,100);
+            const float use=float(route.size())*kHydrationLoss/kResidentWalkSpeed;
+            const float travelWater=(std::max)(0.f,use-(std::max)(0.f,npc.hydration-35.f));
+            // Budget water for the return trip and one serving for the home reserve.
+            npc.waterToCarry=1+int(std::ceil(travelWater/kWaterRecovery));
+        }
+        if(npc.drinkingWater>=npc.waterToCarry || ResidentSupplyAvailable(source,item)<=0)
+            npc.waterToCarry=0;
+    } else {
+        npc.belongings[item]+=amount;
+        FinishResidentWork(npc);
+    }
+    RecordMonitorEvent(npc.village,"resident_supply",
+        "주민이 "+std::string(item==ItemArt::RawWater?"식수":kResourceNames[item])+"를 확보했습니다.",district);
+    return true;
+}
+
+bool PrototypeWorld::UpdateResidentWater(ResidentNpc& npc)
+{
+    if(npc.home<0) return false;
+    if(npc.waterToCarry>0 && npc.supplySite>=0 && npc.supplyItem==ItemArt::RawWater &&
+       npc.workDestination==npc.supplySite && ResidentSupplyAvailable(npc.supplySite,ItemArt::RawWater)>0)
+        return GatherResidentSupply(npc,ItemArt::RawWater);
+    npc.waterToCarry=0;
+    if(npc.hydration>=35.f || npc.drinkingWater>0) return false;
+    if(npc.homeWater>0) {
+        if(AtWorkStation(npc,npc.home)) {
+            --npc.homeWater;
+            npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
+        }
+        return true;
+    }
+    return GatherResidentSupply(npc,ItemArt::RawWater);
+}
+
+bool PrototypeWorld::ObtainResidentMaterial(ResidentNpc& npc,int item,int needed)
+{
+    const int missing=needed-npc.belongings[item];
+    if(missing<=0) return false;
+    if(npc.homeSupplies[item]>0) {
+        if(AtWorkStation(npc,npc.home)) {
+            const int amount=(std::min)(missing,npc.homeSupplies[item]);
+            npc.belongings[item]+=amount;
+            npc.homeSupplies[item]-=amount;
+        }
+        return true;
+    }
+    return GatherResidentSupply(npc,item);
+}
+
+bool PrototypeWorld::StoreResidentSurplus(ResidentNpc& npc,bool poweredOrder)
+{
+    const int keepWood=npc.crateOrderPending?kCrateWood:0;
+    const int keepParts=poweredOrder?1:0;
+    const int items[]={ItemArt::Wood,ItemArt::Scrap,ItemArt::MachinePart};
+    const int keep[]={keepWood,keepParts,keepParts};
+    std::array<int,3> move{};
+    for(size_t i=0;i<move.size();++i)
+        move[i]=(std::min)((std::max)(0,npc.belongings[items[i]]-keep[i]),
+            kResidentStorageLimit-npc.homeSupplies[items[i]]);
+    const int water=(std::min)(npc.drinkingWater,kResidentStorageLimit-npc.homeWater);
+    if(water==0 && std::none_of(move.begin(),move.end(),[](int amount){return amount>0;})) return false;
+    if(AtWorkStation(npc,npc.home)) {
+        for(size_t i=0;i<move.size();++i) {
+            npc.belongings[items[i]]-=move[i];
+            npc.homeSupplies[items[i]]+=move[i];
+        }
+        npc.drinkingWater-=water;
+        npc.homeWater+=water;
     }
     return true;
 }

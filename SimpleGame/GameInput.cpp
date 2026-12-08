@@ -4,7 +4,7 @@
 #include "Dependencies/GLFW/include/GLFW/glfw3.h"
 #include "PrototypeWorld.h"
 
-void UpdateMovement(GLFWwindow* window,PrototypeWorld& world)
+void UpdateMovement(GLFWwindow* window,PrototypeWorld& world,bool allowArrowKeys)
 {
     const int keys[][2] = {
         {GLFW_KEY_A, GLFW_KEY_LEFT}, {GLFW_KEY_D, GLFW_KEY_RIGHT},
@@ -12,7 +12,7 @@ void UpdateMovement(GLFWwindow* window,PrototypeWorld& world)
     };
     for (int direction = 0; direction < 4; ++direction)
         world.SetMoveKey(direction, glfwGetKey(window, keys[direction][0]) == GLFW_PRESS ||
-            glfwGetKey(window, keys[direction][1]) == GLFW_PRESS);
+            (allowArrowKeys && glfwGetKey(window, keys[direction][1]) == GLFW_PRESS));
 
     world.SetRunKey(glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
         glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);

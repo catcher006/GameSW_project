@@ -35,6 +35,10 @@ namespace
 	HWND g_DialogueWindow = nullptr;
 	HWND g_StatusWindow = nullptr;
 	HWND g_EquipmentWindow = nullptr;
+    HWND g_ActionWindow = nullptr;
+    bool g_ActionMenuOpen = false;
+    int g_ActionGroup = 0;
+    int g_ActionSelection = 0;
 	HWND g_LogoWindow = nullptr;
 	WNDPROC g_OriginalLogoWindowProc = nullptr;
 	std::unique_ptr<HudArtwork> g_Artwork;
@@ -50,12 +54,146 @@ namespace
 	float g_UiScale=1.f;
 }
 
+namespace {
+struct Shortcut {
+    const wchar_t* label;
+    int key;
+    int mods = 0;
+};
+
+constexpr Shortcut kNearbyActions[] = {
+    {L"주변 대상에 행동", GLFW_KEY_E}, {L"현장 조사", GLFW_KEY_Q},
+    {L"줍기 · 채집 · 마시기", GLFW_KEY_F}, {L"표층 채집", GLFW_KEY_G},
+    {L"착암기 채굴", GLFW_KEY_G, GLFW_MOD_SHIFT}, {L"공방 안내", GLFW_KEY_F1},
+};
+constexpr Shortcut kSurvivalActions[] = {
+    {L"배낭", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
+    {L"수면 · 기상", GLFW_KEY_R, GLFW_MOD_SHIFT}, {L"급수 펌프 · 정수", GLFW_KEY_ENTER},
+    {L"물품 보관 · 회수", GLFW_KEY_V}, {L"작물 상자 이용", GLFW_KEY_J, GLFW_MOD_SHIFT},
+};
+constexpr Shortcut kWorkshopActions[] = {
+    {L"자료 학습", GLFW_KEY_K}, {L"채굴 도구 제작", GLFW_KEY_T},
+    {L"보관 상자 제작", GLFW_KEY_L}, {L"작업장 선택", GLFW_KEY_L, GLFW_MOD_SHIFT},
+    {L"동력 연구", GLFW_KEY_P}, {L"동력 공방 조작", GLFW_KEY_T, GLFW_MOD_SHIFT},
+};
+constexpr Shortcut kResidentActions[] = {
+    {L"대화", GLFW_KEY_E, GLFW_MOD_SHIFT}, {L"주민 위치 · 상태", GLFW_KEY_I},
+    {L"상자 제작법 전수", GLFW_KEY_O}, {L"동력 기술 전수", GLFW_KEY_U},
+    {L"목재 · 작물 인계", GLFW_KEY_Y}, {L"공방 부품 인계", GLFW_KEY_Y, GLFW_MOD_SHIFT},
+    {L"작물 건네기", GLFW_KEY_Y, GLFW_MOD_CONTROL}, {L"여분 작물 요청", GLFW_KEY_Y, GLFW_MOD_ALT},
+};
+constexpr Shortcut kCombatActions[] = {
+    {L"근접 공격", GLFW_KEY_Z}, {L"사격", GLFW_KEY_X},
+    {L"방어", GLFW_KEY_LEFT_CONTROL}, {L"재장전", GLFW_KEY_C},
+};
+constexpr Shortcut kRecordActions[] = {
+    {L"장소 기록", GLFW_KEY_J}, {L"현재 위치", GLFW_KEY_H},
+    {L"모스 수신", GLFW_KEY_M}, {L"신호 보내기", GLFW_KEY_R},
+    {L"저장", GLFW_KEY_F5}, {L"이어하기", GLFW_KEY_F9},
+};
+
+struct ActionGroup {
+    const wchar_t* label;
+    const Shortcut* actions;
+    int count;
+};
+
+constexpr ActionGroup kActionGroups[] = {
+    {L"주변", kNearbyActions, ARRAYSIZE(kNearbyActions)},
+    {L"생존", kSurvivalActions, ARRAYSIZE(kSurvivalActions)},
+    {L"제작", kWorkshopActions, ARRAYSIZE(kWorkshopActions)},
+    {L"주민", kResidentActions, ARRAYSIZE(kResidentActions)},
+    {L"전투", kCombatActions, ARRAYSIZE(kCombatActions)},
+    {L"기록 · 저장", kRecordActions, ARRAYSIZE(kRecordActions)},
+};
+constexpr Shortcut kHudActions[] = {
+    {L"조사 Q", GLFW_KEY_Q}, {L"배낭 B", GLFW_KEY_B}, {L"행동 Tab", GLFW_KEY_TAB},
+};
+
+void RunGameShortcut(int key, int mods);
+
+void SetActionMenu(bool open)
+{
+    if(!g_ActionWindow || g_ActionMenuOpen==open) return;
+    g_ActionMenuOpen=open;
+    if(open) {
+        g_ActionGroup=0;
+        g_ActionSelection=0;
+        SetWindowPos(g_ActionWindow,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        InvalidateRect(g_ActionWindow,nullptr,FALSE);
+    } else ShowWindow(g_ActionWindow,SW_HIDE);
+}
+
+void SelectActionGroup(int group)
+{
+    g_ActionGroup=group;
+    g_ActionSelection=0;
+    InvalidateRect(g_ActionWindow,nullptr,FALSE);
+}
+
+void RunMenuAction(const Shortcut& shortcut)
+{
+    SetActionMenu(false);
+    RunGameShortcut(shortcut.key,shortcut.mods);
+}
+
+RECT ActionButtonRect(int index, int columns, int width, int top)
+{
+    const int cellWidth=(width-20)/columns;
+    const int x=10+index%columns*cellWidth;
+    const int y=top+index/columns*36;
+    return {x,y,x+cellWidth-4,y+31};
+}
+
+void DrawActionButton(HDC dc, RECT bounds, const wchar_t* label, bool selected=false)
+{
+    HBRUSH brush=CreateSolidBrush(selected?RGB(47,82,79):RGB(32,43,48));
+    FillRect(dc,&bounds,brush);
+    DeleteObject(brush);
+    SetTextColor(dc,RGB(232,233,222));
+    DrawTextW(dc,label,-1,&bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+
+void DrawActionMenu(HDC dc, int width)
+{
+    SelectObject(dc,g_DetailFont);
+    RECT title={12,6,width-12,34};
+    SetTextColor(dc,RGB(151,189,187));
+    DrawTextW(dc,L"행동",-1,&title,DT_SINGLELINE|DT_NOPREFIX);
+    for(int i=0;i<ARRAYSIZE(kActionGroups);++i)
+        DrawActionButton(dc,ActionButtonRect(i,3,width,39),kActionGroups[i].label,i==g_ActionGroup);
+    const auto& group=kActionGroups[g_ActionGroup];
+    for(int i=0;i<group.count;++i)
+        DrawActionButton(dc,ActionButtonRect(i,2,width,119),group.actions[i].label,i==g_ActionSelection);
+}
+
+void ClickActionMenu(int width, POINT point)
+{
+    for(int i=0;i<ARRAYSIZE(kActionGroups);++i) {
+        const RECT bounds=ActionButtonRect(i,3,width,39);
+        if(PtInRect(&bounds,point)) {SelectActionGroup(i);return;}
+    }
+    const auto& group=kActionGroups[g_ActionGroup];
+    for(int i=0;i<group.count;++i) {
+        const RECT bounds=ActionButtonRect(i,2,width,119);
+        if(PtInRect(&bounds,point)) {RunMenuAction(group.actions[i]);return;}
+    }
+}
+}
+
 void LayoutHudWindows()
 {
     const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
     g_UiScale=layout.scale;
     const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
     const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,layout.dialogue};
+    if(g_ActionWindow) {
+        const auto& equipment=layout.equipment;
+        const int menuTop=equipment.y+equipment.height+int(std::lround(8*g_UiScale));
+        SetWindowPos(g_ActionWindow,nullptr,equipment.x,menuTop,equipment.width,
+            (std::max)(1,int(std::lround(266*g_UiScale))),SWP_NOZORDER|SWP_NOACTIVATE);
+        InvalidateRect(g_ActionWindow,nullptr,FALSE);
+    }
     if(g_LogoWindow) g_Artwork->PrepareLogo(layout.logo.width,layout.logo.height);
     for(int i=0;i<4;++i) if(windows[i]) {
         const auto& r=rects[i];
@@ -154,20 +292,30 @@ RECT BagCell(int slot,int width) {
     return {x,y,x+(width-24)/2-4,y+52};
 }
 
+RECT BackpackButton(int width) {
+    return {width-365,4,width-206,32};
+}
+
 void DrawBagPanel(HDC dc,int width)
 {
-    RECT title={14,6,width-12,32};
+    RECT title={14,6,width/3,32};
     SelectObject(dc,g_DetailFont);
-    DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_NOPREFIX);
-    RECT hint={width/3,6,width-212,32};
-    DrawTextW(dc,L"물품 클릭 또는 1–4 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    RECT hint={width/3,6,width-373,32};
+    DrawTextW(dc,L"1–4 물품 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    RECT backpack=BackpackButton(width);
+    HBRUSH backpackBrush=CreateSolidBrush(RGB(38,64,61));
+    FillRect(dc,&backpack,backpackBrush);
+    DeleteObject(backpackBrush);
+    const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
+    DrawTextW(dc,action,-1,&backpack,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     RECT next={width-200,6,width-100,32},close={width-96,6,width-12,32};
     DrawTextW(dc,L"다음 Space",-1,&next,DT_CENTER|DT_SINGLELINE);
     DrawTextW(dc,L"닫기 B",-1,&close,DT_CENTER|DT_SINGLELINE);
     const auto& items=g_World->BagItems();
     if(items.empty()) {
         RECT empty={18,55,width-16,100};
-        DrawTextW(dc,L"배낭이 비었습니다. 채집할 곳이나 보급품 곁에서 F를 누르세요.",-1,&empty,DT_WORDBREAK);
+        DrawTextW(dc,L"배낭이 비었습니다. 보급품이나 채집할 곳에 다가가 행동하세요.",-1,&empty,DT_WORDBREAK);
     }
     for(int slot=0;slot<4;++slot) {
         const int index=g_World->BagPage()*4+slot;
@@ -190,20 +338,44 @@ void DrawBagPanel(HDC dc,int width)
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if(message==WM_ERASEBKGND) return 1;
-    const bool bag=(window==g_DialogueWindow && g_World && g_World->BagOpen());
-    if(message==WM_NCHITTEST) return bag?HTCLIENT:HTTRANSPARENT;
-    if(bag && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
-    if(bag && message==WM_LBUTTONUP) {
+    const bool actionMenu=window==g_ActionWindow;
+    const bool equipment=window==g_EquipmentWindow;
+    const bool dialogue=window==g_DialogueWindow;
+    const bool bag=dialogue && g_World && g_World->BagOpen();
+    const bool pages=dialogue && g_World && !bag && !g_InspectionVisible && !g_VisibleDialogue.empty();
+    const bool clickable=actionMenu || equipment || bag || pages;
+    if(message==WM_NCHITTEST) return clickable?HTCLIENT:HTTRANSPARENT;
+    if(clickable && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if(clickable && message==WM_RBUTTONUP) {SetActionMenu(!g_ActionMenuOpen);return 0;}
+    if(clickable && message==WM_LBUTTONUP) {
         RECT area;GetClientRect(window,&area);
         POINT point={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
         const int width=int(std::lround(area.right/g_UiScale));
+        if(actionMenu) {ClickActionMenu(width,point);return 0;}
+        if(equipment) {
+            for(int i=0;i<ARRAYSIZE(kHudActions);++i) {
+                const RECT bounds=ActionButtonRect(i,3,width,139);
+                if(!PtInRect(&bounds,point)) continue;
+                if(kHudActions[i].key==GLFW_KEY_TAB) SetActionMenu(!g_ActionMenuOpen);
+                else RunMenuAction(kHudActions[i]);
+                break;
+            }
+            return 0;
+        }
+        if(pages) {
+            const int height=int(std::lround(area.bottom/g_UiScale));
+            if(g_World->HasDialoguePages() && point.y>=height-32 && point.x>=width-90) g_World->NextDialoguePage();
+            return 0;
+        }
+        const RECT backpack=BackpackButton(width);
+        if(PtInRect(&backpack,point)) {g_World->ToggleBackpack();return 0;}
         if(point.y>=4 && point.y<32 && point.x>=width-200) {
             if(point.x>=width-96) g_World->DismissDialogue();
             else g_World->NextDialoguePage();
             return 0;
         }
         for(int slot=0;slot<4;++slot) {
-            RECT cell=BagCell(slot,int(std::lround(area.right/g_UiScale)));
+            RECT cell=BagCell(slot,width);
             if(PtInRect(&cell,point)) {g_World->UseBagSlot(slot);break;}
         }
         return 0;
@@ -250,13 +422,17 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 				brush=CreateSolidBrush(colors[i]); FillRect(dc,&track,brush); DeleteObject(brush);
 			}
 		}
-		else if(window==g_EquipmentWindow)
+		else if(equipment)
 		{
 			RECT title={14,10,280,33}; SetTextColor(dc,RGB(151,189,187));
 			DrawTextW(dc,L"장비 · 탐험",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-			RECT content={14,38,area.right-14,area.bottom-10}; SetTextColor(dc,RGB(209,218,215));
+			SelectObject(dc,g_DetailFont);
+			RECT content={14,38,area.right-14,135}; SetTextColor(dc,RGB(209,218,215));
 			DrawTextW(dc,g_EquipmentText.c_str(),-1,&content,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+			for(int i=0;i<ARRAYSIZE(kHudActions);++i)
+				DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,139),kHudActions[i].label);
 		}
+		else if(actionMenu) DrawActionMenu(dc,logicalWidth);
 		else if(bag) DrawBagPanel(dc,logicalWidth);
 		else if(g_InspectionVisible)
 		{
@@ -272,6 +448,11 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
                 area.left+=62;
             }
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+            if(pages && g_World->HasDialoguePages()) {
+                SelectObject(dc,g_LabelFont);
+                const RECT next={logicalWidth-90,logicalHeight-31,logicalWidth-10,logicalHeight-6};
+                DrawActionButton(dc,next,L"다음");
+            }
 		}
 		SelectObject(dc,oldFont);
 		RestoreDC(dc,savedDc);
@@ -337,9 +518,10 @@ void ChangeViewZoom(int direction)
     ResizeGame(g_WindowWidth,g_WindowHeight);
 }
 
-void KeyInput(GLFWwindow*, int key, int, int action, int mods)
+namespace {
+void RunGameShortcut(int key, int mods)
 {
-	if (action != GLFW_PRESS) return;
+    if(!g_World) return;
     if(key==GLFW_KEY_EQUAL || key==GLFW_KEY_KP_ADD) {ChangeViewZoom(1);return;}
     if(key==GLFW_KEY_MINUS || key==GLFW_KEY_KP_SUBTRACT) {ChangeViewZoom(-1);return;}
 	if (key == GLFW_KEY_N)
@@ -356,6 +538,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 
 	if(key==GLFW_KEY_R && (mods & GLFW_MOD_SHIFT)) {g_World->ToggleSleep();return;}
     if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
+    if(g_World->BackpackBusy() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
 	if (key == GLFW_KEY_G) {
@@ -370,6 +553,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
     if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
         g_World->UseBagSlot(key-GLFW_KEY_1);return;
     }
+    if(g_World->BagOpen() && key==GLFW_KEY_5) {g_World->ToggleBackpack();return;}
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
 	if (key == GLFW_KEY_ENTER) g_World->ServiceWaterPump();
@@ -433,6 +617,46 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 	if (key == GLFW_KEY_X) g_World->RangedAttack();
 
 	if (key == GLFW_KEY_C) g_World->Reload();
+}
+}
+
+void KeyInput(GLFWwindow*, int key, int, int action, int mods)
+{
+    if(action!=GLFW_PRESS) return;
+    if(key==GLFW_KEY_TAB) {SetActionMenu(!g_ActionMenuOpen);return;}
+    if(g_ActionMenuOpen) {
+        switch(key) {
+        case GLFW_KEY_ESCAPE: SetActionMenu(false);return;
+        case GLFW_KEY_LEFT: SelectActionGroup((g_ActionGroup+ARRAYSIZE(kActionGroups)-1)%ARRAYSIZE(kActionGroups));return;
+        case GLFW_KEY_RIGHT: SelectActionGroup((g_ActionGroup+1)%ARRAYSIZE(kActionGroups));return;
+        case GLFW_KEY_UP:
+        case GLFW_KEY_DOWN: {
+            const int count=kActionGroups[g_ActionGroup].count;
+            g_ActionSelection=(g_ActionSelection+count+(key==GLFW_KEY_UP?-1:1))%count;
+            InvalidateRect(g_ActionWindow,nullptr,FALSE);
+            return;
+        }
+        case GLFW_KEY_ENTER: RunMenuAction(kActionGroups[g_ActionGroup].actions[g_ActionSelection]);return;
+        default: SetActionMenu(false);break;
+        }
+    }
+    RunGameShortcut(key,mods);
+}
+
+void MouseInput(GLFWwindow* window, int button, int action, int)
+{
+    if(action!=GLFW_RELEASE || !g_World) return;
+    if(button==GLFW_MOUSE_BUTTON_RIGHT) {SetActionMenu(!g_ActionMenuOpen);return;}
+    if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
+    if(g_ActionMenuOpen) {SetActionMenu(false);return;}
+    if(g_World->BagOpen() || !g_Renderer) return;
+    int width=0,height=0;
+    glfwGetWindowSize(window,&width,&height);
+    if(width<=0 || height<=0) return;
+    double x=0.,y=0.;
+    glfwGetCursorPos(window,&x,&y);
+    g_World->InteractAt(float((x/width-.5)*g_Renderer->ViewWidth()),
+        float((.5-y/height)*g_Renderer->ViewHeight()));
 }
 
 int main(int argc, char** argv)
@@ -527,6 +751,8 @@ int main(int argc, char** argv)
 	g_EquipmentWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,928,18,334,180,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	SetWindowLongPtrW(g_StatusWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	SetWindowLongPtrW(g_EquipmentWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
+	g_ActionWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
+	if(g_ActionWindow) SetWindowLongPtrW(g_ActionWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 
     g_World = useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
         new PrototypeWorld(g_Renderer, 1280, 720);
@@ -545,6 +771,7 @@ int main(int argc, char** argv)
 	glfwGetFramebufferSize(window, &width, &height);
 	ResizeGame(width, height);
 	glfwSetKeyCallback(window, KeyInput);
+	glfwSetMouseButtonCallback(window, MouseInput);
     glfwSetScrollCallback(window,[](GLFWwindow*,double,double delta) {
         if(delta!=0.) ChangeViewZoom(delta>0.?1:-1);
     });
@@ -707,7 +934,7 @@ int main(int argc, char** argv)
         }
         const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
 		lastFrame = now;
-		UpdateMovement(window,*g_World);
+		UpdateMovement(window,*g_World,!g_ActionMenuOpen);
 		g_World->Update(delta);
         if(!drawable) {
             // Only iconification pauses game time. A hidden or empty surface still runs the world.
@@ -836,9 +1063,9 @@ int main(int argc, char** argv)
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
-    for(HWND child : {g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
+    for(HWND child : {g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
         if(child && IsWindow(child)) DestroyWindow(child);
-    g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
+    g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);

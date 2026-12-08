@@ -2,6 +2,7 @@
 #include "PrototypeWorld.h"
 #include "ModularBuildingModel.h"
 #include <Windows.h>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -41,9 +42,23 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 21;
+constexpr int kCurrentSaveVersion = 28;
+
+bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
 bool WriteSaveFile(const std::wstring& path,const std::string& data) {
+    {
+        // Protect damaged saves from the former backpack-only format. Valid saves can be migrated.
+        std::ifstream existing(path,std::ios::binary);
+        constexpr char backpackV22[]="REASCEND-22 ", backpackV23[]="REASCEND-23 ";
+        char prefix[sizeof(backpackV22)]{};
+        if(existing.read(prefix,sizeof(prefix)-1) &&
+           (std::strcmp(prefix,backpackV22)==0 || std::strcmp(prefix,backpackV23)==0)) {
+            int previousFormat=0;
+            std::string previousPayload;
+            if(!ReadSaveFile(path,previousFormat,previousPayload)) return false;
+        }
+    }
     const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
     file << "REASCEND-" << kCurrentSaveVersion << ' '<<Checksum(data)<<'\n'<<data;
@@ -91,7 +106,7 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
             size_t(t.index)<(t.facility?m_Facilities.size():m_Buildings.size())));
     };
     if(!target(m_Interior) || m_CrateWorkshop< -1 || m_CrateWorkshop>=int(m_Facilities.size()+m_Buildings.size())) return false;
-    for(auto& value:m_Resources) a(value);
+    for(int i=0;i<ItemArt::Water;++i) a(m_Resources[i]);
     for(auto& value:m_DistrictStores[WorkshopDistrict()]) a(value);
     for(auto& value:m_Knowledge) {a(value); if(value<0 || value>2) return false;}
     for(auto& item:m_Loot) a(item.worldX,item.worldY,item.collected);
@@ -131,6 +146,25 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
         }
     }
     return a.good();
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveLootInventory(Archive& archive)
+{
+    const auto supplies=[&](PlayerInventory& items) {
+        for(int i=ItemArt::Water;i<=ItemArt::Chip;++i) {
+            archive(items[i]);
+            if(!archive.good() || items[i]<0) return false;
+        }
+        return true;
+    };
+    if(!supplies(m_Resources)) return false;
+    // Locker IDs already appear in the base archive. Use the same stable order on load and save.
+    std::vector<int> addresses;
+    for(const auto& locker:m_PlayerLockers) addresses.push_back(locker.first);
+    std::sort(addresses.begin(),addresses.end());
+    for(const int address:addresses) if(!supplies(m_PlayerLockers.at(address))) return false;
+    return true;
 }
 
 bool PrototypeWorld::SaveGame(const std::wstring& path)
@@ -175,7 +209,7 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         for(auto& entry:m_PlayerLockers) {
             int id=entry.first;
             archive(id);
-            for(auto& item:entry.second) archive(item);
+            for(int i=0;i<ItemArt::Water;++i) archive(entry.second[i]);
         }
         payload<<"\nREGIONS ";
         for(auto& shop:m_CityWorkshops) {
@@ -194,7 +228,33 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         }
         payload<<"\nMEALS ";
         for(auto& npc:m_Residents) archive(npc.mealsToday);
-        ok=WriteSaveFile(path,payload.str());
+        payload<<"\nRESIDENT_REST ";
+        for(auto& npc:m_Residents) {
+            int rest=static_cast<int>(npc.rest);
+            archive(npc.fatigue,rest);
+        }
+        payload<<"\nRESIDENT_SUPPLIES ";
+        for(auto& npc:m_Residents) {
+            archive(npc.hydration,npc.drinkingWater,npc.homeWater);
+            for(auto& stock:npc.homeSupplies) archive(stock);
+        }
+        payload<<"\nNEIGHBORHOOD_WATER ";
+        size_t outletCount=m_NeighborhoodWater.size();
+        archive(outletCount);
+        for(auto& outlet:m_NeighborhoodWater)
+            archive(outlet.stock.resourceTaken,outlet.stock.resourceReadyAt);
+        payload<<"\nBACKPACK ";
+        bool worn=BackpackEquipped() || m_BackpackState==BackpackState::PickingUp;
+        archive(worn);
+        if(!worn) {
+            auto& ground=m_BackpackGround;
+            auto& interior=ground.interior;
+            archive(ground.x,ground.y,ground.elevation,ground.floor,ground.usesBuildingSurface,
+                interior.model,interior.x,interior.y,interior.facingX,interior.facingY,interior.index,
+                interior.facility,m_BackpackFacing);
+        }
+        payload<<"\nLOOT_INVENTORY ";
+        if(ArchiveLootInventory(archive)) ok=WriteSaveFile(path,payload.str());
     }
     SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
     return ok;
@@ -355,7 +415,11 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             int id=-1;
             archive(id);
             if(id<0 || size_t(id)>=sites || world->m_PlayerLockers.count(id)) return {};
-            for(auto& item:world->m_PlayerLockers[id]) { archive(item); if(!archive.good() || item<0) return {}; }
+            auto& items=world->m_PlayerLockers[id];
+            for(int slot=0;slot<ItemArt::Water;++slot) {
+                archive(items[slot]);
+                if(!archive.good() || items[slot]<0) return {};
+            }
         }
     }
     if(format>=16) {
@@ -400,6 +464,80 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             if(!archive.good() || npc.mealsToday<0 || npc.mealsToday>2) return {};
         }
     }
+    if(format>=24) {
+        std::string marker;
+        if(!(input>>marker) || marker!="RESIDENT_REST") return {};
+        for(auto& npc:world->m_Residents) {
+            int rest=0;
+            archive(npc.fatigue,rest);
+            if(!archive.good() || !(npc.fatigue>=0 && npc.fatigue<=100) ||
+               rest<0 || rest>int(ResidentRest::Sleeping) || (rest!=0 && npc.home<0)) return {};
+            if(rest==int(ResidentRest::Sleeping)) {
+                const auto home=world->ResidentHomeEntrance(npc);
+                if(npc.interior.model!=home.model || npc.interior.index!=home.index ||
+                   npc.interior.facility!=home.facility || npc.floor!=0) return {};
+            }
+            npc.rest=static_cast<ResidentRest>(rest);
+        }
+    }
+    if(format>=25) {
+        std::string marker;
+        if(!(input>>marker) || marker!="RESIDENT_SUPPLIES") return {};
+        for(auto& npc:world->m_Residents) {
+            archive(npc.hydration,npc.drinkingWater,npc.homeWater);
+            if(!archive.good() || !(npc.hydration>=0 && npc.hydration<=100) ||
+               npc.drinkingWater<0 || npc.drinkingWater>kResidentStorageLimit ||
+               npc.homeWater<0 || npc.homeWater>kResidentStorageLimit) return {};
+            for(auto& stock:npc.homeSupplies) {
+                archive(stock);
+                if(!archive.good() || stock<0 || stock>kResidentStorageLimit) return {};
+            }
+        }
+    }
+    if(format>=26) {
+        std::string marker;
+        size_t count=0;
+        if(!(input>>marker>>count) || marker!="NEIGHBORHOOD_WATER" ||
+            count!=world->m_NeighborhoodWater.size()) return {};
+        for(auto& outlet:world->m_NeighborhoodWater) {
+            auto& stock=outlet.stock;
+            archive(stock.resourceTaken,stock.resourceReadyAt);
+            if(!archive.good() || stock.resourceTaken<0 ||
+                stock.resourceTaken>world->WaterOutletRule(outlet).stock ||
+                !(stock.resourceReadyAt>=0.f) ||
+                (stock.resourceTaken>0 && stock.resourceReadyAt==0.f)) return {};
+        }
+    }
+    if(format==22 || format==23 || format>=27) {
+        std::string marker;
+        if(!(input>>marker) || marker!="BACKPACK") return {};
+        bool worn=true;
+        archive(worn);
+        if(!worn && format>=23) {
+            auto& ground=world->m_BackpackGround;
+            auto& interior=ground.interior;
+            auto& facing=world->m_BackpackFacing;
+            archive(ground.x,ground.y,ground.elevation,ground.floor,ground.usesBuildingSurface,
+                interior.model,interior.x,interior.y,interior.facingX,interior.facingY,interior.index,
+                interior.facility,facing);
+            if(!archive.good() || !(std::abs(ground.x)<=kWorldExtent && std::abs(ground.y)<=kWorldExtent &&
+                ground.elevation>=0.f && ground.elevation<=64.f) || ground.floor<0 || ground.floor>16 ||
+                facing<0 || facing>=8 || interior.model< -1 || interior.model>=ModularBuildings::ModelCount) return {};
+            if(interior.model>=0) {
+                const auto count=interior.facility?world->m_Facilities.size():world->m_Buildings.size();
+                if(!ground.usesBuildingSurface || interior.index<0 || size_t(interior.index)>=count) return {};
+            } else if(ground.floor!=0 || interior.index!=-1) return {};
+            world->m_BackpackState=BackpackState::Grounded;
+            world->m_BackpackAction=1.f;
+        } else if(!worn && format==22 && world->FindBackpackPlacement()) {
+            world->m_BackpackState=BackpackState::Grounded;
+            world->m_BackpackAction=1.f;
+        }
+    }
+    if(format>=28) {
+        std::string marker;
+        if(!(input>>marker) || marker!="LOOT_INVENTORY" || !world->ArchiveLootInventory(archive)) return {};
+    }
     if(!archive.good() || !(input>>std::ws).eof()) return {};
     if(!expanded) {
         world->ExpandDistrictPopulation();
@@ -407,6 +545,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     }
     world->m_CameraX=world->m_PlayerX;
     world->m_CameraY=world->m_PlayerY;
+    world->m_PlayerYaw=PlayerMotion::FacingAngle(world->m_PlayerFacing);
     world->RebuildSceneGraph();
     for(size_t i=0;i<world->m_Loot.size();++i) {
         auto* actor=world->m_SceneGraph.FindActor(world->m_LootActors[i]);

@@ -150,7 +150,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->SetTerrainCamera(m_CameraX,m_CameraY,WorldContent::kTileHalfHeightPixels);
     const float entryDistance=m_PlayerMotion==PlayerMotion::Run?.18f:.12f;
     const float entryBlend=(std::min)(1.f,m_PlayerEntryDistance/entryDistance);
-    m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
+    const float playerPhase=m_PlayerMotion==PlayerMotion::Idle?m_PlayerIdlePhase:m_PlayerGaitPhase;
+    m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,playerPhase,entryBlend);
     m_Renderer->SetWorldLayout(m_Layout);
     m_Renderer->BeginFrame(elapsedSeconds);
     m_Renderer->SetWorldLight(DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)));
@@ -463,7 +464,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         m_Renderer->DrawPlayerShadow(sx,sy,npcHeight,npc.interior.model<0);
                         m_Renderer->DrawPlayerSprite(sx,sy,npcHeight,z,
                             npc.role==1?.92f:.72f,npc.isLegacy?.68f:.90f,npc.role==2?.94f:.70f);
-                        m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,m_PlayerGaitPhase,entryBlend);
+                        m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,playerPhase,entryBlend);
                     } else {
                         m_Renderer->BeginActorDepth(sy,z,npcHeight);
                         DrawCharacter(sx,sy,npc.isLegacy,npc.walking,false,npc.gaitPhase);
@@ -1484,9 +1485,9 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         m_Renderer->EndActorDepth();
     }
     if(player) {
+        const float phase=m_PlayerMotion==PlayerMotion::Idle?m_PlayerIdlePhase:m_PlayerGaitPhase;
         if(m_Renderer->DrawPlayerModel(screenX,screenY,PlayerRenderElevation(),m_PlayerMotion,
-            m_PlayerFacing,m_PlayerGaitPhase,m_Interior.model<0,
-            m_PreviousPlayerMotion,m_PreviousPlayerPhase,m_PlayerTransition)) return;
+            m_PlayerFacing,phase,m_Interior.model<0)) return;
     }
     const float bob=moving?sinf((player?m_PlayerGaitPhase:gaitPhase)*6.283185f)*WorldContent::ProjectedHeight(.035f):0.f;
     if(m_Renderer->HasPhotoAssets())

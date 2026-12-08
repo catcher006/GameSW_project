@@ -192,6 +192,7 @@
     <ClInclude Include="AlleySurface.h" />
     <ClInclude Include="UrbanPlanning.h" />
     <ClInclude Include="SceneGraph.h" />
+    <ClInclude Include="Backpack.h" />
     <ClInclude Include="PlayerAnimation.h" />
     <ClInclude Include="PlayerWeapons.h" />
     <ClInclude Include="GameInput.h" />

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include <numeric>
 #include "PrototypeWorld.h"
+#include "Backpack.h"
 #include "FacilityArtRules.h"
 #include "WorldBackground.h"
 #include "ScreenScale.h"
@@ -45,6 +46,10 @@ constexpr float kBackgroundBoundaryMargin=.125f;
 constexpr float kDoorReach=2.f;
 constexpr float kDoorApproachDepth=6.f;
 constexpr float kDoorMotionSeconds=.55f;
+
+float UpdateHumanFatigue(float fatigue,float dt,bool moving,bool sleeping) {
+    return sleeping?fmaxf(0.f,fatigue-dt*2.f):fminf(100.f,fatigue+dt*(moving?.1f:.04f));
+}
 
 unsigned DoorKey(bool facility,int index) {
     return unsigned(index)*2u+unsigned(facility);
@@ -322,8 +327,12 @@ void PrototypeWorld::Update(float deltaTime)
 {
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
     AdvanceDoors(motionDt);
+    const bool handlingBackpack=BackpackBusy();
     const auto previousMotion=m_PlayerMotion;
-    float actualDistance=0.f;
+    const float previousPoseSpeed=m_PlayerPoseSpeed;
+    const float oldX=m_PlayerX,oldY=m_PlayerY;
+    float actualDistance=UpdateBackpack(motionDt);
+    float targetYaw=m_PlayerYaw;
     const float previousDay=DayLighting::WorldDay(m_WorldSeconds);
 	m_WorldSeconds += motionDt;
 	float screenMoveX = 0.f;
@@ -336,54 +345,58 @@ void PrototypeWorld::Update(float deltaTime)
 	if (m_MoveUp) screenMoveY += 1.f;
 
 	if (m_MoveDown) screenMoveY -= 1.f;
-	m_PlayerMoving = screenMoveX != 0.f || screenMoveY != 0.f;
-    if(m_PlayerMoving) m_Sleeping=false;
+    const float inputLength=std::hypot(screenMoveX,screenMoveY);
+    const bool hasMovementInput=!handlingBackpack && inputLength>0.f;
+    if(handlingBackpack) {
+        m_PlayerVelocity={};
+    } else if(hasMovementInput || m_PlayerVelocity.Speed()>0.f) {
+        PlayerMotion::GroundVelocity target;
+        if(hasMovementInput) {
+            // Convert screen-relative input to a direction on the ground plane.
+            const float scale=(m_RunHeld?PlayerMotion::RunSpeed:kPlayerSpeed)*.70710678f/inputLength;
+            target={(screenMoveX+screenMoveY)*scale,(screenMoveY-screenMoveX)*scale};
+        }
+        const auto step=PlayerMotion::ApproachVelocity(m_PlayerVelocity,target,motionDt,
+            hasMovementInput?PlayerMotion::AccelerationResponse:PlayerMotion::BrakingResponse);
+        m_PlayerVelocity=step.velocity;
+        const float distance=step.displacement.Speed();
+        if(distance>0.f) {
+            const auto nearby=m_Interior.model<0?FindInteriorEntrance(true):m_Interior;
+            const int steps=int(std::ceil(distance/(nearby.model<0?.1f:.04f)));
+            const float dx=step.displacement.x/steps,dy=step.displacement.y/steps;
+            // Keep the same swept movement on stairs and at narrow doors.
+            for(int i=0;i<steps;++i) {
+                if(dx!=0.f && !TryMovePlayer(m_PlayerX+dx,m_PlayerY,nearby)) m_PlayerVelocity.x=0.f;
+                if(dy!=0.f && !TryMovePlayer(m_PlayerX,m_PlayerY+dy,nearby)) m_PlayerVelocity.y=0.f;
+            }
+        }
+        if(!hasMovementInput && m_PlayerVelocity.Speed()<PlayerMotion::StopSpeed) m_PlayerVelocity={};
+        actualDistance=std::hypot(m_PlayerX-oldX,m_PlayerY-oldY);
+    }
+    m_PlayerMoving=actualDistance>.0001f;
+    if(hasMovementInput || m_PlayerMoving) m_Sleeping=false;
     m_Satiety=fmaxf(0.f,m_Satiety-motionDt*(m_PlayerMoving?.09f:.05f));
-    m_Fatigue=m_Sleeping?fmaxf(0.f,m_Fatigue-motionDt*2.f):fminf(100.f,m_Fatigue+motionDt*(m_PlayerMoving?.1f:.04f));
+    m_Fatigue=UpdateHumanFatigue(m_Fatigue,motionDt,m_PlayerMoving,m_Sleeping);
     if(m_Sleeping && m_Fatigue<=0.f) {m_Sleeping=false;SetDialogue("[수면] 충분히 쉬었습니다.");}
 
-	if (m_PlayerMoving)
-	{
-		const float length = sqrtf(screenMoveX * screenMoveX + screenMoveY * screenMoveY);
-		screenMoveX /= length;
-		screenMoveY /= length;
-
-		// 화면 기준 8방향 입력을 등각 월드 축으로 변환한다.
-		const float worldMoveX = (screenMoveX + screenMoveY) * 0.70710678f;
-		const float worldMoveY = (screenMoveY - screenMoveX) * 0.70710678f;
-		const float oldX = m_PlayerX;
-		const float oldY = m_PlayerY;
-		// Door leaves and stair treads are narrower than outdoor navigation cells.
-		const float distance = (m_RunHeld?PlayerMotion::RunSpeed:kPlayerSpeed) * motionDt;
-		const auto nearby=m_Interior.model<0?FindInteriorEntrance(true):m_Interior;
-		const int steps = static_cast<int>(ceilf(distance / (nearby.model<0?.1f:.04f)));
-		for (int step = 0; step < steps; ++step)
-		{
-			const float dx = worldMoveX * distance / steps;
-			const float dy = worldMoveY * distance / steps;
-			if(dx!=0.f) TryMovePlayer(m_PlayerX+dx,m_PlayerY,nearby);
-			if(dy!=0.f) TryMovePlayer(m_PlayerX,m_PlayerY+dy,nearby);
-		}
-		const float traveled = hypotf(m_PlayerX - oldX, m_PlayerY - oldY);
-        actualDistance=traveled;
-		m_PlayerMoving = traveled > 0.0001f;
-        if(m_PlayerMoving) {
-            const float dx=m_PlayerX-oldX,dy=m_PlayerY-oldY;
-            m_PlayerFacing=PlayerMotion::Direction(dx-dy,dx+dy);
-        } else m_PlayerFacing=PlayerMotion::Direction(screenMoveX,screenMoveY);
-		m_Stamina = fmaxf(18.f, m_Stamina - traveled * (m_RunHeld?.66f:.22f));
-		m_ExerciseDistance += traveled;
-
-		if (m_ExerciseDistance >= 24.f)
-		{
-			m_ExerciseDistance = 0.f;
-			AddSurvivalExperience(6.f);
-		}
-	}
-	else
-	{
-		m_Stamina = fminf(100.f, m_Stamina + deltaTime * 7.f * (m_Satiety<20.f?.45f:1.f) * (m_Thirst<20.f?.5f:1.f) * (m_Fatigue>75.f?.5f:1.f));
-	}
+    if(m_PlayerMoving) {
+        const float dx=m_PlayerX-oldX,dy=m_PlayerY-oldY;
+        m_PlayerFacing=PlayerMotion::Direction(dx-dy,dx+dy);
+        targetYaw=PlayerMotion::Heading(dx-dy,dx+dy);
+        if(!handlingBackpack) {
+            m_Stamina=fmaxf(18.f,m_Stamina-actualDistance*(m_PlayerVelocity.Speed()>kPlayerSpeed+PlayerMotion::StopSpeed?.66f:.22f));
+            m_ExerciseDistance+=actualDistance;
+            if(m_ExerciseDistance>=24.f) {
+                m_ExerciseDistance=0.f;
+                AddSurvivalExperience(6.f);
+            }
+        }
+    } else if(hasMovementInput) {
+        m_PlayerFacing=PlayerMotion::Direction(screenMoveX,screenMoveY);
+        targetYaw=PlayerMotion::Heading(screenMoveX,screenMoveY);
+    } else if(!handlingBackpack) {
+        m_Stamina=fminf(100.f,m_Stamina+motionDt*7.f*(m_Satiety<20.f?.45f:1.f)*(m_Thirst<20.f?.5f:1.f)*(m_Fatigue>75.f?.5f:1.f));
+    }
     IndexGuardCandidates();
     for(auto& guard:m_Guards) {
         const float offset=guard.offset;
@@ -395,20 +408,26 @@ void PrototypeWorld::Update(float deltaTime)
         }
         guard.treadPhase=std::fmod(guard.treadPhase+(guard.offset-offset)*segment*5.f+10.f,1.f);
     }
-    m_PlayerMotion=m_PlayerMoving?(m_RunHeld?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
-    if(previousMotion!=m_PlayerMotion) {
-        m_PreviousPlayerMotion=previousMotion;
-        m_PreviousPlayerPhase=m_PlayerGaitPhase;
-        m_PlayerTransition=0.f;
+    const bool handlingPose=m_BackpackState==BackpackState::PuttingDown || m_BackpackState==BackpackState::PickingUp;
+    if(handlingPose) {
+        const float turnBlend=PlayerMotion::Ease(m_BackpackSettle/PlayerMotion::TransitionSeconds);
+        m_PlayerFacing=m_BackpackFacing;
+        m_PlayerYaw=PlayerMotion::FacingAngle(m_BackpackFacing)+m_BackpackStartTurn*turnBlend;
+        m_PlayerPoseSpeed=m_BackpackStartSpeed*turnBlend;
+        m_PlayerIdlePhase=PlayerMotion::WrappedPhase(std::remainder(m_BackpackStartIdlePhase,1.f)*turnBlend);
+    } else {
+        m_PlayerYaw=PlayerMotion::TurnToward(m_PlayerYaw,targetYaw,motionDt);
+        const float speed=handlingBackpack && motionDt>0.f?actualDistance/motionDt:m_PlayerVelocity.Speed();
+        m_PlayerPoseSpeed=speed>PlayerMotion::StopSpeed?speed:previousPoseSpeed*std::exp(-motionDt/.045f);
+        if(m_PlayerPoseSpeed<PlayerMotion::StopSpeed) m_PlayerPoseSpeed=0.f;
+        if(!handlingBackpack) m_PlayerIdlePhase=PlayerMotion::Advance(m_PlayerIdlePhase,0.f,PlayerMotion::Idle,motionDt);
     }
-    m_PlayerTransition=(std::min)(1.f,m_PlayerTransition+motionDt/.12f);
-    if((previousMotion==PlayerMotion::Idle)!=(m_PlayerMotion==PlayerMotion::Idle)) {
-        m_PlayerGaitPhase=0.f;
-        m_PlayerEntryDistance=0.f;
-    }
-    if(m_PlayerMotion!=PlayerMotion::Idle) m_PlayerEntryDistance+=actualDistance;
-    m_PlayerGaitPhase=PlayerMotion::Advance(m_PlayerGaitPhase,actualDistance,m_PlayerMotion,motionDt);
-	m_Thirst = fmaxf(0.f, m_Thirst - deltaTime * 0.12f);
+    m_PlayerMotion=m_PlayerMoving && !handlingPose?
+        (m_PlayerPoseSpeed>PlayerMotion::WalkSpeed+PlayerMotion::StopSpeed?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
+    if(previousMotion==PlayerMotion::Idle) m_PlayerEntryDistance=0.f;
+    m_PlayerEntryDistance+=actualDistance;
+    m_PlayerGaitPhase=PlayerMotion::WrappedPhase(m_PlayerGaitPhase+
+        actualDistance/PlayerMotion::StrideDistance((previousPoseSpeed+m_PlayerPoseSpeed)*.5f));
 	// Equal offsets on both ground axes raise the fixed camera without
 	// changing the shared projection used by terrain and building meshes.
 	const float elevationOffset=WorldContent::ProjectedHeight(m_PlayerElevation)/(2.f*WorldContent::kTileHalfHeightPixels);
@@ -420,42 +439,72 @@ void PrototypeWorld::Update(float deltaTime)
 		ResidentNpc& npc=m_Residents[i];
 		const float previousX=npc.worldX,previousY=npc.worldY;
         if(newDay) npc.mealsToday=0;
+        npc.hydration=fmaxf(0.f,npc.hydration-motionDt*kHydrationLoss);
         const float energyUsed=motionDt*(npc.walking && npc.machineRecovery<=0.f?1.25f:1.f);
         npc.hunger=fminf(ResidentNpc::MealHunger,npc.hunger+energyUsed);
+        npc.fatigue=UpdateHumanFatigue(npc.fatigue,motionDt,npc.walking,npc.rest==ResidentRest::Sleeping);
         if(npc.machineRecovery>0.f) {
             npc.walking=false; npc.stepDistance=0.f;
             npc.machineRecovery=fmaxf(0.f,npc.machineRecovery-motionDt);
             continue;
         }
-        EatResidentMeal(npc);
+        if(npc.rest!=ResidentRest::Sleeping) {
+            if(npc.hydration<35.f && npc.drinkingWater>0) {
+                --npc.drinkingWater;
+                npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
+            }
+            const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+                npc.meals==0 && npc.belongings[5]==0;
+            if(hungry && npc.pantry==0) TryShareResidentMeal(int(i));
+            EatResidentMeal(npc);
+        }
         auto& shop=m_CityWorkshops[npc.village];
-        const bool crateReady=npc.crateOrderPending && npc.belongings[0]>=kCrateWood;
-        const bool poweredWork=int(i)==shop.worker &&
-            npc.personalKnowledge>0 && npc.belongings[2]>0 && npc.belongings[11]>0 &&
+        const bool crateReady=npc.crateOrderPending && npc.belongings[ItemArt::Wood]>=kCrateWood;
+        const bool poweredOrder=int(i)==shop.worker && npc.personalKnowledge>0 &&
             (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
-        if(crateReady) {
+        const bool poweredWork=poweredOrder && npc.belongings[ItemArt::Scrap]>0 &&
+            npc.belongings[ItemArt::MachinePart]>0;
+        const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+            npc.meals==0 && npc.belongings[5]==0;
+        // Complete a nearby water stop before starting another trip home to rest.
+        const float drinkRange=kWaterRecovery*kResidentWalkSpeed/kHydrationLoss;
+        const bool finishingWater=npc.rest==ResidentRest::Awake && npc.supplyItem==ItemArt::RawWater &&
+            npc.workDestination==npc.supplySite && !npc.workRoute.empty() && npc.workRoute.size()<=drinkRange;
+        const bool takingCareOfNeeds=(!finishingWater && UpdateResidentRest(npc)) ||
+            (hungry && UpdateFoodWork(npc)) || UpdateResidentWater(npc) ||
+            (finishingWater && UpdateResidentRest(npc));
+        if(!takingCareOfNeeds && crateReady) {
             if(AtWorkStation(npc,npc.crateWorkshop)) {
-                npc.belongings[0]-=kCrateWood;
+                npc.belongings[ItemArt::Wood]-=kCrateWood;
                 ++npc.personalCrates;
                 npc.crateOrderPending=false;
                 RecordMonitorEvent(npc.village,"crate_produced","주민이 개인 보관 상자를 만들었습니다.",GetWorkSite(npc.crateWorkshop).district);
                 FinishResidentWork(npc);
             }
-        } else if(poweredWork) {
+        } else if(!takingCareOfNeeds && poweredWork) {
             UpdatePoweredWork(npc,shop);
-        } else if(npc.home>=0) {
+        } else if(!takingCareOfNeeds && npc.home>=0) {
+            const bool gathering=(npc.crateOrderPending && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
+                (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,1) ||
+                    ObtainResidentMaterial(npc,ItemArt::MachinePart,1)));
             const bool provision=i>=m_OriginalResidents || m_WorldSeconds>=30.f;
-            if(!provision || !UpdateFoodWork(npc)) {
+            if(!gathering && (!provision || !UpdateFoodWork(npc)) && !StoreResidentSurplus(npc,poweredOrder)) {
                 const int destination=int(i)==shop.worker && shop.site>=0?shop.site:npc.home;
-                AtWorkStation(npc,destination);
+                if(AtWorkStation(npc,destination)) {
+                    npc.goalX=npc.worldX;
+                    npc.goalY=npc.worldY;
+                }
             }
         }
 
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
 		const float distance=sqrtf(dx*dx+dy*dy);
 		if(distance>.003f) {
-            const float step=(std::min)(distance,motionDt*PlayerMotion::WalkSpeed);
-            const auto nearby=FindResidentEntrance(npc);
+            const float step=(std::min)(distance,motionDt*kResidentWalkSpeed);
+            // Outdoor paths were checked against ground collision. Only cross a portal
+            // when entering the resident's own home or finishing an indoor movement.
+            const auto nearby=(npc.rest==ResidentRest::Entering || npc.usesBuildingSurface ||
+                npc.interior.model>=0)?ResidentHomeEntrance(npc):InteriorTarget{};
             const int substeps=(std::max)(1,int(std::ceil(step/.04f)));
             const float stepX=dx/distance*step/substeps,stepY=dy/distance*step/substeps;
             for(int move=0;move<substeps;++move) {
@@ -487,10 +536,13 @@ void PrototypeWorld::Update(float deltaTime)
 	if (m_Weapons.FinishReload(deltaTime))
 		SetDialogue("[장전 완료] 전투 경험치가 높을수록 장전 시간이 짧아집니다.");
 
+	m_Thirst = fmaxf(0.f, m_Thirst - deltaTime * kHydrationLoss);
+
 }
 
-void PrototypeWorld::Interact(bool conversationOnly)
+void PrototypeWorld::Interact(bool conversationOnly,bool includeNearbyLoot)
 {
+    if(!conversationOnly && NearWaterPoint()) {QuickCollect();return;}
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
     if(!conversationOnly && door && !door->leaves.empty()) {
@@ -507,7 +559,12 @@ void PrototypeWorld::Interact(bool conversationOnly)
     }
     const int npc=FindNearbyResident();
     if(npc<0) {
-        SetDialogue("[행동] 문이나 대화할 주민에게 가까이 가세요.");
+        if(conversationOnly) SetDialogue("[대화] 주민에게 가까이 가세요.");
+        else QuickCollect(includeNearbyLoot);
+        return;
+    }
+    if(m_Residents[npc].relationship<=-25) {
+        SetDialogue("[대화] 주민이 대화를 거절했습니다.");
         return;
     }
     m_Residents[npc].relationship=(std::min)(100,m_Residents[npc].relationship+2);
@@ -556,6 +613,7 @@ void PrototypeWorld::ToggleSleep()
     if(m_Interior.model<0) {SetDialogue("[수면] 실내에 들어가서 잠을 청하세요.");return;}
     if(HomeResident(CurrentWorkSite())>=0) {SetDialogue("[수면] 거주자가 있는 집입니다. 빈 건물을 찾으세요.");return;}
     m_Sleeping=true;
+    m_PlayerVelocity={};
     SetDialogue("[수면] 쉬는 중 · 이동하거나 Shift+R로 일어납니다.");
 }
 
@@ -674,14 +732,50 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 	static const std::wstring empty;
 	return m_DialogueRemaining > 0.f ? m_DialogueText : empty;
 }
-void PrototypeWorld::QuickCollect()
+void PrototypeWorld::InteractAt(float screenX,float screenY)
 {
+    if(m_Sleeping || BackpackBusy() || m_BagOpen) return;
+    int picked=-1;
+    float best=(std::numeric_limits<float>::max)();
+    if(m_Interior.model<0) {
+        for(int index=0;index<int(m_Loot.size());++index) {
+            const auto* actor=m_SceneGraph.FindActor(m_LootActors[index]);
+            if(m_Loot[index].collected || !actor || !actor->IsActive()) continue;
+            float x,y;
+            WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&x,&y);
+            const auto art=WorldContent::GroundItem(ItemArt::Water+int(m_Loot[index].type));
+            const float iconY=m_Renderer && !m_Renderer->HasPhotoAssets()?
+                y+art.cellSize*.28f:y-art.bottomMargin*art.cellSize;
+            const float dx=screenX-x;
+            const float iconDy=screenY-iconY;
+            const float markerDy=screenY-(y+art.cellSize+6.f);
+            const float halfSize=art.cellSize*.5f;
+            const bool iconHit=std::abs(dx)<=halfSize && std::abs(iconDy)<=halfSize;
+            const bool markerHit=std::abs(dx)<=7.f && std::abs(markerDy)<=9.f;
+            if(!iconHit && !markerHit) continue;
+            const float dy=iconHit && markerHit?(std::min)(std::abs(iconDy),std::abs(markerDy)):
+                std::abs(iconHit?iconDy:markerDy);
+            const float distance=dx*dx+dy*dy;
+            if(distance<best) {
+                picked=index;
+                best=distance;
+            }
+        }
+    }
+    if(picked>=0) CollectGroundLoot(picked);
+    else Interact(false,false);
+}
+
+void PrototypeWorld::QuickCollect(bool includeNearbyLoot)
+{
+    if(BackpackBusy() || TryPickUpBackpack()) return;
     if(NearWaterPoint()) {
         m_WaterInspected=true;
         Pickup();
         return;
     }
-    if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_Weapons.hasGun) || FindNearbyItem()>=0)) {
+    if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_Weapons.hasGun) ||
+        (includeNearbyLoot && FindNearbyItem()>=0))) {
         Pickup();
         return;
     }
@@ -696,6 +790,157 @@ void PrototypeWorld::QuickCollect()
     GatherResource();
 }
 
+bool PrototypeWorld::BackpackBusy() const
+{
+    return m_BackpackState!=BackpackState::Worn && m_BackpackState!=BackpackState::Grounded;
+}
+
+bool PrototypeWorld::BackpackOnGround() const
+{
+    return m_BackpackState==BackpackState::Grounded || m_BackpackState==BackpackState::Approaching ||
+        (BackpackBusy() && m_BackpackAction>=BackpackMotion::GroundContact);
+}
+
+bool PrototypeWorld::BackpackSurfaceMatches(const MovementLocation& location,const MovementLocation& surface) const
+{
+    const auto& a=location.interior;
+    const auto& b=surface.interior;
+    return location.floor==surface.floor && std::abs(location.elevation-surface.elevation)<=.09f &&
+        ((a.model<0 && b.model<0) || (a.model==b.model && a.facility==b.facility && a.index==b.index));
+}
+
+bool PrototypeWorld::TraceBackpackPath(float x,float y,MovementLocation& result) const
+{
+    const MovementLocation start={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,m_PlayerUsesBuildingSurface,m_Interior};
+    const auto nearby=m_Interior.model<0?FindInteriorEntrance(true):m_Interior;
+    const int steps=(std::max)(1,int(std::ceil(std::hypot(x-start.x,y-start.y)/.035f)));
+    result=start;
+    for(int step=1;step<=steps;++step) {
+        const float t=float(step)/steps;
+        if(!TryMoveCharacter(result,start.x+(x-start.x)*t,start.y+(y-start.y)*t,nearby) ||
+            !BackpackSurfaceMatches(result,start)) return false;
+    }
+    return true;
+}
+
+bool PrototypeWorld::FindBackpackPlacement()
+{
+    for(int turn:{0,1,-1,2,-2,3,-3,4}) {
+        const int facing=(m_PlayerFacing+8+turn)%8;
+        float dx,dy;
+        BackpackMotion::PlacementOffset(facing,dx,dy);
+        const float x=m_PlayerX+WorldContent::MetresToTiles(dx),y=m_PlayerY+WorldContent::MetresToTiles(dy);
+        MovementLocation ground{},edge{};
+        if(!TraceBackpackPath(x,y,ground)) continue;
+        const float margin=WorldContent::MetresToTiles(.19f);
+        if(!TraceBackpackPath(x+margin,y,edge) || !TraceBackpackPath(x-margin,y,edge) ||
+            !TraceBackpackPath(x,y+margin,edge) || !TraceBackpackPath(x,y-margin,edge)) continue;
+        m_BackpackGround=ground;
+        m_BackpackFacing=facing;
+        return true;
+    }
+    return false;
+}
+
+bool PrototypeWorld::BackpackWithinReach() const
+{
+    const MovementLocation player={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,m_PlayerUsesBuildingSurface,m_Interior};
+    return m_BackpackState==BackpackState::Grounded && BackpackSurfaceMatches(player,m_BackpackGround) &&
+        std::hypot(m_BackpackGround.x-m_PlayerX,m_BackpackGround.y-m_PlayerY)<=
+            WorldContent::MetresToTiles(BackpackMotion::ReachMetres);
+}
+
+bool PrototypeWorld::TryPickUpBackpack()
+{
+    if(!BackpackWithinReach()) return false;
+    float dx,dy;
+    BackpackMotion::PlacementOffset(m_BackpackFacing,dx,dy);
+    MovementLocation spot{},bag{};
+    if(!TraceBackpackPath(m_BackpackGround.x,m_BackpackGround.y,bag) ||
+        !TraceBackpackPath(m_BackpackGround.x-WorldContent::MetresToTiles(dx),
+            m_BackpackGround.y-WorldContent::MetresToTiles(dy),spot)) {
+        SetDialogue("[배낭] 가방 옆의 빈 공간으로 이동하세요.");
+        return true;
+    }
+    DismissDialogue();
+    m_BackpackApproachSpeed=0.f;
+    m_BackpackState=BackpackState::Approaching;
+    return true;
+}
+
+void PrototypeWorld::ToggleBackpack()
+{
+    if(!m_BagOpen || BackpackBusy()) return;
+    if(BackpackEquipped()) {
+        if(!FindBackpackPlacement()) {
+            SetDialogue("[배낭] 내려놓을 수 있는 평평한 공간으로 이동하세요.");
+            return;
+        }
+        DismissDialogue();
+        FaceBackpackForAction();
+        m_BackpackState=BackpackState::PuttingDown;
+        m_BackpackAction=0.f;
+    } else if(!TryPickUpBackpack()) {
+        SetDialogue("[배낭] 내려놓은 배낭 옆에서 F를 누르세요.");
+    }
+}
+
+void PrototypeWorld::FaceBackpackForAction()
+{
+    m_BackpackStartTurn=PlayerMotion::ShortestTurn(PlayerMotion::FacingAngle(m_BackpackFacing),m_PlayerYaw);
+    m_PlayerFacing=m_BackpackFacing;
+    m_BackpackStartSpeed=m_PlayerPoseSpeed;
+    m_BackpackStartIdlePhase=m_PlayerIdlePhase;
+    m_BackpackSettle=PlayerMotion::TransitionSeconds;
+}
+
+float PrototypeWorld::UpdateBackpack(float dt)
+{
+    if(m_BackpackState==BackpackState::Approaching) {
+        float dx,dy;
+        BackpackMotion::PlacementOffset(m_BackpackFacing,dx,dy);
+        dx=m_BackpackGround.x-WorldContent::MetresToTiles(dx)-m_PlayerX;
+        dy=m_BackpackGround.y-WorldContent::MetresToTiles(dy)-m_PlayerY;
+        const float remaining=std::hypot(dx,dy);
+        const float approachSpeed=(std::min)(PlayerMotion::WalkSpeed,std::sqrt(3.f*remaining));
+        const auto step=PlayerMotion::ApproachVelocity({m_BackpackApproachSpeed,0.f},{approachSpeed,0.f},dt,
+            approachSpeed<m_BackpackApproachSpeed?PlayerMotion::BrakingResponse:PlayerMotion::AccelerationResponse);
+        m_BackpackApproachSpeed=step.velocity.x;
+        const float stride=(std::min)(remaining,step.displacement.x);
+        if(remaining>.0001f && stride>0.f) {
+            const auto nearby=m_Interior.model<0?FindInteriorEntrance(true):m_Interior;
+            const int steps=int(std::ceil(stride/.035f));
+            for(int step=0;step<steps;++step) {
+                const float portion=stride/(remaining*steps);
+                if(TryMovePlayer(m_PlayerX+dx*portion,m_PlayerY+dy*portion,nearby)) continue;
+                m_BackpackState=BackpackState::Grounded;
+                SetDialogue("[배낭] 가방 옆의 빈 공간으로 이동하세요.");
+                return stride*step/steps;
+            }
+        }
+        if(remaining<=stride+.0001f) {
+            FaceBackpackForAction();
+            m_BackpackState=BackpackState::PickingUp;
+            m_BackpackAction=1.f;
+        }
+        return stride;
+    }
+    const float settle=(std::min)(dt,m_BackpackSettle);
+    m_BackpackSettle-=settle;
+    dt-=settle;
+    if(m_BackpackState==BackpackState::PuttingDown) {
+        m_BackpackAction=(std::min)(1.f,m_BackpackAction+dt/BackpackMotion::Duration);
+        if(m_BackpackAction>=1.f) {
+            m_BackpackState=BackpackState::Grounded;
+            SetDialogue("[배낭] 바닥의 배낭 옆에서 F를 누르면 다시 멥니다.");
+        }
+    } else if(m_BackpackState==BackpackState::PickingUp) {
+        m_BackpackAction=(std::max)(0.f,m_BackpackAction-dt/BackpackMotion::Duration);
+        if(m_BackpackAction<=0.f) m_BackpackState=BackpackState::Worn;
+    }
+    return 0.f;
+}
+
 void PrototypeWorld::Pickup()
 {
     if(NearWaterPoint()) {
@@ -703,7 +948,7 @@ void PrototypeWorld::Pickup()
         if(m_WaterServings==0) { SetDialogue("[식수 탱크] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
         if(m_Thirst>=99.f) { SetDialogue("[식수 탱크] 지금은 물이 충분합니다."); return; }
         --m_WaterServings;
-        m_Thirst=fminf(100.f,m_Thirst+32.f);
+        m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
         m_FeedbackItem=ItemArt::Water;
         return;
@@ -741,43 +986,30 @@ void PrototypeWorld::Pickup()
 		return;
 	}
 
-	LootItem& item = m_Loot[itemIndex];
-	item.collected = true;
-	Actor* itemActor = m_SceneGraph.FindActor(m_LootActors[itemIndex]);
+    CollectGroundLoot(itemIndex);
+}
 
-	if (itemActor != nullptr) itemActor->SetEnabled(false);
+void PrototypeWorld::CollectGroundLoot(int index)
+{
+    auto& loot=m_Loot[index];
+    auto* actor=m_SceneGraph.FindActor(m_LootActors[index]);
+    if(loot.collected || !actor || !actor->IsActive() || m_Interior.model>=0) return;
+    if(std::hypot(actor->GetWorldX()-m_PlayerX,actor->GetWorldY()-m_PlayerY)>=1.65f) {
+        SetDialogue("[줍기] 이 물품에 가까이 가세요.");
+        return;
+    }
+    if(ResourceLoad()>=120) {
+        SetDialogue("[줍기] 배낭이 가득 찼습니다.");
+        return;
+    }
 
-	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
-
-	switch (item.type)
-	{
-	case ItemType::Water:
-		m_Thirst = fminf(100.f, m_Thirst + 32.f);
-		AddSurvivalExperience(18.f);
-		SetDialogue("[파밍] 정수된 물을 얻었습니다. 갈증이 회복되고 생존 경험치를 얻었습니다.");
-		break;
-	case ItemType::Food:
-		m_Stamina = fminf(100.f, m_Stamina + 38.f);
-        m_Satiety=fminf(100.f,m_Satiety+24.f);
-		AddSurvivalExperience(15.f);
-		SetDialogue("[파밍] 보존 식량을 먹었습니다. 포만과 기력이 회복되었습니다.");
-		break;
-	case ItemType::MedKit:
-		m_Health = fminf(100.f, m_Health + 42.f);
-		AddSurvivalExperience(12.f);
-		SetDialogue("[파밍] 의료 키트를 사용했습니다. 체력이 회복되었습니다.");
-		break;
-	case ItemType::WeaponUpgrade:
-		++m_Weapons.upgradeLevel;
-		AddCombatExperience(25.f);
-		SetDialogue("[파밍] 무기 강화 부품을 장착했습니다. 공격력이 증가했습니다.");
-		break;
-	case ItemType::ExperienceChip:
-		AddSurvivalExperience(36.f);
-		SetDialogue("[파밍] 생존 훈련 칩을 분석했습니다. 생존 경험치를 얻었습니다.");
-		break;
-	}
-    m_FeedbackItem=ItemArt::Water+int(item.type);
+    const int item=ItemArt::Water+int(loot.type);
+    ++m_Resources[item];
+    loot.collected=true;
+    actor->SetEnabled(false);
+    m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
+    SetDialogue("[줍기] 물품을 배낭에 넣었습니다. B로 배낭을 열어 사용할 수 있습니다.");
+    m_FeedbackItem=item;
 }
 
 void PrototypeWorld::MeleeAttack()
@@ -960,22 +1192,22 @@ float PrototypeWorld::Noise(int x, int y, int salt) const
 	return static_cast<float>(value & 0x00ffffffu) / 16777215.f;
 }
 
-bool PrototypeWorld::CanTalkToResident(const ResidentNpc& npc,float distance) const
+bool PrototypeWorld::CanReachResident(const MovementLocation& origin,const ResidentNpc& npc,float distance) const
 {
-    const bool inside=m_Interior.model>=0;
-    if(inside!=(npc.interior.model>=0) || npc.floor!=m_PlayerFloor) return false;
-    if(inside && (npc.interior.index!=m_Interior.index || npc.interior.facility!=m_Interior.facility)) return false;
+    const bool inside=origin.interior.model>=0;
+    if(inside!=(npc.interior.model>=0) || npc.floor!=origin.floor) return false;
+    if(inside && (npc.interior.index!=origin.interior.index || npc.interior.facility!=origin.interior.facility)) return false;
 
-    const auto* layout=inside?BuildingInterior::Get(m_Interior.model):nullptr;
+    const auto* layout=inside?BuildingInterior::Get(origin.interior.model):nullptr;
     if(inside && !layout) return false;
-    const float doorProgress=inside?DoorProgress(m_Interior.facility,m_Interior.index):0.f;
+    const float doorProgress=inside?DoorProgress(origin.interior.facility,origin.interior.index):0.f;
     const int steps=(std::max)(1,int(std::ceil(WorldContent::TilesToMetres(distance)/.10f)));
     for(int i=0;i<=steps;++i) {
         const float t=float(i)/steps;
-        const float x=m_PlayerX+(npc.worldX-m_PlayerX)*t, y=m_PlayerY+(npc.worldY-m_PlayerY)*t;
+        const float x=origin.x+(npc.worldX-origin.x)*t, y=origin.y+(npc.worldY-origin.y)*t;
         if(inside) {
-            const float z=m_PlayerElevation+(npc.elevation-m_PlayerElevation)*t;
-            if(layout->BlocksConversation(InteriorLocalPosition(m_Interior,x,y,z),doorProgress)) return false;
+            const float z=origin.elevation+(npc.elevation-origin.elevation)*t;
+            if(layout->BlocksConversation(InteriorLocalPosition(origin.interior,x,y,z),doorProgress)) return false;
         } else {
             const int tileX=int(std::floor(x+.5f)),tileY=int(std::floor(y+.5f));
             if(std::abs(tileX)>kWorldExtent || std::abs(tileY)>kWorldExtent) return false;
@@ -996,7 +1228,8 @@ int PrototypeWorld::FindNearbyResident() const
         const auto* actor=m_SceneGraph.FindActor(m_ResidentActors[i]);
         if(!actor || !actor->IsActive()) continue;
         const float distance=hypotf(npc.worldX-m_PlayerX,npc.worldY-m_PlayerY);
-        if(distance<nearestDistance && CanTalkToResident(npc,distance)) {
+        if(distance<nearestDistance && CanReachResident(
+            {m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,m_PlayerUsesBuildingSurface,m_Interior},npc,distance)) {
             nearestDistance=distance;
             nearest=int(i);
         }
@@ -1216,26 +1449,6 @@ PrototypeWorld::InteriorTarget PrototypeWorld::FindInteriorEntrance(bool include
     return nearest;
 }
 
-PrototypeWorld::InteriorTarget PrototypeWorld::FindResidentEntrance(const ResidentNpc& npc) const
-{
-    if(npc.interior.model>=0) return npc.interior;
-    InteriorTarget nearest;
-    float best=kDoorApproachDepth;
-    for(const auto& entry:m_InteriorDoors) {
-        const auto& state=entry.second;
-        if(state.progress<=0.f) continue;
-        const auto& target=state.target;
-        const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
-        const auto& door=ModularBuildings::MainEntry(target.model);
-        const float frontage=door.position.y-local.y;
-        if(frontage<-.02f || frontage>=best ||
-            std::abs(local.x-door.position.x)>door.width*.5f+.30f) continue;
-        best=frontage;
-        nearest=target;
-    }
-    return nearest;
-}
-
 ModularBuildings::Point PrototypeWorld::InteriorLocalPosition(
     const InteriorTarget& target,float x,float y,float elevation)
 {
@@ -1265,6 +1478,49 @@ bool PrototypeWorld::DoorSweepBlocked(const InteriorTarget& target,float from,fl
     return std::any_of(m_Residents.begin(),m_Residents.end(),[&](const ResidentNpc& npc) {
         return wouldTouch(npc.worldX,npc.worldY,npc.elevation);
     });
+}
+
+PrototypeWorld::InteriorTarget PrototypeWorld::ResidentHomeEntrance(const ResidentNpc& npc) const
+{
+    if(npc.home<0) return {};
+    const int facilities=int(m_Facilities.size());
+    if(npc.home<facilities) {
+        const auto& site=m_Facilities[npc.home];
+        return {ModularBuildings::ForFacility(site.type),site.x,site.y,0,-1,npc.home,true};
+    }
+    const int index=npc.home-facilities;
+    const auto& home=m_Buildings[index];
+    return {home.model,home.x,home.y,home.facingX,home.facingY,index,false};
+}
+
+void PrototypeWorld::WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarget& target,bool entering)
+{
+    const auto& door=ModularBuildings::MainEntry(target.model);
+    const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
+    const float frontage=local.y-door.position.y;
+    const bool align=entering && std::abs(local.x-door.position.x)>.12f;
+    const bool stepBack=entering && frontage>-.85f && !IsInteriorDoorOpen(target.facility,target.index) &&
+        npc.interior.model<0;
+    const auto setGoal=[&](float offset) {
+        const auto point=ModularBuildings::Rotate({door.position.x,door.position.y+offset,0.f},
+            target.facingX,target.facingY);
+        npc.goalX=target.x+WorldContent::MetresToTiles(point.x);
+        npc.goalY=target.y+WorldContent::MetresToTiles(point.y);
+    };
+    if(align || stepBack) {
+        setGoal((std::min)(-.95f,frontage));
+        return;
+    }
+    if(!IsInteriorDoorOpen(target.facility,target.index)) {
+        const float progress=DoorProgress(target.facility,target.index);
+        if(DoorSweepBlocked(target,progress,1.f)) {
+            npc.goalX=npc.worldX;
+            npc.goalY=npc.worldY;
+            return;
+        }
+        m_InteriorDoors[DoorKey(target.facility,target.index)]={target,progress,true};
+    }
+    setGoal(entering?1.05f:-2.5f);
 }
 
 void PrototypeWorld::AdvanceDoors(float deltaTime)
@@ -1348,14 +1604,13 @@ bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const Inte
 
 std::wstring PrototypeWorld::GetInteractionPrompt() const
 {
-    if(NearWaterPoint()) return m_WaterInspected?L"급수 F 마시기 · Enter 펌프":L"식수 탱크 · F 마시기";
+    if(NearWaterPoint()) return L"E 식수 마시기";
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
-    const bool nearbyResident=FindNearbyResident()>=0;
-    if(!door || door->leaves.empty()) return nearbyResident?L"E 주민과 대화":L"";
-    std::wstring prompt=IsInteriorDoorOpen(target.facility,target.index)?L"E 문 닫기":L"E 문 열기";
-    if(nearbyResident) prompt+=L" · Shift+E 주민과 대화";
-    return prompt;
+    if(door && !door->leaves.empty())
+        return IsInteriorDoorOpen(target.facility,target.index)?L"E 문 닫기":L"E 문 열기";
+    if(FindNearbyResident()>=0) return L"E 주민과 대화";
+    return L"";
 }
 
 bool PrototypeWorld::CanWalk(float x,float y,const InteriorTarget* doorway) const
@@ -1645,6 +1900,8 @@ void PrototypeWorld::FocusBackgroundPilot() {
     m_PlayerUsesBuildingSurface=false;
     m_PlayerX=m_CameraX=float(m_BackgroundPilotX);
     m_PlayerY=m_CameraY=float(m_BackgroundPilotY);
+    m_PlayerVelocity={};
+    m_PlayerPoseSpeed=0.f;
     SyncSceneActors();
     m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
 }
@@ -2132,7 +2389,7 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
         warning=warning || guard.state!=GuardState::Idle;
         strike=strike || guard.state==GuardState::Windup;
     }
-    const auto prompt=GetInteractionPrompt();
+    const auto prompt=BackpackWithinReach()?std::wstring(L"F 바닥의 배낭 다시 메기"):GetInteractionPrompt();
     const std::array<int,8> state={{m_Weapons.hasGun,m_Weapons.hasKnife,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.reloading,
         strike?2:warning?1:0,m_Interior.model>=0,m_PlayerFloor}};
     if(!m_EquipmentLabel.empty() && state==m_EquipmentState && prompt==m_EquipmentPrompt)
@@ -2143,13 +2400,9 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
 	if(m_Weapons.reloading) text+=L" · 장전 중";
     if(strike) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
     else if(warning) text+=L"\n경비 구역 · 거리를 벌리세요";
-	if(m_Interior.model>=0) {
-		text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층 · WASD 이동";
-		if(!prompt.empty()) text+=L"\n"+prompt;
-		return m_EquipmentLabel=text+L"\nF 물품 얻기  B 배낭·사용  Shift+R 수면";
-	}
+	if(m_Interior.model>=0) text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층";
 	if(!prompt.empty()) text+=L"\n"+prompt;
-	return m_EquipmentLabel=text+L"\nF1 조작  F5 저장  F9 이어하기\nF 물품 얻기  B 배낭·사용  V 보관\nQ 조사  E 행동  K 학습  I 주민\nY 인계  P 연구  U 전수  H 위치";
+	return m_EquipmentLabel=text+L"\n왼쪽 클릭 · E 행동  |  오른쪽 클릭 · 메뉴";
 }
 
 void PrototypeWorld::DismissDialogue()
