@@ -350,6 +350,8 @@ private:
     NeighborhoodWater* WaterOutletAt(int address);
     WalkTile WorkAccess(int address);
     ResourceRule WaterOutletRule(const NeighborhoodWater& outlet) const;
+    int TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity);
+    bool TryFillWaterFromOutlet();
     std::vector<NeighborhoodWater> m_NeighborhoodWater;
     void EatResidentMeal(ResidentNpc& npc);
     bool UpdateResidentRest(ResidentNpc& npc);

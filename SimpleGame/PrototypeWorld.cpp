@@ -774,6 +774,7 @@ void PrototypeWorld::QuickCollect(bool includeNearbyLoot)
         Pickup();
         return;
     }
+    if(TryFillWaterFromOutlet()) return;
     if(m_Interior.model<0 && ((IsNearEquipmentCache() && !m_Weapons.hasGun) ||
         (includeNearbyLoot && FindNearbyItem()>=0))) {
         Pickup();

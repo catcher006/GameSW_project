@@ -2949,6 +2949,55 @@ PrototypeWorld::ResourceRule PrototypeWorld::WaterOutletRule(const NeighborhoodW
     return rule;
 }
 
+int PrototypeWorld::TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity)
+{
+    if(capacity<=0) return 0;
+    const auto rule=WaterOutletRule(outlet);
+    const int amount=(std::min)(capacity,AvailableHarvest(outlet.stock,rule));
+    if(amount<=0) return 0;
+    outlet.stock.resourceTaken+=amount;
+    // Refill on the existing district feed schedule, even after a partial draw.
+    if(outlet.stock.resourceReadyAt==0.f) outlet.stock.resourceReadyAt=m_WorldSeconds+rule.renewal;
+    return amount;
+}
+
+bool PrototypeWorld::TryFillWaterFromOutlet()
+{
+    if(m_Interior.model>=0) return false;
+    NeighborhoodWater* nearest=nullptr;
+    float reach=1.35f;
+    for(auto& outlet:m_NeighborhoodWater) {
+        const float dx=outlet.access[0]-m_PlayerX,dy=outlet.access[1]-m_PlayerY;
+        const float distance=std::hypot(dx,dy);
+        if(distance>=reach) continue;
+        const int steps=(std::max)(1,int(std::ceil(distance/.1f)));
+        bool clear=true;
+        for(int step=1;step<=steps && clear;++step) {
+            const float t=float(step)/steps;
+            clear=CanWalk(m_PlayerX+dx*t,m_PlayerY+dy*t);
+        }
+        if(!clear) continue;
+        nearest=&outlet;
+        reach=distance;
+    }
+    if(!nearest) return false;
+
+    const int capacity=120-ResourceLoad();
+    if(capacity<=0) {
+        SetDialogue("[급수전] 배낭이 가득 찼습니다.");
+        return true;
+    }
+    const int amount=TakeNeighborhoodWater(*nearest,capacity);
+    if(amount==0) {
+        SetDialogue("[급수전] 식수가 비었습니다. 보충될 때까지 기다리세요.");
+        return true;
+    }
+    m_Resources[ItemArt::Water]+=amount;
+    SetDialogue("[급수전] 식수 "+std::to_string(amount)+"회분을 배낭에 넣었습니다.");
+    m_FeedbackItem=ItemArt::Water;
+    return true;
+}
+
 bool PrototypeWorld::UpdateResidentRest(ResidentNpc& npc)
 {
     if(npc.home<0) return false;
@@ -3134,22 +3183,20 @@ bool PrototypeWorld::GatherResidentSupply(ResidentNpc& npc,int item)
     const int source=npc.supplySite;
     if(!AtWorkStation(npc,source)) return true;
 
-    const int amount=ResidentSupplyAvailable(source,item);
-    if(amount<=0) return false;
-    int district;
+    int amount,district;
     if(auto* outlet=WaterOutletAt(source)) {
-        const auto rule=WaterOutletRule(*outlet);
-        outlet->stock.resourceTaken+=amount;
-        // The district feed refills the reservoir even after a partial draw.
-        if(outlet->stock.resourceReadyAt==0.f) outlet->stock.resourceReadyAt=m_WorldSeconds+rule.renewal;
+        amount=TakeNeighborhoodWater(*outlet,kResidentStorageLimit-npc.drinkingWater);
+        if(amount<=0) return false;
         district=outlet->district;
     } else {
         const auto site=GetWorkSite(source);
+        amount=ResidentSupplyAvailable(source,item);
+        if(amount<=0) return false;
         TakeHarvest(site.stock,ResourceFor(site.type),amount);
         district=site.district;
     }
     if(item==ItemArt::RawWater) {
-        // As at the player's water facility, consume raw-water stock at the treatment point.
+        // Both the neighborhood outlet and the treatment facility yield drinkable water.
         npc.drinkingWater+=amount;
         if(npc.hydration<35.f) {
             --npc.drinkingWater;

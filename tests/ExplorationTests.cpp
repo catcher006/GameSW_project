@@ -1902,6 +1902,84 @@ struct WorldExplorationTests
         std::cout<<"PASS: neighborhood water, shared stock and refill, wood, parts, household reserves and v24/v25/v26 saves\n";
     }
 
+    static void CheckSharedWaterOutlet()
+    {
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        auto& w=*world;
+        auto resident=std::find_if(w.m_Residents.begin(),w.m_Residents.end(),[&](const auto& npc) {
+            const auto* outlet=w.WaterOutletAt(npc.waterOutlet);
+            return outlet && w.CanWalk(float(outlet->access[0]),float(outlet->access[1])) &&
+                std::hypot(float(outlet->access[0]-w.m_WaterPoint[0]),float(outlet->access[1]-w.m_WaterPoint[1]))>1.35f;
+        });
+        assert(resident!=w.m_Residents.end());
+        const int address=resident->waterOutlet;
+        auto& outlet=*w.WaterOutletAt(address);
+        const auto rule=w.WaterOutletRule(outlet);
+        w.m_PlayerX=float(outlet.access[0]);
+        w.m_PlayerY=float(outlet.access[1]);
+        w.m_WorldSeconds=100.f;
+        w.m_Thirst=46.f;
+        w.m_Resources[ItemArt::Wood]=120;
+        w.QuickCollect();
+        assert(outlet.stock.resourceTaken==0 && outlet.stock.resourceReadyAt==0.f);
+        assert(w.m_Resources[ItemArt::Water]==0 && w.m_Thirst==46.f);
+
+        resident->worldX=w.m_PlayerX;
+        resident->worldY=w.m_PlayerY;
+        resident->rethinkAt=0.f;
+        resident->supplyItem=ItemArt::RawWater;
+        resident->supplySite=address;
+        resident->hydration=20.f;
+        assert(w.GatherResidentSupply(*resident,ItemArt::RawWater));
+        assert(outlet.stock.resourceTaken==rule.amount && resident->hydration==52.f);
+        const float readyAt=outlet.stock.resourceReadyAt;
+        assert(readyAt==w.m_WorldSeconds+rule.renewal);
+
+        w.m_Resources[ItemArt::Wood]=119;
+        w.QuickCollect();
+        assert(w.ResourceLoad()==120 && w.m_Resources[ItemArt::Water]==1 && w.m_Thirst==46.f);
+        assert(outlet.stock.resourceTaken==rule.amount+1 && outlet.stock.resourceReadyAt==readyAt);
+        w.QuickCollect();
+        assert(outlet.stock.resourceTaken==rule.amount+1 && outlet.stock.resourceReadyAt==readyAt);
+
+        w.m_Resources[ItemArt::Wood]=0;
+        while(outlet.stock.resourceTaken<rule.stock) {
+            const int taken=outlet.stock.resourceTaken;
+            const int carried=w.m_Resources[ItemArt::Water];
+            w.QuickCollect();
+            const int draw=(std::min)(rule.amount,rule.stock-taken);
+            assert(outlet.stock.resourceTaken==taken+draw && w.m_Resources[ItemArt::Water]==carried+draw);
+        }
+        const int sharedWater=w.m_Resources[ItemArt::Water];
+        assert(w.ResidentSupplyAvailable(address,ItemArt::RawWater)==0);
+        w.QuickCollect();
+        assert(w.m_Resources[ItemArt::Water]==sharedWater && w.m_Thirst==46.f);
+        assert(outlet.stock.resourceTaken==rule.stock && outlet.stock.resourceReadyAt==readyAt);
+
+        w.ShowResources();
+        assert(w.BagItems().front().item==ItemArt::Water);
+        w.UseBagSlot(0);
+        assert(w.m_Thirst==78.f && w.m_Resources[ItemArt::Water]==sharedWater-1);
+        assert(outlet.stock.resourceTaken==rule.stock);
+
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path));
+        world=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        DeleteFileW(path.c_str());
+        assert(world && world->m_Resources[ItemArt::Water]==sharedWater-1);
+        auto* restored=world->WaterOutletAt(address);
+        assert(restored && restored->stock.resourceTaken==rule.stock && restored->stock.resourceReadyAt==readyAt);
+        world->m_WorldSeconds=readyAt;
+        world->m_Resources[ItemArt::Wood]=120-world->ResourceLoad();
+        world->QuickCollect();
+        assert(restored->stock.resourceTaken==rule.stock && restored->stock.resourceReadyAt==readyAt);
+        world->m_Resources[ItemArt::Wood]=0;
+        world->QuickCollect();
+        assert(restored->stock.resourceTaken==rule.amount && restored->stock.resourceReadyAt==readyAt+rule.renewal);
+        assert(world->m_Resources[ItemArt::Water]==sharedWater-1+rule.amount && world->m_Thirst==78.f);
+        std::cout<<"PASS: player and resident share outlet stock, partial fill, full bag, drinking, refill and save\n";
+    }
+
     static void CheckGroundLootInventory()
     {
         PrototypeWorld w(nullptr,1280,720,20260915u);
@@ -2604,6 +2682,7 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--item-controls")==0) {
         WorldExplorationTests::CheckItemControls();
         WorldExplorationTests::CheckGroundLootInventory();
+        WorldExplorationTests::CheckSharedWaterOutlet();
         WorldExplorationTests::CheckBackpackControls();return 0;
     }
     if(argc==2 && std::strcmp(argv[1],"--ordinary-workshop")==0) {
