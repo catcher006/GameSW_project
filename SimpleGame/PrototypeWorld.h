@@ -52,7 +52,7 @@ public:
     bool IsSleeping() const { return m_Sleeping; }
     bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
-    void UseSite();
+    void UseSite(bool chooseBarterItem=false);
 	void ShareKnowledge();
 	void PioneerKnowledge();
 	void ShowVillage();
@@ -80,7 +80,7 @@ public:
 	void ShowJournal();
 	void ShowLocation();
 	void NextDialoguePage();
-    bool HasDialoguePages() const { return m_DialoguePages.size()>1; }
+    bool HasDialoguePages() const { return m_ConversingResident>=0 || m_DialoguePages.size()>1; }
 	void DismissDialogue();
 	std::array<int,6> GetHudValues() const;
 	const std::wstring& GetEquipmentText() const;
@@ -108,6 +108,7 @@ private:
     template<class Archive> bool ArchiveFarming(Archive& archive);
     template<class Archive> bool ArchivePowerSystems(Archive& archive);
     template<class Archive> bool ArchiveSuccession(Archive& archive);
+    template<class Archive> bool ArchiveHomeVisits(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -147,7 +148,7 @@ private:
         std::array<int,17> belongings{};
         std::array<int,17> homeSupplies{};
         float hydration=100.f, health=100.f;
-        bool wasPlayer=false;
+        bool wasPlayer=false, warnedIntruder=false;
         bool IsAutonomous() const { return !wasPlayer && health>0.f; }
         int drinkingWater=0, homeWater=0, waterToCarry=0, waterOutlet=-1;
         int supplySite=-1, supplyItem=-1;
@@ -393,6 +394,38 @@ private:
     WorkSite GetWorkSite(int index);
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
+    int HomeAddress(const InteriorTarget& target) const;
+    int PlayerHome() const;
+    void AssignStarterHome();
+    bool CanHost(const ResidentNpc& resident) const;
+    bool RequestHomeEntry(int address,int owner);
+    void RequestGuestStorage(int owner);
+    void CheckHomeTrespass();
+    void ClearGuestAccess();
+    void CycleHomePolicy();
+    void FindHomeVisitor();
+    bool UpdateHomeVisitor(ResidentNpc& visitor);
+    bool HandleHomeVisitor(bool trade,bool chooseBarterItem=false);
+    void FinishHomeVisit();
+    bool PlayerCanReach(const ResidentNpc& resident) const;
+    bool CanTalkToResident(int resident) const;
+    int FindResidentForAction() const;
+    void FaceResidentTowardPlayer(ResidentNpc& resident);
+    void ReconsiderResidentWork(int resident);
+    enum class HomePolicy { ByPermission, Open, Restricted };
+    enum class HomeVisit { Approaching, Waiting, Invited, Inside, Leaving };
+    struct HomeVisitor {
+        int resident=-1, home=-1;
+        HomeVisit stage=HomeVisit::Approaching;
+        float until=0.f;
+        std::vector<WalkTile> route;
+        int wantedItem=-1;
+    };
+    int m_StarterHome=-1, m_GuestHome=-1;
+    bool m_GuestEntered=false, m_GuestBed=false, m_TrespassReported=false;
+    HomePolicy m_HomePolicy=HomePolicy::ByPermission;
+    HomeVisitor m_HomeVisitor;
+    float m_NextHomeVisit=0.f;
     std::string WorkSiteAddress(int index) const;
     void RegisterCropBox(int index,bool select=false);
     PersonalLockers m_PlayerLockers;
@@ -408,7 +441,8 @@ private:
     void UpdateResidentRoutine(size_t index);
     void EatResidentMeal(ResidentNpc& npc);
     bool UpdateResidentRest(ResidentNpc& npc);
-    InteriorTarget ResidentHomeEntrance(const ResidentNpc& npc) const;
+    InteriorTarget HomeEntrance(int address) const;
+    InteriorTarget ResidentHomeEntrance(const ResidentNpc& npc) const { return HomeEntrance(npc.home); }
     void WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarget& target,bool entering);
     int ResidentAffinity(int first,int second) const;
     bool TryShareResidentMeal(int requester);
@@ -419,7 +453,15 @@ private:
     void WaterCropPlot(CropPlot& plot,const ResourceRule& rule);
     std::string CropPlotStatus(const CropPlot& plot) const;
     bool TendPlayerCrop();
-    void BarterCrop(int resident);
+    bool HasResidentPowerOrder(int resident) const;
+    static bool IsBarterItem(int item);
+    const char* BarterRefusal(int resident,int item) const;
+    int ChooseBarterItem(int resident,int after=-1,bool preferWorkSupplies=false) const;
+    bool BarterWithResident(int resident,bool chooseItem,int visitorRequest=-1);
+    void ShowBarterOffer(int resident,int item);
+    bool CompleteBarter(int resident,int item);
+    struct PendingBarter { int resident=-1,item=-1; };
+    PendingBarter m_PendingBarter;
     bool UpdateResidentWater(ResidentNpc& npc);
     bool ObtainResidentMaterial(ResidentNpc& npc,int item,int needed);
     bool GatherResidentSupply(ResidentNpc& npc,int item);
@@ -655,7 +697,7 @@ private:
 	void DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player = false,float gaitPhase=0.f);
 	void DrawLevelObject(int kind, int index, float elapsedSeconds);
 	void PrintGeneratedNpcDialogue(int npc);
-	void SetDialogue(const std::string& utf8Text);
+	void SetDialogue(const std::string& utf8Text,int speaker=-1);
 
 	uint32_t m_WorldSeed = 0;
     WorldContent::LayoutVersion m_Layout;
@@ -701,6 +743,7 @@ private:
     float m_PlayerPoseSpeed=0.f,m_PlayerGaitPhase=0.f,m_PlayerIdlePhase=0.f;
     float m_PlayerEntryDistance=0.f;
 	int m_NpcConversationCount = 0;
+    int m_ConversingResident=-1;
 	std::wstring m_DialogueText;
 	std::vector<std::wstring> m_DialoguePages;
 	size_t m_DialoguePage = 0;

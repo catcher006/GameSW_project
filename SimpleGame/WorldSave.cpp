@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 33;
+constexpr int kCurrentSaveVersion = 35;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -318,6 +318,42 @@ bool PrototypeWorld::ArchiveSuccession(Archive& archive)
     return archive.good();
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchiveHomeVisits(Archive& archive)
+{
+    int policy=int(m_HomePolicy),stage=int(m_HomeVisitor.stage);
+    auto& visit=m_HomeVisitor;
+    archive(m_StarterHome,policy,m_GuestHome,m_GuestEntered,m_GuestBed,m_TrespassReported,
+        m_NextHomeVisit,visit.resident,visit.home,stage,visit.until);
+    const auto isHouse=[&](int address) {
+        const int index=address-int(m_Facilities.size());
+        return index>=0 && size_t(index)<m_Buildings.size() &&
+            m_Buildings[index].appearance==TypeId(WorldContent::FacilityType::DetachedResidence);
+    };
+    if(!archive.good() || (m_StarterHome!=-1 && !isHouse(m_StarterHome)) ||
+       (m_GuestHome!=-1 && !isHouse(m_GuestHome)) || (m_GuestBed && !m_GuestEntered) ||
+       (m_GuestEntered && (m_GuestHome<0 || m_GuestHome!=HomeAddress(m_Interior))) ||
+       policy<int(HomePolicy::ByPermission) || policy>int(HomePolicy::Restricted) ||
+       !(m_NextHomeVisit>=0.f && m_NextHomeVisit<=m_WorldSeconds+90.f) ||
+       visit.resident< -1 || visit.resident>=int(m_Residents.size()) ||
+       (visit.resident>=0 ? !isHouse(visit.home) : visit.home!=-1) ||
+       stage<int(HomeVisit::Approaching) || stage>int(HomeVisit::Leaving) ||
+       !(visit.until>=0.f && visit.until<=m_WorldSeconds+100.f)) return false;
+    m_HomePolicy=HomePolicy(policy);
+    visit.stage=HomeVisit(stage);
+    size_t remaining=visit.route.size();
+    archive(remaining);
+    if(!archive.good() || remaining>24 || (remaining && visit.resident<0)) return false;
+    visit.route.resize(remaining);
+    for(auto& tile:visit.route) {
+        archive(tile[0],tile[1]);
+        if(!archive.good() || tile[0]<-kWorldExtent || tile[0]>kWorldExtent ||
+           tile[1]<-kWorldExtent || tile[1]>kWorldExtent) return false;
+    }
+    for(auto& npc:m_Residents) archive(npc.warnedIntruder);
+    return archive.good();
+}
+
 bool PrototypeWorld::SaveGame(const std::wstring& path)
 {
     ResolvePlayerDeath();
@@ -416,7 +452,14 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                 payload<<"\nPOWER_SYSTEMS ";
                 if(ArchivePowerSystems(archive)) {
                     payload<<"\nSUCCESSION ";
-                    if(ArchiveSuccession(archive)) ok=WriteSaveFile(path,payload.str());
+                    if(ArchiveSuccession(archive)) {
+                        payload<<"\nHOME_VISITS ";
+                        if(ArchiveHomeVisits(archive)) {
+                            payload<<"\nBARTER_OFFER ";
+                            archive(m_HomeVisitor.wantedItem);
+                            if(archive.good()) ok=WriteSaveFile(path,payload.str());
+                        }
+                    }
                 }
             }
         }
@@ -737,12 +780,26 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             return shop.stage==WorkshopStage::DrillCollected;
         });
     }
+    if(format>=34) {
+        std::string marker;
+        if(!(input>>marker) || marker!="HOME_VISITS" || !world->ArchiveHomeVisits(archive)) return {};
+    }
+    auto& visitor=world->m_HomeVisitor;
+    if(format>=35) {
+        std::string marker;
+        if(!(input>>marker) || marker!="BARTER_OFFER") return {};
+        archive(visitor.wantedItem);
+        if(!archive.good() || (visitor.resident>=0?!IsBarterItem(visitor.wantedItem):visitor.wantedItem!=-1)) return {};
+    } else if(visitor.resident>=0) {
+        visitor.wantedItem=ItemArt::Crop;
+    }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};
     if(!expanded) {
         world->ExpandDistrictPopulation();
         world->InitializeResidentFood(world->m_OriginalResidents);
     }
+    if(format<34) world->AssignStarterHome();
     world->m_CameraX=world->m_PlayerX;
     world->m_CameraY=world->m_PlayerY;
     world->m_PlayerYaw=PlayerMotion::FacingAngle(world->m_PlayerFacing);

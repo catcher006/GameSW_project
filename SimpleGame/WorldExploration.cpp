@@ -1903,10 +1903,16 @@ void PrototypeWorld::NextDialoguePage()
     }
 	if(m_InspectionPanel) return;
 	if(m_DialoguePages.empty() || m_DialogueRemaining<=0.f) return;
-	m_DialoguePage=(m_DialoguePage+1)%m_DialoguePages.size();
+    if(m_ConversingResident>=0 && m_DialoguePage+1==m_DialoguePages.size()) {
+        DismissDialogue();
+        return;
+    }
+	m_DialoguePage=m_DialoguePage>=m_DialoguePages.size()?0:(m_DialoguePage+1)%m_DialoguePages.size();
 	m_DialogueText=m_DialoguePages[m_DialoguePage];
-	if(m_DialoguePages.size()>1)
-		m_DialogueText+=L"["+std::to_wstring(m_DialoguePage+1)+L"/"+std::to_wstring(m_DialoguePages.size())+L"] Space: 다음 자막";
+    if(m_ConversingResident>=0 && m_DialoguePage+1==m_DialoguePages.size())
+        m_DialogueText+=L"Space / Esc: 대화 종료";
+    else if(m_DialoguePages.size()>1)
+        m_DialogueText+=L"["+std::to_wstring(m_DialoguePage+1)+L"/"+std::to_wstring(m_DialoguePages.size())+L"] Space: 다음 자막";
 	m_DialogueRemaining=(std::min)(12.f,(std::max)(5.f,static_cast<float>(m_DialogueText.size())*0.055f));
 }
 std::string PrototypeWorld::InteriorLocationText() const
@@ -1962,7 +1968,7 @@ void PrototypeWorld::RefreshLocation()
 void PrototypeWorld::ShowLocation()
 {
     RefreshLocation();
-    SetDialogue(m_LocationText);
+    SetDialogue(m_LocationText+(PlayerHome()>=0?"\n[내 거처] "+WorkSiteAddress(PlayerHome()):std::string{}));
 }
 
 void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
@@ -1991,7 +1997,8 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	}
 	std::vector<int> local;
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
-	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다.");return;}
+    const std::string actions="\nO 상자 제작법 · U 동력 전수 · Enter 교환";
+	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다."+actions,npc);return;}
 	auto& workshop=m_CityWorkshops[person.village];
     const bool workshopLead=npc==workshop.worker && workshop.site>=0 && !workshop.heard;
     if(workshopLead) {
@@ -2001,7 +2008,7 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
         if(known.size()>=20) known.erase(known.begin());
         known.push_back(news);
         if(workshop.site<int(m_Facilities.size())) m_Facilities[workshop.site].reported=true;
-        SetDialogue("[공방 주민 전언] "+news+" · J 단서 기록");
+        SetDialogue("[공방 주민 전언] "+news+" · J 단서 기록"+actions,npc);
         return;
     }
     Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
@@ -2018,7 +2025,7 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 		(person.role==0?"보급 확보":person.role==1?"식량 유지":"기술 연구")+"\n"+
 		FacilityAddress(site)+" · "+DirectionTo(static_cast<float>(site.x),static_cast<float>(site.y))+"\n"+
 		std::string(report)+"\n[간판/전언] "+FacilitySignText(site)+" · [유형] "+FacilityTypeName(site)+
-		"\n[관계] "+std::to_string(person.relationship)+" · [개인 지식] "+std::to_string(person.personalKnowledge));
+		"\n[관계] "+std::to_string(person.relationship)+" · [개인 지식] "+std::to_string(person.personalKnowledge)+actions,npc);
 }
 
 void PrototypeWorld::BroadcastSignal()
@@ -2199,7 +2206,7 @@ void PrototypeWorld::GatherResource()
     const int index=FindNearbyFacility();
     auto* parcel=m_Interior.model>=0 && !m_Interior.facility?&m_Buildings[m_Interior.index]:nullptr;
     if(!parcel && index<0) { SetDialogue("[채집] 건물에 들어가거나 시설 입구로 이동하세요. Q 조사 / B 배낭"); return; }
-    if(parcel && HomeResident(CurrentWorkSite())>=0) {
+    if(parcel && (IsPlayersHome(CurrentWorkSite()) || HomeResident(CurrentWorkSite())>=0)) {
         SetDialogue("[개인 주거] 이곳에는 주민이 살고 있습니다. 물건은 직접 만나 인계받으세요."); return;
     }
     auto& stock=parcel?parcel->stock:m_Facilities[index].stock;
@@ -2230,6 +2237,8 @@ int PrototypeWorld::WorkshopDistrict() const
 
 void PrototypeWorld::ShowResources()
 {
+    m_ConversingResident=-1;
+    m_PendingBarter={};
     const int site=CurrentWorkSite();
     const auto locker=m_PlayerLockers.find(site);
     m_BagSite=site;
@@ -2388,6 +2397,8 @@ void PrototypeWorld::UseBagSlot(int slot)
 
 void PrototypeWorld::StoreResources()
 {
+    const int owner=HomeResident(HomeAddress(m_Interior));
+    if(owner>=0 && owner!=m_ControlledResident) {RequestGuestStorage(owner);return;}
     const int type=InteractionSiteType(),site=CurrentWorkSite();
     if(!IsPlayersHome(site) && type!=TypeId(FacilityType::FabricationRepairWorkshop) &&
        type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(site)<0) {
@@ -3043,7 +3054,43 @@ int PrototypeWorld::CurrentWorkSite() const
 
 bool PrototypeWorld::IsPlayersHome(int site) const
 {
-    return site>=0 && m_ControlledResident>=0 && m_Residents[m_ControlledResident].home==site;
+    return site>=0 && PlayerHome()==site;
+}
+
+int PrototypeWorld::PlayerHome() const
+{
+    if(m_WorldEnded) return -1;
+    return m_ControlledResident>=0?m_Residents[m_ControlledResident].home:m_StarterHome;
+}
+
+int PrototypeWorld::HomeAddress(const InteriorTarget& target) const
+{
+    if(target.model<0) return -1;
+    return target.facility?target.index:int(m_Facilities.size())+target.index;
+}
+
+void PrototypeWorld::AssignStarterHome()
+{
+    m_StarterHome=-1;
+    if(m_ControlledResident>=0 || m_WorldEnded) return;
+    std::vector<std::pair<float,int>> candidates;
+    for(int i=0;i<int(m_Buildings.size());++i) {
+        const auto& building=m_Buildings[i];
+        if(building.appearance!=TypeId(FacilityType::DetachedResidence) ||
+           !ModularBuildings::HasOperableMainDoor(building.model) ||
+           MonitoringCityForDistrict(building.district)!=m_StartCity) continue;
+        const int address=int(m_Facilities.size())+i;
+        if(HomeResident(address)>=0) continue;
+        const auto access=WorkAccess(address);
+        if(CanWalk(float(access[0]),float(access[1])))
+            candidates.emplace_back(std::hypot(float(access[0]-m_StartX),float(access[1]-m_StartY)),address);
+    }
+    std::sort(candidates.begin(),candidates.end());
+    for(const auto& candidate:candidates) {
+        if(VillagePath({{m_StartX,m_StartY}},WorkAccess(candidate.second)).empty()) continue;
+        m_StarterHome=candidate.second;
+        break;
+    }
 }
 
 int PrototypeWorld::HomeResident(int address) const
@@ -3089,7 +3136,7 @@ void PrototypeWorld::CraftCropCrate()
 
 void PrototypeWorld::TeachCropCrate()
 {
-    const int index=FindNearbyResident();
+    const int index=FindResidentForAction();
     if(index<0) { SetDialogue("[도면 전수] 주민 가까이에서 O를 누르세요."); return; }
     auto& npc=m_Residents[index];
     if(npc.crateWorkshop>=0) {
@@ -3114,7 +3161,9 @@ void PrototypeWorld::TeachCropCrate()
     if(workshop<0) { SetDialogue("[도면 전수] 주민이 작업할 이 마을의 제작·정비공방을 조사하세요."); return; }
     npc.crateWorkshop=workshop;
     npc.crateOrderPending=true;
-    SetDialogue("[도면 전수] 주민이 제작법을 배웠습니다. 주민 소지 목재 4개가 준비되면 다음 작업 시간에 상자 하나를 만들어 개인 보관에 사용합니다.");
+    ReconsiderResidentWork(index);
+    SetDialogue("[도면 전수] 주민이 제작법을 배웠습니다. 주민 소지 목재 4개가 준비되면 다음 작업 시간에 상자 하나를 만들어 개인 보관에 사용합니다.",
+        m_ConversingResident==index?index:-1);
 }
 
 void PrototypeWorld::SelectProductionCrate()
@@ -3553,7 +3602,7 @@ int PrototypeWorld::ResidentSupplyAvailable(int address,int item)
     if(auto* outlet=WaterOutletAt(address))
         return item==ItemArt::RawWater?AvailableHarvest(outlet->stock,WaterOutletRule(*outlet)):0;
     const auto site=GetWorkSite(address);
-    if(item==ItemArt::Wood && HomeResident(address)>=0)
+    if(item==ItemArt::Wood && (IsPlayersHome(address) || HomeResident(address)>=0))
         return 0;
     return AvailableHarvest(site.stock,ResourceFor(site.type));
 }

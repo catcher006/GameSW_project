@@ -58,6 +58,8 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto tradeOffer=payload.rfind("\nBARTER_OFFER ");
+        const auto homeVisits=payload.rfind("\nHOME_VISITS ");
         const auto succession=payload.rfind("\nSUCCESSION ");
         const auto power=payload.rfind("\nPOWER_SYSTEMS ");
         const auto farming=payload.rfind("\nFARMING ");
@@ -65,7 +67,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -2020,7 +2022,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-33 ")==0);
+        assert(header.find("REASCEND-35 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -2047,6 +2049,388 @@ struct WorldExplorationTests
         backpack.close();
         DeleteFileW(path.c_str());
         std::cout<<"PASS: resident personality thresholds, direct sharing, hostile refusal, home rest, wake, save and migration\n";
+    }
+
+    static void CheckResidentConversation()
+    {
+        PrototypeWorld world(nullptr,1280,720,20260915u);
+        world.m_Guards.clear();
+        int resident=-1,workshop=-1;
+        std::vector<PrototypeWorld::WalkTile> route;
+        for(int i=0;i<int(world.m_Residents.size()) && resident<0;++i) {
+            const auto& person=world.m_Residents[i];
+            if(person.village!=world.m_StartCity || person.home<0) continue;
+            for(int address=0;address<int(world.m_Facilities.size()+world.m_Buildings.size());++address) {
+                const auto site=world.GetWorkSite(address);
+                if(site.type!=TypeId(FacilityType::FabricationRepairWorkshop) ||
+                   world.MonitoringCityForDistrict(site.district)!=person.village) continue;
+                auto path=world.VillagePath(site.access,world.WorkAccess(person.home));
+                if(path.size()<8 || path.size()>36) continue;
+                resident=i;
+                workshop=address;
+                route=std::move(path);
+                break;
+            }
+        }
+        assert(resident>=0 && workshop>=0);
+        auto& npc=world.m_Residents[resident];
+        const int original=npc.home;
+        const auto position=route[route.size()/2];
+        npc.worldX=npc.goalX=float(position[0]);npc.worldY=npc.goalY=float(position[1]);
+        npc.relationship=0;npc.hydration=100.f;npc.fatigue=0.f;npc.hunger=0.f;
+        npc.meals=2;npc.belongings[ItemArt::Wood]=PrototypeWorld::kCrateWood;
+        for(int i=0;i<int(world.m_Residents.size());++i) if(i!=resident) {
+            world.m_Residents[i].worldX=position[0]+30.f;
+            world.m_Residents[i].worldY=float(position[1]);
+        }
+
+        auto standNear=[&](float dx,float dy) {
+            world.m_PlayerX=world.m_CameraX=npc.worldX+dx;
+            world.m_PlayerY=world.m_CameraY=npc.worldY+dy;
+            world.SyncSceneActors();
+            world.m_SceneGraph.Cull(world.m_PlayerX,world.m_PlayerY,16,1);
+        };
+        standNear(.2f,0.f);
+        world.Update(.1f);
+        assert(npc.walking && npc.workDestination==original);
+        const float x=npc.worldX,y=npc.worldY;
+        const auto originalRoute=npc.workRoute;
+        standNear(.2f,0.f);
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident && !npc.walking &&
+            npc.facing==PlayerMotion::Direction(.2f,.2f));
+        world.Update(.25f);
+        assert(npc.worldX==x && npc.worldY==y && npc.workDestination==original &&
+            npc.workRoute==originalRoute);
+        standNear(-.2f,0.f);
+        world.Update(.1f);
+        assert(npc.facing==PlayerMotion::Direction(-.2f,-.2f) && npc.worldX==x && npc.worldY==y);
+        world.DismissDialogue();
+        world.Update(.1f);
+        assert(world.m_ConversingResident<0 && npc.walking && npc.workDestination==original);
+
+        standNear(.2f,0.f);
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident);
+        const size_t pages=world.m_DialoguePages.size();
+        for(size_t i=0;i<pages;++i) world.NextDialoguePage();
+        assert(world.m_ConversingResident<0 && world.GetDialogueText().empty());
+
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident);
+        world.Update(13.f);
+        assert(world.m_ConversingResident<0 && world.GetDialogueText().empty());
+        standNear(.2f,0.f);
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident);
+        standNear(4.f,0.f);
+        world.Update(.1f);
+        assert(world.m_ConversingResident<0 && npc.walking);
+
+        standNear(.2f,0.f);
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident);
+        npc.machineRecovery=1.f;
+        world.Update(.1f);
+        assert(world.m_ConversingResident<0);
+        npc.machineRecovery=npc.threatWait=0.f;
+        world.Update(.1f);
+        assert(npc.workDestination==original);
+
+        if(workshop<int(world.m_Facilities.size())) {
+            world.m_Facilities[workshop].inspected=true;
+            world.m_Facilities[workshop].studied=true;
+        } else {
+            auto& parcel=world.m_Buildings[workshop-world.m_Facilities.size()];
+            parcel.inspected=parcel.studied=true;
+        }
+        world.m_CrateWorkshop=workshop;
+        standNear(.2f,0.f);
+        world.Interact(true);
+        assert(world.m_ConversingResident==resident);
+        const size_t otherId=(resident+1)%world.m_Residents.size();
+        auto& other=world.m_Residents[otherId];
+        other.worldX=world.m_PlayerX;other.worldY=world.m_PlayerY;
+        world.m_SceneGraph.FindActor(world.m_ResidentActors[otherId])->SetPosition(other.worldX,other.worldY);
+        world.m_SceneGraph.Cull(world.m_PlayerX,world.m_PlayerY,16,1);
+        assert(world.FindNearbyResident()!=resident);
+        world.TeachCropCrate();
+        assert(world.m_ConversingResident==resident && npc.crateOrderPending && npc.crateWorkshop==workshop);
+        assert(!other.crateOrderPending);
+        world.Update(.1f);
+        assert(!npc.walking && npc.workDestination==original);
+        world.DismissDialogue();
+        world.Update(.1f);
+        assert(npc.workDestination==workshop && npc.workDestination!=original);
+        for(int step=0;step<400 && npc.crateOrderPending;++step) world.Update(.25f);
+        assert(!npc.crateOrderPending && npc.personalCrates==1 && !npc.belongings[ItemArt::Wood]);
+        std::cout<<"PASS: moving resident stops and faces the player, resumes the original route or completes the newly taught work\n";
+    }
+
+    static void CheckMaterialBarter()
+    {
+        PrototypeWorld world(nullptr,1280,720,20260915u);
+        const int resident=world.m_CityWorkshops[world.m_StartCity].worker;
+        assert(resident>=0);
+        auto& npc=world.m_Residents[resident];
+        auto& shop=world.m_CityWorkshops[npc.village];
+        const auto access=world.WorkAccess(npc.home);
+        for(size_t i=0;i<world.m_Residents.size();++i) {
+            auto& person=world.m_Residents[i];
+            person.worldX=float(access[0])+(int(i)==resident?0.f:100.f);
+            person.worldY=float(access[1]);
+            world.m_SceneGraph.FindActor(world.m_ResidentActors[i])->SetPosition(person.worldX,person.worldY);
+        }
+        world.m_PlayerX=npc.worldX;world.m_PlayerY=npc.worldY;
+        world.m_SceneGraph.Cull(npc.worldX,npc.worldY,16,1);
+        assert(world.FindNearbyResident()==resident);
+        npc.relationship=0;
+        npc.meals=3;
+        npc.personalKnowledge=1;
+        shop.stage=PrototypeWorld::WorkshopStage::ShaftOrdered;
+        auto& bag=world.m_Resources;
+        bag.fill(0);
+        bag[ItemArt::Crop]=bag[ItemArt::Wood]=bag[ItemArt::MachinePart]=1;
+        bag[ItemArt::Stone]=117;
+        const auto before=bag;
+        const auto initialBelongings=npc.belongings;
+
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::Crop);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::Wood);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::MachinePart);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::Crop);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::Wood && bag==before && npc.meals==3);
+
+        npc.homeSupplies[ItemArt::Wood]=PrototypeWorld::kCrateWood;
+        world.UseSite();
+        assert(bag==before && npc.meals==3 && npc.belongings==initialBelongings);
+        npc.homeSupplies[ItemArt::Wood]=0;
+        world.UseSite(true);
+        world.UseSite(true);
+        world.UseSite();
+        assert(world.ResourceLoad()==120 && bag[ItemArt::Wood]==0 && bag[ItemArt::Ration]==1);
+        assert(npc.belongings[ItemArt::Wood]==1 && npc.meals==2);
+
+        world.UseSite(true);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::MachinePart);
+        const auto afterWood=bag;
+        npc.homeSupplies[ItemArt::MachinePart]=1;
+        world.UseSite();
+        assert(bag==afterWood && npc.meals==2 && !npc.belongings[ItemArt::MachinePart]);
+        npc.homeSupplies[ItemArt::MachinePart]=0;
+
+        world.UseSite(true);
+        world.UseSite(true);
+        assert(world.m_PendingBarter.item==ItemArt::MachinePart);
+        world.m_PlayerX+=3.f;
+        world.UseSite();
+        assert(bag==afterWood && npc.meals==2 && !npc.belongings[ItemArt::MachinePart]);
+        world.m_PlayerX=npc.worldX;
+        world.UseSite(true);
+        world.UseSite(true);
+        npc.relationship=-1;
+        world.UseSite();
+        assert(bag==afterWood && npc.meals==2 && !npc.belongings[ItemArt::MachinePart]);
+        npc.relationship=0;
+
+        world.UseSite(true);
+        world.UseSite(true);
+        const int rations=bag[ItemArt::Ration];
+        world.UseSite();
+        assert(world.ResourceLoad()==120 && bag[ItemArt::MachinePart]==0 && bag[ItemArt::Ration]==rations+1);
+        assert(npc.belongings[ItemArt::MachinePart]==1 && npc.meals==1);
+        const auto afterParts=bag;
+        world.UseSite();
+        assert(bag==afterParts && npc.meals==1);
+        std::cout<<"PASS: material offer selection, resident stash and work needs, range and trust, full-bag swap and meal reserve\n";
+    }
+
+    static void CheckHomeVisits()
+    {
+        using Policy=PrototypeWorld::HomePolicy;
+        using Visit=PrototypeWorld::HomeVisit;
+        using Rest=PrototypeWorld::ResidentRest;
+        PrototypeWorld world(nullptr,1280,720,20260915u);
+        const int own=world.PlayerHome();
+        assert(own>=0 && world.HomeResident(own)<0 && world.m_HomePolicy==Policy::ByPermission);
+        const auto house=world.HomeEntrance(own);
+        auto placePlayer=[&](const PrototypeWorld::InteriorTarget& target,float offset) {
+            const auto entry=ModularBuildings::MainEntry(target.model).position;
+            const auto point=DoorWorldPosition(target,entry.x,entry.y+offset);
+            world.m_PlayerX=point[0];world.m_PlayerY=point[1];
+            world.m_PlayerElevation=0.f;world.m_PlayerFloor=0;
+            world.m_Interior=offset>0.f?target:PrototypeWorld::InteriorTarget{};
+            world.m_PlayerUsesBuildingSurface=offset>0.f;
+        };
+        auto cross=[&](const PrototypeWorld::InteriorTarget& target,float offset) {
+            const auto entry=ModularBuildings::MainEntry(target.model).position;
+            const float start=DoorLocalPosition(world,target).y;
+            const float end=entry.y+offset;
+            const int steps=1+int(std::abs(end-start)/.09f);
+            for(int i=1;i<=steps;++i) {
+                const auto p=DoorWorldPosition(target,entry.x,start+(end-start)*i/steps);
+                if(!world.TryMovePlayer(p[0],p[1],target)) return false;
+            }
+            return true;
+        };
+
+        int neighbor=-1;
+        const int district=world.GetWorkSite(own).district;
+        for(int i=0;i<int(world.m_Residents.size());++i) {
+            const auto& resident=world.m_Residents[i];
+            if(resident.home>=0 && world.GetWorkSite(resident.home).district==district &&
+               ModularBuildings::HasOperableMainDoor(world.HomeEntrance(resident.home).model)) {
+                neighbor=i;break;
+            }
+        }
+        assert(neighbor>=0);
+        auto& npc=world.m_Residents[neighbor];
+        const auto home=world.HomeEntrance(npc.home);
+        const auto door=ModularBuildings::MainEntry(home.model).position;
+        const auto hostPoint=DoorWorldPosition(home,door.x,door.y+2.35f);
+        placePlayer(home,-1.65f);
+        npc.worldX=hostPoint[0];npc.worldY=hostPoint[1];npc.interior=home;
+        npc.floor=0;npc.elevation=0.f;npc.usesBuildingSurface=true;
+        npc.rest=Rest::Sleeping;npc.relationship=0;npc.personalCrates=1;npc.pantry=3;
+        world.Interact();
+        assert(!world.IsInteriorDoorOpen(home.facility,home.index) && Text(world).find(L"응답")!=std::wstring::npos);
+        npc.rest=Rest::Awake;npc.relationship=-20;
+        world.Interact();
+        assert(world.m_GuestHome==-1 && Text(world).find(L"문 앞")!=std::wstring::npos);
+        npc.relationship=0;
+        world.Interact();
+        assert(world.m_GuestHome==npc.home && world.IsInteriorDoorOpen(home.facility,home.index));
+        world.AdvanceDoors(1.f);
+        assert(cross(home,.6f) && world.m_GuestEntered);
+        world.ToggleSleep();
+        assert(!world.IsSleeping() && !world.m_GuestBed);
+        world.StoreResources();
+        assert(npc.pantry==3);
+        npc.relationship=50;
+        const int crop=world.m_Resources[ItemArt::Crop];
+        world.StoreResources();
+        assert(npc.pantry==2 && world.m_Resources[ItemArt::Crop]==crop+1);
+        world.ToggleSleep();
+        assert(!world.IsSleeping() && world.m_GuestBed);
+        world.ToggleSleep();
+        assert(world.IsSleeping());
+        world.ToggleSleep();
+        assert(cross(home,-1.65f) && world.m_GuestHome==-1 && !world.m_GuestBed);
+
+        assert(cross(home,.6f));
+        npc.rest=Rest::Sleeping;
+        world.CheckHomeTrespass();
+        assert(!npc.warnedIntruder);
+        npc.rest=Rest::Awake;
+        world.CheckHomeTrespass();
+        assert(npc.warnedIntruder && npc.relationship==50 && Text(world).find(L"무단 출입")!=std::wstring::npos);
+        world.CheckHomeTrespass();
+        assert(npc.relationship==50);
+        assert(cross(home,-1.65f) && cross(home,.6f));
+        world.CheckHomeTrespass();
+        assert(npc.relationship==38);
+        const auto save=SaveFixturePath();
+        assert(world.SaveGame(save));
+        {
+            auto loaded=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(loaded && loaded->PlayerHome()==own && loaded->m_TrespassReported);
+            assert(loaded->m_Residents[neighbor].warnedIntruder);
+            loaded->CheckHomeTrespass();
+            assert(loaded->m_Residents[neighbor].relationship==38);
+        }
+        WriteOlderSave(save,33);
+        {
+            auto migrated=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(migrated && migrated->PlayerHome()==own && migrated->m_HomePolicy==Policy::ByPermission);
+        }
+
+        placePlayer(house,-1.65f);
+        world.Interact(true);
+        assert(world.m_HomePolicy==Policy::Open);
+        world.Interact(true);
+        assert(world.m_HomePolicy==Policy::Restricted);
+        world.Interact(true);
+        assert(world.m_HomePolicy==Policy::ByPermission);
+        // Set up a neighbor on a connected local route and let the normal simulation drive the visit.
+        const auto start=world.WorkAccess(npc.home);
+        auto route=world.VillagePath(start,world.WorkAccess(own),10);
+        assert(!route.empty());
+        const auto startTile=route[route.size()>5?route.size()-5:0];
+        for(auto& resident:world.m_Residents) if(&resident!=&npc) resident.meals=0;
+        npc.worldX=npc.goalX=float(startTile[0]);npc.worldY=npc.goalY=float(startTile[1]);
+        npc.interior={};npc.usesBuildingSurface=false;npc.floor=0;npc.elevation=0.f;
+        npc.meals=3;npc.hydration=100.f;npc.hunger=npc.fatigue=0.f;
+        npc.relationship=30;
+        npc.personalCrates=npc.pantry=0;
+        world.m_Resources[ItemArt::Crop]=0;
+        world.m_Resources[ItemArt::Wood]=3;
+        world.Interact(true);
+        world.Interact(true);
+        world.FindHomeVisitor();
+        assert(world.m_HomePolicy==Policy::Restricted && world.m_HomeVisitor.resident<0);
+        world.Interact(true);
+        for(int i=0;i<400 && world.m_HomeVisitor.stage!=Visit::Waiting;++i) world.Update(.1f);
+        assert(world.m_HomeVisitor.resident==neighbor && world.m_HomeVisitor.stage==Visit::Waiting &&
+            world.m_HomeVisitor.wantedItem==ItemArt::Wood);
+        assert(npc.interior.model<0 && !world.IsInteriorDoorOpen(house.facility,house.index));
+        assert(world.SaveGame(save));
+        {
+            auto porch=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(porch && porch->m_HomeVisitor.stage==Visit::Waiting && porch->m_HomeVisitor.wantedItem==ItemArt::Wood);
+            const int before=porch->m_Resources[ItemArt::Ration];
+            porch->UseSite();
+            assert(porch->m_PendingBarter.item==ItemArt::Wood && porch->m_Resources[ItemArt::Ration]==before);
+            porch->UseSite();
+            assert(porch->m_Resources[ItemArt::Ration]==before+1 && porch->m_HomeVisitor.resident<0);
+            assert(!porch->IsInteriorDoorOpen(house.facility,house.index));
+        }
+        {
+            auto open=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(open && open->m_HomeVisitor.stage==Visit::Waiting);
+            open->Interact(true);
+            assert(open->m_HomePolicy==Policy::Open && open->m_HomeVisitor.stage==Visit::Invited);
+        }
+        WriteOlderSave(save,34);
+        {
+            auto older=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(older && older->m_HomeVisitor.stage==Visit::Waiting && older->m_HomeVisitor.wantedItem==ItemArt::Crop);
+        }
+        // Invite from the inside of the main entry with the door still closed.
+        placePlayer(house,1.8f);
+        world.Interact();
+        assert(world.m_HomeVisitor.stage==Visit::Invited);
+        for(int i=0;i<300 && world.m_HomeVisitor.stage!=Visit::Inside;++i) world.Update(.1f);
+        assert(world.m_HomeVisitor.stage==Visit::Inside && world.HomeAddress(npc.interior)==own);
+        const int meals=npc.meals;
+        const int rations=world.m_Resources[ItemArt::Ration];
+        const int wood=world.m_Resources[ItemArt::Wood];
+        world.m_Resources[ItemArt::Wood]=0;
+        world.m_Resources[ItemArt::Crop]=1;
+        world.UseSite();
+        assert(world.m_Resources[ItemArt::Crop]==1 && world.m_Resources[ItemArt::Ration]==rations);
+        world.m_Resources[ItemArt::Wood]=wood;
+        world.UseSite();
+        assert(world.m_PendingBarter.item==ItemArt::Wood && world.m_Resources[ItemArt::Wood]==wood);
+        world.UseSite();
+        assert(npc.meals==meals-1 && world.m_Resources[ItemArt::Ration]==rations+1 &&
+            world.m_Resources[ItemArt::Wood]==wood-1);
+        assert(world.m_HomeVisitor.stage==Visit::Leaving);
+        world.Interact(true); // Keep the visitor's departure valid across save and reload.
+        assert(world.m_HomePolicy==Policy::Open && world.SaveGame(save));
+        {
+            auto loaded=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(loaded && loaded->m_HomePolicy==Policy::Open && loaded->m_HomeVisitor.stage==Visit::Leaving);
+            for(int i=0;i<300 && loaded->m_HomeVisitor.resident>=0;++i) loaded->Update(.1f);
+            assert(loaded->m_HomeVisitor.resident<0 && loaded->m_Residents[neighbor].interior.model<0);
+        }
+        DeleteFileW(save.c_str());
+        std::cout<<"PASS: home assignment, invitation, private belongings, trespass, resident travel and barter, and save migration\n";
     }
 
     static void CheckResidentSupplies()
@@ -3307,6 +3691,15 @@ int main(int argc,char** argv) {
         WorldExplorationTests::CheckResidentSupplies();
         return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--resident-conversation")==0) {
+        WorldExplorationTests::CheckResidentConversation();return 0;
+    }
+    if(argc==2 && std::strcmp(argv[1],"--material-barter")==0) {
+        WorldExplorationTests::CheckMaterialBarter();return 0;
+    }
+    if(argc==2 && std::strcmp(argv[1],"--home-visits")==0) {
+        WorldExplorationTests::CheckHomeVisits();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--resident-life")==0) {
         WorldExplorationTests::CheckResidentLife();
         return 0;
@@ -3383,7 +3776,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
