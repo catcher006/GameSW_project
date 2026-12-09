@@ -1997,7 +1997,10 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	}
 	std::vector<int> local;
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
-    const std::string actions="\nO 상자 제작법 · U 동력 전수 · Enter 교환";
+    const auto& cityWorkshop=m_CityWorkshops[person.village];
+    const bool canTakeOreOrder=cityWorkshop.worker==npc && cityWorkshop.stage>=WorkshopStage::Powered;
+    const std::string actions=std::string("\nO 상자 제작법 · U 동력 전수 · Enter 교환")+
+        (canTakeOreOrder?" · Shift+T 광석 가공 의뢰":"");
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다."+actions,npc);return;}
 	auto& workshop=m_CityWorkshops[person.village];
     const bool workshopLead=npc==workshop.worker && workshop.site>=0 && !workshop.heard;
@@ -2242,6 +2245,8 @@ void PrototypeWorld::ShowResources()
     const int site=CurrentWorkSite();
     const auto locker=m_PlayerLockers.find(site);
     m_BagSite=site;
+    const int workshop=WorkshopCityAt(site);
+    const bool canRefine=workshop>=0 && m_CityWorkshops[workshop].stage>=WorkshopStage::Powered;
     m_BagItems.clear();
     m_DialoguePages.clear();
     for(int i=0;i<int(m_Resources.size());++i) {
@@ -2262,6 +2267,7 @@ void PrototypeWorld::ShowResources()
         case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
         case ItemArt::Wood: action=L"공방에서 상자 제작";break;
         case ItemArt::Stone: action=L"공방에서 채굴 도구 제작";break;
+        case ItemArt::Ore: if(canRefine) action=L"광석을 기계부품으로 가공";break;
         case ItemArt::Scrap: case ItemArt::MachinePart: action=L"주민에게 건네기";break;
         }
         m_BagItems.push_back({i,m_Resources[i],stored,action});
@@ -2384,6 +2390,14 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::Ammo: Reload();return;
     case ItemArt::Pick: GatherResource();return;
     case ItemArt::Drill: DrillBedrock();return;
+    case ItemArt::Ore: {
+        const int city=WorkshopCityAt(CurrentWorkSite());
+        if(city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered) {
+            RefineOreDirectly(m_CityWorkshops[city]);
+            return;
+        }
+        // Ore is stored like other raw materials where there is no restored machine.
+    }
     default: {
         const int site=CurrentWorkSite();
         if(site<0 || (!IsPlayersHome(site) && GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
@@ -2494,13 +2508,16 @@ std::string PrototypeWorld::PoweredWorkshopNote(int city) const
     const auto locker=m_PlayerLockers.find(shop.site);
     const int emptyCells=locker==m_PlayerLockers.end()?0:locker->second[ItemArt::EmptyCell];
     const std::string spent=emptyCells>0?" · 내 공방 보관함에 빈 셀 "+std::to_string(emptyCells)+"개":"";
+    const std::string refining=shop.oreOrder==OreOrder::Ready?" · Enter 광석 가공품 수령":
+        shop.oreOrder==OreOrder::Pending?" · 주민 광석 가공 대기":
+        " · B 광석 직접 가공 · Shift+T 주민 가공 의뢰";
     switch(shop.stage) {
     case WorkshopStage::Idle: return "Enter 구동축 제작/장착 · Shift+T 주민에게 조립 의뢰";
     case WorkshopStage::ShaftOrdered: return "구동축 조립 대기 · 동력 지식, 고철 1·기계부품 1 · Enter 직접 제작 가능";
     case WorkshopStage::ShaftReady: return "구동축 준비 · 전자부품 1·충전된 셀 1로 Enter 또는 Shift+T 가동";
-    case WorkshopStage::Powered: return "공작기계 가동 중 · Enter 착암기 직접 제작 · 지식과 고철 1·기계부품 1 필요";
-    case WorkshopStage::DrillReady: return "착암기 완성 · Enter 또는 Shift+T 수령"+spent;
-    case WorkshopStage::DrillCollected: return "착암기 보유 · 채굴장에서 Shift+G로 암반 채굴"+spent;
+    case WorkshopStage::Powered: return "공작기계 가동 중 · Enter 착암기 직접 제작 · 지식과 고철 1·기계부품 1 필요"+refining;
+    case WorkshopStage::DrillReady: return "착암기 완성 · Shift+T 착암기 수령"+refining+spent;
+    case WorkshopStage::DrillCollected: return "착암기 보유 · 채굴장 Shift+G 암반 채굴"+refining+spent;
     }
     return {};
 }
@@ -2564,12 +2581,17 @@ bool PrototypeWorld::UsePlayerWorkshop()
         SetDialogue("[동력 공방] 공방 입구나 작업대 앞으로 이동하세요.");
         return true;
     }
+    if(shop.oreOrder==OreOrder::Ready) {
+        CollectRefinedOre(shop);
+        return true;
+    }
     if(shop.stage==WorkshopStage::DrillReady) {
         OperatePoweredWorkshop();
         return true;
     }
     if(shop.stage==WorkshopStage::DrillCollected) {
-        SetDialogue("[동력 공방] "+PoweredWorkshopNote(city));
+        if(m_Resources[ItemArt::Ore]>0) RefineOreDirectly(shop);
+        else SetDialogue("[동력 공방] "+PoweredWorkshopNote(city));
         return true;
     }
 
@@ -2582,7 +2604,8 @@ bool PrototypeWorld::UsePlayerWorkshop()
         return true;
     }
     if(!shaft && HasDrill()) {
-        SetDialogue("[동력 공방] 이미 사용할 착암기가 있습니다.");
+        if(m_Resources[ItemArt::Ore]>0) RefineOreDirectly(shop);
+        else SetDialogue("[동력 공방] "+PoweredWorkshopNote(city));
         return true;
     }
     if(m_PlayerDiscovery<=0) {
@@ -2613,6 +2636,14 @@ bool PrototypeWorld::UsePlayerWorkshop()
 void PrototypeWorld::OperatePoweredWorkshop()
 {
     const int city=WorkshopCityAt(CurrentWorkSite());
+    if(city<0 && m_ConversingResident>=0) {
+        const int resident=FindResidentForAction();
+        if(resident<0) {SetDialogue("[가공 의뢰] 공방 주민에게 가까이 가세요.");return;}
+        auto& workshop=m_CityWorkshops[m_Residents[resident].village];
+        if(workshop.worker!=resident) {SetDialogue("[가공 의뢰] 이 도시의 동력 공방 담당자를 찾으세요.",resident);return;}
+        OrderOreRefining(workshop,resident);
+        return;
+    }
     if(city<0) {
         SetDialogue("[동력 공방] 이 도시의 동력 공방에서 조작하세요. F1로 주소를 확인하세요."); return;
     }
@@ -2626,10 +2657,95 @@ void PrototypeWorld::OperatePoweredWorkshop()
     } else if(shop.stage==WorkshopStage::DrillReady) {
         shop.stage=WorkshopStage::DrillCollected;
         m_HasDrill=true;
+    } else if(shop.stage>=WorkshopStage::Powered) {
+        if(!CanOperateWorkSite(shop.site)) {SetDialogue("[가공 의뢰] 공방 입구나 작업대 앞으로 이동하세요.");return;}
+        if(shop.oreOrder==OreOrder::Ready) CollectRefinedOre(shop);
+        else {
+            const int speaker=m_ConversingResident>=0?FindResidentForAction():-1;
+            OrderOreRefining(shop,speaker==shop.worker?speaker:-1);
+        }
+        return;
     }
     SetDialogue("[동력 공방] "+PoweredWorkshopNote(city)+"\n배낭의 전자부품·셀은 V로 보관하고, 고철·기계부품은 공방 주민 앞에서 Shift+Y로 건네세요.");
     if(previous==WorkshopStage::DrillReady) m_FeedbackItem=ItemArt::Drill;
     else if(previous==WorkshopStage::ShaftReady) m_FeedbackItem=ItemArt::Shaft;
+}
+
+void PrototypeWorld::RefineOreDirectly(CityWorkshop& shop)
+{
+    if(!CanOperateWorkSite(shop.site) || shop.stage<WorkshopStage::Powered) {
+        SetDialogue("[광석 가공] 복구한 동력 공방의 작업대나 입구에서 가공하세요.");return;
+    }
+    if(m_PlayerDiscovery<=0) {
+        SetDialogue("[광석 가공] 먼저 공방의 동력 원리를 연구하세요.");return;
+    }
+    if(m_Resources[ItemArt::Ore]<kOreBatchSize || m_Resources[ItemArt::Cell]<=0) {
+        SetDialogue("[광석 가공] 배낭에 광석 "+std::to_string(kOreBatchSize)+"개와 충전 셀 1개가 필요합니다.");return;
+    }
+    m_Resources[ItemArt::Ore]-=kOreBatchSize;
+    --m_Resources[ItemArt::Cell];
+    ++m_Resources[ItemArt::MachinePart];
+    ++m_Resources[ItemArt::EmptyCell];
+    RecordMonitorEvent(WorkshopCityAt(shop.site),"ore_refined","플레이어가 광석을 기계부품으로 가공했습니다.",GetWorkSite(shop.site).district);
+    SetDialogue("[광석 가공] 기계부품 1개와 빈 셀 1개를 배낭에 넣었습니다.");
+    m_FeedbackItem=ItemArt::MachinePart;
+}
+
+void PrototypeWorld::OrderOreRefining(CityWorkshop& shop,int speaker)
+{
+    if(shop.stage<WorkshopStage::Powered) {
+        SetDialogue("[가공 의뢰] 공방의 공작기계를 먼저 복구하세요.",speaker);return;
+    }
+    if(shop.oreOrder!=OreOrder::None) {
+        SetDialogue(shop.oreOrder==OreOrder::Ready?"[가공 의뢰] 공방에서 Enter로 기계부품과 빈 셀을 받으세요.":
+            "[가공 의뢰] 이미 맡긴 광석이 있습니다. 공방 담당자가 가공할 차례를 기다립니다.",speaker);
+        return;
+    }
+    if(shop.worker<0 || !m_Residents[shop.worker].IsAutonomous() || m_Residents[shop.worker].personalKnowledge<=0) {
+        SetDialogue("[가공 의뢰] 동력 원리를 배운 현지 공방 담당자가 필요합니다.",speaker);return;
+    }
+    if(m_Residents[shop.worker].relationship<0) {
+        SetDialogue("[가공 의뢰] 공방 담당자가 의뢰를 맡지 않겠다고 합니다.",speaker);return;
+    }
+    if(m_Resources[ItemArt::Ore]<kOreBatchSize || m_Resources[ItemArt::Cell]<=0) {
+        SetDialogue("[가공 의뢰] 배낭에 광석 "+std::to_string(kOreBatchSize)+"개와 충전 셀 1개가 필요합니다.",speaker);return;
+    }
+    m_Resources[ItemArt::Ore]-=kOreBatchSize;
+    --m_Resources[ItemArt::Cell];
+    shop.oreOrder=OreOrder::Pending;
+    ReconsiderResidentWork(shop.worker);
+    SetDialogue("[가공 의뢰] 광석과 충전 셀을 맡겼습니다. 주민이 공방에서 가공을 마치면 Enter로 받으세요.",speaker);
+}
+
+void PrototypeWorld::CollectRefinedOre(CityWorkshop& shop)
+{
+    if(120-ResourceLoad()<2) {
+        SetDialogue("[가공품 수령] 기계부품과 빈 셀을 함께 담을 배낭 공간 2개가 필요합니다.");return;
+    }
+    SettleOreOrder(shop,m_Resources);
+    SetDialogue("[가공품 수령] 기계부품 1개와 빈 셀 1개를 배낭에 넣었습니다.");
+    m_FeedbackItem=ItemArt::MachinePart;
+}
+
+void PrototypeWorld::UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop)
+{
+    if(shop.stage<WorkshopStage::Powered || !AtWorkStation(npc,shop.site)) return;
+    shop.oreOrder=OreOrder::Ready;
+    RecordMonitorEvent(npc.village,"ore_refined","공방 주민이 의뢰받은 광석을 기계부품으로 가공했습니다.",GetWorkSite(shop.site).district);
+    FinishResidentWork(npc);
+}
+
+void PrototypeWorld::SettleOreOrder(CityWorkshop& shop,PlayerInventory& destination)
+{
+    if(shop.oreOrder==OreOrder::None) return;
+    if(shop.oreOrder==OreOrder::Pending) {
+        destination[ItemArt::Ore]+=kOreBatchSize;
+        ++destination[ItemArt::Cell];
+    } else {
+        ++destination[ItemArt::MachinePart];
+        ++destination[ItemArt::EmptyCell];
+    }
+    shop.oreOrder=OreOrder::None;
 }
 
 void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop)
@@ -3020,6 +3136,7 @@ void PrototypeWorld::ShowWorkshopGuide()
     text+="\n[조작] WASD 이동 · Q 조사 · E 또는 클릭 행동 · 오른쪽 클릭/Tab 행동 메뉴";
     text+="\n[시야] 마우스 휠 또는 + / - 키로 거리와 출입구를 확대·축소합니다.";
     text+="\n[동력 공방] "+PoweredWorkshopNote(city)+" · 부품 V 개인 보관";
+    text+="\n복구된 공방에서 광석 "+std::to_string(kOreBatchSize)+"개와 충전 셀 1개로 기계부품 1개를 가공합니다. 빈 셀은 돌려받습니다. 담당 주민과 대화 중 Shift+T로도 가공을 맡길 수 있습니다.";
     text+="\n부품 탐색 · 고철은 자원재생공장, 기계부품은 금속제련·합금공장, 전자부품은 통신교환·관제국, 에너지 셀은 통합전력시설 등에서 회수합니다.";
     text+="\n공방 동력 단서: Q 현장 조사 · K 정비서 · E 공방 주민 전언 · J 기록 · P 연구 · U 전수";
     text+="\n이 구의 시설 접근로를 지키는 경비 로봇을 조심하세요. 공격 예고 때 왼쪽 Ctrl로 막거나 뒤로 물러나세요.";

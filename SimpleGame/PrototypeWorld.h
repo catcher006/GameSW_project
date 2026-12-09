@@ -107,6 +107,7 @@ private:
     template<class Archive> bool ArchiveInventoryRange(Archive& archive,int first,int last);
     template<class Archive> bool ArchiveFarming(Archive& archive);
     template<class Archive> bool ArchivePowerSystems(Archive& archive);
+    template<class Archive> bool ArchiveOreOrders(Archive& archive);
     template<class Archive> bool ArchiveSuccession(Archive& archive);
     template<class Archive> bool ArchiveHomeVisits(Archive& archive);
 	friend struct WorldTerrainTests;
@@ -471,11 +472,13 @@ private:
     std::array<std::vector<int>,17> m_ResidentSupplySites;
     bool AtWorkStation(ResidentNpc& npc,int destination);
     enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
+    enum class OreOrder { None, Pending, Ready };
     struct CityWorkshop {
         int site=-1, worker=-1;
         WorkshopStage stage=WorkshopStage::Idle;
         bool heard=false;
         int cellOwner=-1;
+        OreOrder oreOrder=OreOrder::None;
     };
     std::array<CityWorkshop,10> m_CityWorkshops{};
     void AssignCityWorkshops();
@@ -483,8 +486,14 @@ private:
     int WorkshopCityAt(int site) const;
     bool HasDrill() const;
     static constexpr int kWorkshopMaterialCost=1;
+    static constexpr int kOreBatchSize=2;
     bool CanOperateWorkSite(int site);
     bool UsePlayerWorkshop();
+    void RefineOreDirectly(CityWorkshop& shop);
+    void OrderOreRefining(CityWorkshop& shop,int speaker=-1);
+    void CollectRefinedOre(CityWorkshop& shop);
+    void UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop);
+    void SettleOreOrder(CityWorkshop& shop,PlayerInventory& destination);
     bool ActivateWorkshop(CityWorkshop& shop,bool usePlayerShaft);
     void FinishWorkshopDrill(CityWorkshop& shop,bool player);
     int RemainingPowerCharges(const Facility& site) const;

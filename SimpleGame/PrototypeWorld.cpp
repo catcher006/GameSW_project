@@ -406,6 +406,9 @@ void PrototypeWorld::ApplyResidentHit(int resident)
             MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
         return;
     }
+    auto& shop=m_CityWorkshops[npc.village];
+    if(shop.worker==resident && shop.oreOrder==OreOrder::Pending)
+        SettleOreOrder(shop,m_PlayerLockers[shop.site]);
     Remains body;
     body.resident=resident;
     body.body=body.bag={npc.worldX,npc.worldY,npc.elevation,npc.floor,npc.usesBuildingSurface,npc.interior};
@@ -430,6 +433,7 @@ void PrototypeWorld::ResolvePlayerDeath()
     body.bag=BackpackOnGround()?m_BackpackGround:body.body;
     body.hadBackpack=true;
     body.items=m_Resources;
+    for(auto& shop:m_CityWorkshops) SettleOreOrder(shop,body.items);
     body.lockers=std::move(m_PlayerLockers);
     m_PlayerLockers.clear();
     body.weapons=m_Weapons;
@@ -573,7 +577,10 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i)
     const bool takingCareOfNeeds=(!finishingWater && UpdateResidentRest(npc)) ||
         (hungry && UpdateFoodWork(npc)) || UpdateResidentWater(npc) ||
         (finishingWater && UpdateResidentRest(npc));
-    if(!takingCareOfNeeds && crateReady) {
+    const bool refiningOre=shop.worker==int(i) && shop.oreOrder==OreOrder::Pending && npc.personalKnowledge>0;
+    if(!takingCareOfNeeds && refiningOre) {
+        UpdateOreOrder(npc,shop);
+    } else if(!takingCareOfNeeds && crateReady) {
         if(AtWorkStation(npc,npc.crateWorkshop)) {
             npc.belongings[ItemArt::Wood]-=kCrateWood;
             ++npc.personalCrates;

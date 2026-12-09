@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 35;
+constexpr int kCurrentSaveVersion = 36;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -354,6 +354,21 @@ bool PrototypeWorld::ArchiveHomeVisits(Archive& archive)
     return archive.good();
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchiveOreOrders(Archive& archive)
+{
+    for(auto& shop:m_CityWorkshops) {
+        int state=int(shop.oreOrder);
+        archive(state);
+        if(!archive.good() || state<int(OreOrder::None) || state>int(OreOrder::Ready)) return false;
+        if(state!=int(OreOrder::None) &&
+           (m_WorldEnded || shop.site<0 || shop.stage<WorkshopStage::Powered)) return false;
+        if(state==int(OreOrder::Pending) && (shop.worker<0 || !m_Residents[shop.worker].IsAutonomous())) return false;
+        shop.oreOrder=OreOrder(state);
+    }
+    return archive.good();
+}
+
 bool PrototypeWorld::SaveGame(const std::wstring& path)
 {
     ResolvePlayerDeath();
@@ -457,7 +472,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                         if(ArchiveHomeVisits(archive)) {
                             payload<<"\nBARTER_OFFER ";
                             archive(m_HomeVisitor.wantedItem);
-                            if(archive.good()) ok=WriteSaveFile(path,payload.str());
+                            payload<<"\nORE_ORDERS ";
+                            if(ArchiveOreOrders(archive)) ok=WriteSaveFile(path,payload.str());
                         }
                     }
                 }
@@ -792,6 +808,10 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!archive.good() || (visitor.resident>=0?!IsBarterItem(visitor.wantedItem):visitor.wantedItem!=-1)) return {};
     } else if(visitor.resident>=0) {
         visitor.wantedItem=ItemArt::Crop;
+    }
+    if(format>=36) {
+        std::string marker;
+        if(!(input>>marker) || marker!="ORE_ORDERS" || !world->ArchiveOreOrders(archive)) return {};
     }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};

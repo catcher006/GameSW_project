@@ -58,6 +58,7 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto oreOrders=payload.rfind("\nORE_ORDERS ");
         const auto tradeOffer=payload.rfind("\nBARTER_OFFER ");
         const auto homeVisits=payload.rfind("\nHOME_VISITS ");
         const auto succession=payload.rfind("\nSUCCESSION ");
@@ -67,7 +68,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -1065,6 +1066,143 @@ struct WorldExplorationTests
         std::cout<<"PASS: player shaft and drill, workshop cell reuse, independent power quota and v31/v32 saves\n";
     }
 
+    static void CheckOreRefining()
+    {
+        using Stage=PrototypeWorld::WorkshopStage;
+        using Order=PrototypeWorld::OreOrder;
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        const int city=world->m_StartCity,shop=world->m_LocalWorkshop,worker=world->m_LocalWorker;
+        const int batch=PrototypeWorld::kOreBatchSize;
+        assert(shop>=0 && worker>=0);
+        auto fixture=[&](FacilityType type) {
+            std::vector<int> sites;
+            for(int i=0;i<int(world->m_Facilities.size());++i)
+                if(world->m_Facilities[i].type==TypeId(type)) sites.push_back(i);
+            return sites;
+        };
+        auto state=[&] {return world->m_CityWorkshops[city].oreOrder;};
+        const int mine=fixture(FacilityType::MineralExtractionSorting).front();
+        const int station=fixture(FacilityType::IntegratedPowerFacility).front();
+        StandAtFacility(*world,shop);
+        world->InspectFacility();
+        if(!world->m_Facilities[shop].inspected) world->InspectFacility();
+        world->StudyFacility();
+        world->PioneerKnowledge();
+        assert(world->m_PlayerDiscovery==1);
+        world->m_CityWorkshops[city].stage=Stage::DrillCollected;
+        world->m_HasDrill=true;
+        world->m_Residents[worker].personalKnowledge=1;
+        world->m_Residents[worker].relationship=0;
+        StandAtFacility(*world,mine);
+        world->InspectFacility();
+        world->DrillBedrock();
+        assert(world->m_Facilities[mine].bedrockMined);
+        world->m_WorldSeconds+=1.f;
+        world->m_HasGatheringTool=true;
+        world->GatherResource();
+        assert(world->m_Facilities[mine].stock.resourceTaken>0);
+        assert(world->m_Resources[ItemArt::Ore]>=batch*2);
+        StandAtFacility(*world,shop);
+        const auto oreOnly=world->m_Resources;
+        world->UseSite();
+        assert(world->m_Resources==oreOnly);
+        world->m_Resources[ItemArt::Cell]=1;
+        world->m_Resources[ItemArt::Stone]=120-world->ResourceLoad();
+        world->ShowResources();
+        const auto ore=std::find_if(world->m_BagItems.begin(),world->m_BagItems.end(),
+            [](const auto& entry){return entry.item==ItemArt::Ore;});
+        assert(ore!=world->m_BagItems.end());
+        const int index=int(ore-world->m_BagItems.begin());
+        world->m_BagPage=index/4;
+        world->UseBagSlot(index%4);
+        assert(world->m_Resources[ItemArt::Ore]==oreOnly[ItemArt::Ore]-batch &&
+            world->m_Resources[ItemArt::MachinePart]==1 && world->m_Resources[ItemArt::EmptyCell]==1 &&
+            !world->m_Resources[ItemArt::Cell] && world->ResourceLoad()==119);
+
+        StandAtFacility(*world,station);
+        world->InspectFacility();
+        if(!world->m_Facilities[station].inspected) world->InspectFacility();
+        world->StudyFacility();
+        assert(world->m_Facilities[station].studied);
+        world->m_Resources[ItemArt::Electronics]=1;
+        world->UseSite();
+        assert(world->m_Facilities[station].powerRestored && !world->m_Resources[ItemArt::MachinePart]);
+        world->UseSite();
+        assert(world->m_Resources[ItemArt::Cell]==1 && !world->m_Resources[ItemArt::EmptyCell]);
+
+        // Meet the actual workshop resident outside the workshop and commission a batch.
+        auto& npc=world->m_Residents[worker];
+        const auto route=world->ResidentWorkPath(npc,world->WorkAccess(shop),world->WorkAccess(npc.home));
+        assert(route.size()>5);
+        const auto point=route[(std::min)(size_t(7),route.size()-1)];
+        npc.worldX=npc.goalX=float(point[0]);npc.worldY=npc.goalY=float(point[1]);
+        npc.hunger=npc.fatigue=0.f;npc.hydration=100.f;npc.meals=2;
+        world->m_SceneGraph.FindActor(world->m_ResidentActors[worker])->SetPosition(npc.worldX,npc.worldY);
+        VisitResident(*world,worker);
+        assert(world->WorkshopCityAt(world->CurrentWorkSite())<0);
+        world->Interact(true);
+        assert(world->m_ConversingResident==worker);
+        const auto beforeOrder=world->m_Resources;
+        world->OperatePoweredWorkshop();
+        assert(state()==Order::Pending && world->m_Resources[ItemArt::Ore]==beforeOrder[ItemArt::Ore]-batch &&
+            !world->m_Resources[ItemArt::Cell]);
+        assert(world->m_ConversingResident==worker && !npc.walking);
+        world->OperatePoweredWorkshop();
+        assert(state()==Order::Pending && world->m_Resources[ItemArt::Ore]==beforeOrder[ItemArt::Ore]-batch);
+        world->DismissDialogue();
+
+        const auto save=SaveFixturePath();
+        assert(world->SaveGame(save));
+        {
+            auto cancelled=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(cancelled);
+            cancelled->m_Residents[worker].health=8.f;
+            cancelled->ApplyResidentHit(worker);
+            const auto& locker=cancelled->m_PlayerLockers.at(shop);
+            assert(cancelled->m_CityWorkshops[city].oreOrder==Order::None &&
+                locker[ItemArt::Ore]==batch && locker[ItemArt::Cell]==1 && !locker[ItemArt::MachinePart]);
+        }
+        {
+            auto inherited=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(inherited);
+            inherited->ApplyPlayerDamage(100.f);
+            inherited->ResolvePlayerDeath();
+            assert(inherited->m_ControlledResident>=0 && inherited->m_CityWorkshops[city].oreOrder==Order::None);
+            assert(inherited->m_Remains.back().items[ItemArt::Ore]==beforeOrder[ItemArt::Ore] &&
+                inherited->m_Remains.back().items[ItemArt::Cell]==beforeOrder[ItemArt::Cell]);
+        }
+        world=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+        assert(world && state()==Order::Pending);
+        world->m_Residents[worker].machineRecovery=1.f;
+        world->Update(.25f);
+        assert(state()==Order::Pending);
+        for(int tick=0;tick<450 && state()==Order::Pending;++tick) world->Update(.25f);
+        assert(state()==Order::Ready && !world->m_Resources[ItemArt::MachinePart]);
+        StandAtFacility(*world,shop);
+        world->m_Resources[ItemArt::Stone]=119-(world->ResourceLoad()-world->m_Resources[ItemArt::Stone]);
+        const auto tooFull=world->m_Resources;
+        world->UseSite();
+        assert(state()==Order::Ready && world->m_Resources==tooFull);
+        assert(world->SaveGame(save));
+        world=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+        assert(world && state()==Order::Ready);
+        --world->m_Resources[ItemArt::Stone];
+        world->UseSite();
+        assert(state()==Order::None && world->m_Resources[ItemArt::MachinePart]==1 &&
+            world->m_Resources[ItemArt::EmptyCell]==1 && world->ResourceLoad()==120);
+        const auto result=world->m_Resources;
+        world->UseSite();
+        assert(state()==Order::None && world->m_Resources==result);
+
+        assert(world->SaveGame(save));
+        WriteOlderSave(save,35);
+        auto older=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+        assert(older && older->m_CityWorkshops[city].oreOrder==Order::None &&
+            older->m_Resources[ItemArt::MachinePart]==1);
+        DeleteFileW(save.c_str());
+        std::cout<<"PASS: bedrock ore, direct refining and generator repair, resident travel and queue, full bag, refunds, succession, v35/v36 saves\n";
+    }
+
     static void CheckDistrictLife(unsigned seed)
     {
         using Stage=PrototypeWorld::WorkshopStage;
@@ -2022,7 +2160,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-35 ")==0);
+        assert(header.find("REASCEND-36 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -3741,6 +3879,9 @@ int main(int argc,char** argv) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckDistrictLife(std::stoul(argv[i]));
         return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--ore-refining")==0) {
+        WorldExplorationTests::CheckOreRefining();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--player-industry")==0) {
         WorldExplorationTests::CheckPlayerIndustry();return 0;
     }
@@ -3776,7 +3917,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
