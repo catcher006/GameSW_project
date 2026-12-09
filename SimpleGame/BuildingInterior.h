@@ -107,6 +107,23 @@ struct Layout {
         return BuildingDoors::Intersects(m_Model,feet,doorProgress,.05f,.05f);
     }
 
+    bool IsFlatInteriorSpot(Point feet,int floor) const {
+        // Check the permanent floor with the front door closed, away from its swing and threshold.
+        if((floor==0 && NearThreshold(feet.x,feet.y)) || BuildingDoors::Sweeps(m_Model,feet,0.f,1.f))
+            return false;
+        float height;
+        int supportedFloor;
+        if(!TryMove(feet.x,feet.y,feet.z,height,0.f,&supportedFloor) ||
+           supportedFloor!=floor || std::abs(feet.z-height)>.06f) return false;
+        const size_t cell=Index(Column(feet.x),Row(feet.y));
+        for(size_t i=m_CellOffsets[cell];i<m_CellOffsets[cell+1];++i) {
+            const auto& surface=m_Surfaces[i];
+            if(surface.floor==floor && std::abs(surface.height-height)<.02f && !(surface.flags & (Ground|Tread)))
+                return true;
+        }
+        return false;
+    }
+
     bool CanWalk(float localX, float localY) const {
         float height;
         return TryMove(localX, localY, entry.z, height, 0.f);

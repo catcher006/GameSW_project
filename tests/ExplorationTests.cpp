@@ -58,6 +58,7 @@ struct WorldExplorationTests
         std::getline(saved,header);
         std::string payload((std::istreambuf_iterator<char>(saved)),{});
         saved.close();
+        const auto homeLayout=payload.rfind("\nHOME_LAYOUT ");
         const auto oreOrders=payload.rfind("\nORE_ORDERS ");
         const auto tradeOffer=payload.rfind("\nBARTER_OFFER ");
         const auto homeVisits=payload.rfind("\nHOME_VISITS ");
@@ -68,7 +69,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -2160,7 +2161,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-36 ")==0);
+        assert(header.find("REASCEND-37 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -2387,6 +2388,130 @@ struct WorldExplorationTests
         world.UseSite();
         assert(bag==afterParts && npc.meals==1);
         std::cout<<"PASS: material offer selection, resident stash and work needs, range and trust, full-bag swap and meal reserve\n";
+    }
+
+    static void CheckHomeLayout()
+    {
+        using Use=PrototypeWorld::HomeUse;
+        PrototypeWorld world(nullptr,1280,720,20260915u);
+        const int address=world.PlayerHome();
+        assert(address>=0);
+        const auto house=world.HomeEntrance(address);
+        const auto* room=BuildingInterior::Get(house.model);
+        assert(room);
+        const auto entry=ModularBuildings::MainEntry(house.model).position;
+        std::vector<PrototypeWorld::HomeSpot> spots;
+        for(float y=entry.y+1.f;y<entry.y+18.f && spots.size()<3;y+=.3f) {
+            for(float x=entry.x-8.f;x<entry.x+8.f && spots.size()<3;x+=.3f) {
+                float height;
+                int floor;
+                if(!room->TryMove(x,y,entry.z,height,0.f,&floor) || floor!=0) continue;
+                const PrototypeWorld::HomeSpot spot{{x,y,height},floor};
+                if(!world.IsValidHomeSpot(house,spot)) continue;
+                if(std::all_of(spots.begin(),spots.end(),[&](const auto& previous) {
+                    return std::hypot(previous.feet.x-x,previous.feet.y-y)>1.8f;
+                })) spots.push_back(spot);
+            }
+        }
+        assert(spots.size()==3);
+        const auto place=[&](const PrototypeWorld::HomeSpot& spot) {
+            const auto pos=DoorWorldPosition(house,spot.feet.x,spot.feet.y);
+            world.m_PlayerX=pos[0];world.m_PlayerY=pos[1];
+            world.m_PlayerElevation=spot.feet.z;world.m_PlayerFloor=spot.floor;
+            world.m_Interior=house;world.m_PlayerUsesBuildingSurface=true;
+        };
+
+        world.OpenHomeLayout();
+        assert(!world.SelectHomeSite(0) && !world.HasHomeSpot(Use::Storage));
+        place({{entry.x,entry.y+.15f,entry.z},0});
+        world.OpenHomeLayout();
+        assert(world.SelectHomeSite(0) && !world.HasHomeSpot(Use::Storage));
+
+        place(spots[0]);
+        const auto visitor=std::find_if(world.m_Residents.begin(),world.m_Residents.end(),
+            [](const auto& person){return person.home>=0;});
+        assert(visitor!=world.m_Residents.end());
+        world.m_Interior=world.HomeEntrance(visitor->home);
+        world.OpenHomeLayout();
+        assert(!world.SelectHomeSite(0));
+        for(int i=0;i<3;++i) {
+            place(spots[i]);
+            world.OpenHomeLayout();
+            assert(world.SelectHomeSite(i) && world.CanUseHomeSpot(Use(i)));
+        }
+
+        world.m_Resources[ItemArt::Wood]=6;
+        place(spots[1]);
+        world.StoreResources();
+        assert(world.m_Resources[ItemArt::Wood]==6 && !world.m_PlayerLockers.count(address));
+        place(spots[0]);
+        world.StoreResources();
+        assert(!world.m_Resources[ItemArt::Wood] && world.m_PlayerLockers.at(address)[ItemArt::Wood]==6);
+        // An open bag may still show the last location until it refreshes; a click must recheck access.
+        place(spots[1]);
+        world.UseBagSlot(0);
+        assert(!world.m_Resources[ItemArt::Wood] && world.m_PlayerLockers.at(address)[ItemArt::Wood]==6);
+        place(spots[0]);
+        world.ShowResources();
+        world.UseBagSlot(0);
+        assert(world.m_Resources[ItemArt::Wood]==6 && !world.m_PlayerLockers.at(address)[ItemArt::Wood]);
+
+        world.ToggleSleep();
+        assert(!world.IsSleeping());
+        place(spots[1]);
+        world.m_PlayerFloor=1;
+        world.ToggleSleep();
+        assert(!world.IsSleeping());
+        world.m_PlayerFloor=0;
+        world.m_Fatigue=40.f;
+        world.ToggleSleep();
+        assert(world.IsSleeping());
+        world.Update(.25f);
+        assert(world.m_Fatigue<40.f);
+        world.ToggleSleep();
+
+        world.m_Resources[ItemArt::Stone]=6;
+        world.m_Knowledge[0]=1;
+        world.CraftGatheringTool();
+        assert(!world.m_HasGatheringTool && world.m_Resources[ItemArt::Stone]==6);
+        place(spots[2]);
+        world.CraftGatheringTool();
+        assert(world.m_HasGatheringTool && !world.m_Resources[ItemArt::Stone] && !world.m_Resources[ItemArt::Wood]);
+
+        place(spots[0]);
+        world.m_Resources[ItemArt::Water]=2;
+        world.StoreResources();
+        place(spots[2]);
+        world.OpenHomeLayout();
+        assert(world.SelectHomeSite(0) && world.CanUseHomeSpot(Use::Storage));
+        assert(world.m_PlayerLockers.at(address)[ItemArt::Water]==2);
+        place(spots[0]);
+        assert(!world.CanUseHomeSpot(Use::Storage));
+
+        const auto save=SaveFixturePath();
+        assert(world.SaveGame(save));
+        {
+            auto loaded=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(loaded && loaded->PlayerHome()==address && loaded->HasHomeSpot(Use::Storage) &&
+                loaded->HasHomeSpot(Use::Rest) && loaded->HasHomeSpot(Use::Work));
+            assert(!loaded->CanUseHomeSpot(Use::Storage) && loaded->m_PlayerLockers.at(address)[ItemArt::Water]==2);
+            loaded->OpenHomeLayout();
+            assert(loaded->SelectHomeSite(0,true) && !loaded->HasHomeSpot(Use::Storage));
+            loaded->StoreResources();
+            assert(loaded->m_Resources[ItemArt::Water]==2);
+        }
+        WriteOlderSave(save,36);
+        {
+            auto older=PrototypeWorld::LoadGame(save,nullptr,1280,720);
+            assert(older && !older->HasHomeSpot(Use::Storage) && !older->HasHomeSpot(Use::Rest) &&
+                !older->HasHomeSpot(Use::Work));
+            assert(older->InventoryLockerSite()==address && older->m_PlayerLockers.at(address)[ItemArt::Water]==2);
+        }
+        world.ApplyPlayerDamage(100.f);
+        world.ResolvePlayerDeath();
+        assert(!world.HasHomeSpot(Use::Storage) && !world.HasHomeSpot(Use::Rest) && !world.HasHomeSpot(Use::Work));
+        DeleteFileW(save.c_str());
+        std::cout<<"PASS: home-only flat placement, storage reach, rest and tool crafting, relocation, v36/v37 and succession\n";
     }
 
     static void CheckHomeVisits()
@@ -3835,6 +3960,9 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--material-barter")==0) {
         WorldExplorationTests::CheckMaterialBarter();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--home-layout")==0) {
+        WorldExplorationTests::CheckHomeLayout();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--home-visits")==0) {
         WorldExplorationTests::CheckHomeVisits();return 0;
     }
@@ -3917,7 +4045,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);

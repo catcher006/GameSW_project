@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 36;
+constexpr int kCurrentSaveVersion = 37;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -369,6 +369,21 @@ bool PrototypeWorld::ArchiveOreOrders(Archive& archive)
     return archive.good();
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchiveHomeLayout(Archive& archive)
+{
+    const auto home=HomeEntrance(PlayerHome());
+    for(auto& spot:m_HomeSpots) {
+        archive(spot.floor,spot.feet.x,spot.feet.y,spot.feet.z);
+        if(!archive.good() || spot.floor< -1 || spot.floor>16 ||
+           !(std::abs(spot.feet.x)<=256.f && std::abs(spot.feet.y)<=256.f &&
+             spot.feet.z>=0.f && spot.feet.z<=64.f)) return false;
+        if(spot.floor>=0 && archive.reading() && !IsValidHomeSpot(home,spot))
+            spot={}; // A remodeled interior can change its floor without invalidating the save.
+    }
+    return true;
+}
+
 bool PrototypeWorld::SaveGame(const std::wstring& path)
 {
     ResolvePlayerDeath();
@@ -473,7 +488,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                             payload<<"\nBARTER_OFFER ";
                             archive(m_HomeVisitor.wantedItem);
                             payload<<"\nORE_ORDERS ";
-                            if(ArchiveOreOrders(archive)) ok=WriteSaveFile(path,payload.str());
+                            if(ArchiveOreOrders(archive)) {
+                                payload<<"\nHOME_LAYOUT ";
+                                if(ArchiveHomeLayout(archive)) ok=WriteSaveFile(path,payload.str());
+                            }
                         }
                     }
                 }
@@ -812,6 +830,10 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=36) {
         std::string marker;
         if(!(input>>marker) || marker!="ORE_ORDERS" || !world->ArchiveOreOrders(archive)) return {};
+    }
+    if(format>=37) {
+        std::string marker;
+        if(!(input>>marker) || marker!="HOME_LAYOUT" || !world->ArchiveHomeLayout(archive)) return {};
     }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};

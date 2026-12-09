@@ -74,6 +74,7 @@ constexpr Shortcut kSurvivalActions[] = {
 constexpr Shortcut kWorkshopActions[] = {
     {L"자료 학습", GLFW_KEY_K}, {L"채굴 도구 제작", GLFW_KEY_T},
     {L"보관 상자 제작", GLFW_KEY_L}, {L"작업장 선택", GLFW_KEY_L, GLFW_MOD_SHIFT},
+    {L"집 안의 자리 지정", GLFW_KEY_ENTER, GLFW_MOD_CONTROL},
     {L"동력 연구", GLFW_KEY_P}, {L"동력 공방 조작", GLFW_KEY_T, GLFW_MOD_SHIFT},
 };
 constexpr Shortcut kResidentActions[] = {
@@ -552,13 +553,17 @@ void RunGameShortcut(int key, int mods)
         else g_World->ShowResources();
         return;
     }
+    if(key>=GLFW_KEY_1 && key<=GLFW_KEY_3 && g_World->SelectHomeSite(key-GLFW_KEY_1,(mods & GLFW_MOD_SHIFT)!=0)) return;
     if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
         g_World->UseBagSlot(key-GLFW_KEY_1);return;
     }
     if(g_World->BagOpen() && key==GLFW_KEY_5) {g_World->ToggleBackpack();return;}
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
-	if (key == GLFW_KEY_ENTER) g_World->UseSite((mods & GLFW_MOD_SHIFT)!=0);
+    if(key==GLFW_KEY_ENTER) {
+        if(mods & GLFW_MOD_CONTROL) g_World->OpenHomeLayout();
+        else g_World->UseSite((mods & GLFW_MOD_SHIFT)!=0);
+    }
     if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();
     if (key == GLFW_KEY_L) {
         if(mods & GLFW_MOD_SHIFT) g_World->SelectProductionCrate();

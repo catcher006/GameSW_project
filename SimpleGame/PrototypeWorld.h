@@ -49,6 +49,8 @@ public:
 	void HelpResident(bool parts=false);
     void EatCrop(int food=5);
     void ToggleSleep();
+    void OpenHomeLayout();
+    bool SelectHomeSite(int index,bool clear=false);
     bool IsSleeping() const { return m_Sleeping; }
     bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
@@ -110,6 +112,7 @@ private:
     template<class Archive> bool ArchiveOreOrders(Archive& archive);
     template<class Archive> bool ArchiveSuccession(Archive& archive);
     template<class Archive> bool ArchiveHomeVisits(Archive& archive);
+    template<class Archive> bool ArchiveHomeLayout(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -409,6 +412,16 @@ private:
     bool HandleHomeVisitor(bool trade,bool chooseBarterItem=false);
     void FinishHomeVisit();
     bool PlayerCanReach(const ResidentNpc& resident) const;
+    enum class HomeUse { Storage, Rest, Work, Count };
+    struct HomeSpot { CameraProjection::Point feet{}; int floor=-1; };
+    std::array<HomeSpot,size_t(HomeUse::Count)> m_HomeSpots{};
+    bool m_HomeLayoutOpen=false;
+    bool HasHomeSpot(HomeUse use) const;
+    bool CanUseHomeSpot(HomeUse use) const;
+    bool IsValidHomeSpot(const InteriorTarget& home,const HomeSpot& spot) const;
+    static const char* HomeUseName(HomeUse use);
+    std::string HomeSpotDirections(HomeUse use) const;
+    int InventoryLockerSite() const;
     bool CanTalkToResident(int resident) const;
     int FindResidentForAction() const;
     void FaceResidentTowardPlayer(ResidentNpc& resident);
@@ -571,7 +584,7 @@ private:
 	std::string FacilitySignText(const Facility& site) const;
 	std::string FacilityTypeName(const Facility& site) const;
 	static std::string DistrictName(int district);
-	std::string DirectionTo(float x, float y) const;
+	std::string DirectionTo(float x,float y,float nearby=4.f) const;
 	std::string InspectionText(const Facility& site) const;
 	void DrawFacility(int index,float x,float y);
     std::string BuildingAddress(const BuildingParcel& parcel) const;

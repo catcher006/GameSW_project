@@ -3,6 +3,7 @@
 #include "PrototypeWorld.h"
 #include "FacilityArtRules.h"
 #include "BuildingModel.h"
+#include "BuildingInterior.h"
 #include "Renderer.h"
 #include "ItemArt.h"
 #include "ScreenScale.h"
@@ -1715,10 +1716,10 @@ int PrototypeWorld::InteractionSiteType() const
     return i>=0?m_Facilities[i].type:-1;
 }
 
-std::string PrototypeWorld::DirectionTo(float x,float y) const
+std::string PrototypeWorld::DirectionTo(float x,float y,float nearby) const
 {
 	const float sx=(x-m_PlayerX)-(y-m_PlayerY),sy=(x-m_PlayerX)+(y-m_PlayerY);
-	if(fabsf(sx)<4 && fabsf(sy)<4) return "바로 근처";
+	if(fabsf(sx)<nearby && fabsf(sy)<nearby) return "바로 근처";
 	if(fabsf(sx)<fabsf(sy)*0.42f) return sy>0?"화면 위쪽":"화면 아래쪽";
 	if(fabsf(sy)<fabsf(sx)*0.42f) return sx>0?"화면 오른쪽":"화면 왼쪽";
 	return sy>0?(sx>0?"화면 오른쪽 위":"화면 왼쪽 위"):(sx>0?"화면 오른쪽 아래":"화면 왼쪽 아래");
@@ -1968,7 +1969,16 @@ void PrototypeWorld::RefreshLocation()
 void PrototypeWorld::ShowLocation()
 {
     RefreshLocation();
-    SetDialogue(m_LocationText+(PlayerHome()>=0?"\n[내 거처] "+WorkSiteAddress(PlayerHome()):std::string{}));
+    std::string text=m_LocationText;
+    if(PlayerHome()>=0) text+="\n[내 거처] "+WorkSiteAddress(PlayerHome());
+    if(IsPlayersHome(HomeAddress(m_Interior))) {
+        text+="\nCtrl+Enter 자리 지정";
+        for(int i=0;i<int(HomeUse::Count);++i) {
+            const auto use=HomeUse(i);
+            text+="\n"+std::string(HomeUseName(use))+" · "+HomeSpotDirections(use);
+        }
+    }
+    SetDialogue(text);
 }
 
 void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
@@ -2242,9 +2252,10 @@ void PrototypeWorld::ShowResources()
 {
     m_ConversingResident=-1;
     m_PendingBarter={};
+    m_HomeLayoutOpen=false;
     const int site=CurrentWorkSite();
-    const auto locker=m_PlayerLockers.find(site);
-    m_BagSite=site;
+    m_BagSite=InventoryLockerSite();
+    const auto locker=m_PlayerLockers.find(m_BagSite);
     const int workshop=WorkshopCityAt(site);
     const bool canRefine=workshop>=0 && m_CityWorkshops[workshop].stage>=WorkshopStage::Powered;
     m_BagItems.clear();
@@ -2266,7 +2277,7 @@ void PrototypeWorld::ShowResources()
         case ItemArt::MedicalSupplies: action=m_Bleeding?L"지혈":L"치료";break;
         case ItemArt::RawWater: action=L"수자원시설에서 마시기";break;
         case ItemArt::Wood: action=L"공방에서 상자 제작";break;
-        case ItemArt::Stone: action=L"공방에서 채굴 도구 제작";break;
+        case ItemArt::Stone: action=L"채굴 도구 제작";break;
         case ItemArt::Ore: if(canRefine) action=L"광석을 기계부품으로 가공";break;
         case ItemArt::Scrap: case ItemArt::MachinePart: action=L"주민에게 건네기";break;
         }
@@ -2327,12 +2338,12 @@ void PrototypeWorld::UseLootSupply(int item)
 void PrototypeWorld::UseBagSlot(int slot)
 {
     if(IsIncapacitated() || !m_BagOpen || BackpackBusy() || m_Sleeping || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
-    if(CurrentWorkSite()!=m_BagSite) {ShowResources();return;}
+    if(InventoryLockerSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
     const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Shaft || i==ItemArt::Seed || i==ItemArt::EmptyCell;
     if(inInventory && !entry.count) {
-        auto locker=m_PlayerLockers.find(CurrentWorkSite());
+        auto locker=m_PlayerLockers.find(m_BagSite);
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
         const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
         if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
@@ -2399,7 +2410,10 @@ void PrototypeWorld::UseBagSlot(int slot)
         // Ore is stored like other raw materials where there is no restored machine.
     }
     default: {
-        const int site=CurrentWorkSite();
+        const int site=InventoryLockerSite();
+        if(site<0 && IsPlayersHome(HomeAddress(m_Interior))) {
+            SetDialogue("[보관] 지정한 보관 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Storage));return;
+        }
         if(site<0 || (!IsPlayersHome(site) && GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
             GetWorkSite(site).type!=TypeId(FacilityType::FabricationRepairWorkshop) && WorkshopCityAt(site)<0)) {
             SetDialogue("공방이나 물류창고에 가면 이 물품을 개인 보관함에 넣을 수 있습니다.");return;
@@ -2413,7 +2427,10 @@ void PrototypeWorld::StoreResources()
 {
     const int owner=HomeResident(HomeAddress(m_Interior));
     if(owner>=0 && owner!=m_ControlledResident) {RequestGuestStorage(owner);return;}
-    const int type=InteractionSiteType(),site=CurrentWorkSite();
+    const int type=InteractionSiteType(),site=InventoryLockerSite();
+    if(site<0 && IsPlayersHome(HomeAddress(m_Interior))) {
+        SetDialogue("[보관] 지정한 보관 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Storage));return;
+    }
     if(!IsPlayersHome(site) && type!=TypeId(FacilityType::FabricationRepairWorkshop) &&
        type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(site)<0) {
         SetDialogue("[보관] 내 거처, 공방 또는 물류창고에서 V를 누르세요."); return;
@@ -2429,8 +2446,14 @@ void PrototypeWorld::StoreResources()
 }
 void PrototypeWorld::CraftGatheringTool()
 {
-    if(InteractionSiteType()!=TypeId(FacilityType::FabricationRepairWorkshop)) {
-        SetDialogue("[도구 제작] 제작·정비공방 입구에서 T를 누르세요."); return;
+    if(IsPlayersHome(HomeAddress(m_Interior))) {
+        if(!CanUseHomeSpot(HomeUse::Work)) {
+            SetDialogue(HasHomeSpot(HomeUse::Work)?"[도구 제작] 지정한 작업 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Work):
+                "[도구 제작] 내 거처에서 Ctrl+Enter를 열고 3으로 작업 자리를 지정하세요.");
+            return;
+        }
+    } else if(InteractionSiteType()!=TypeId(FacilityType::FabricationRepairWorkshop)) {
+        SetDialogue("[도구 제작] 내 거처의 작업 자리나 제작·정비공방에서 T를 누르세요.");return;
     }
     if(m_HasGatheringTool) { SetDialogue("[도구 제작] 이미 기본 채굴 도구를 가지고 있습니다."); return; }
     if(m_Knowledge[0]<1 || m_Resources[0]<6 || m_Resources[1]<6) {
@@ -3150,6 +3173,7 @@ void PrototypeWorld::ShowWorkshopGuide()
         text+="\n[내 공방] "+WorkSiteAddress(m_CrateWorkshop)+" · "+DirectionTo(float(site.x),float(site.y))+
               " · 상자 "+std::to_string(site.crateCount)+"개 · 보관 작물 "+std::to_string(site.storedCrops)+"개";
     }
+    text+="\n내 거처 안 Ctrl+Enter · 보관·휴식·작업 자리 지정";
     text+="\nF5 저장 · F9 이어하기 · Space 다음 쪽";
     SetDialogue(text);
 }
@@ -3178,6 +3202,94 @@ int PrototypeWorld::PlayerHome() const
 {
     if(m_WorldEnded) return -1;
     return m_ControlledResident>=0?m_Residents[m_ControlledResident].home:m_StarterHome;
+}
+
+const char* PrototypeWorld::HomeUseName(HomeUse use)
+{
+    static const char* const names[]={"보관","휴식","작업"};
+    return names[size_t(use)];
+}
+
+void PrototypeWorld::OpenHomeLayout()
+{
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
+    if(!IsPlayersHome(HomeAddress(m_Interior))) {
+        SetDialogue("[자리 지정] 배정받은 내 거처 안에서 사용할 수 있습니다.");return;
+    }
+    SetDialogue("[내 거처] 현재 서 있는 곳에 지정\n1 보관 · 2 휴식 · 3 작업\nShift+숫자 지정 해제 · Esc 닫기");
+    m_HomeLayoutOpen=true;
+}
+
+bool PrototypeWorld::SelectHomeSite(int index,bool clear)
+{
+    if(!m_HomeLayoutOpen || m_DialogueRemaining<=0.f || index<0 || index>=int(HomeUse::Count)) return false;
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy() || !IsPlayersHome(HomeAddress(m_Interior))) {
+        DismissDialogue();
+        return true;
+    }
+    const auto use=HomeUse(index);
+    const HomeSpot spot{InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation),m_PlayerFloor};
+    if(!clear && !IsValidHomeSpot(m_Interior,spot)) {
+        SetDialogue("[자리 지정] 집 안의 평평하고 비어 있는 바닥으로 이동하세요.");
+        return true;
+    }
+    m_HomeSpots[index]=clear?HomeSpot{}:spot;
+    SetDialogue("[내 거처] "+std::string(HomeUseName(use))+(clear?" 자리 지정 해제":" 자리 지정 완료")+
+        "\nH로 지정 위치를 확인하세요.");
+    return true;
+}
+
+bool PrototypeWorld::HasHomeSpot(HomeUse use) const
+{
+    return m_HomeSpots[size_t(use)].floor>=0;
+}
+
+bool PrototypeWorld::IsValidHomeSpot(const InteriorTarget& home,const HomeSpot& spot) const
+{
+    const auto& feet=spot.feet;
+    if(spot.floor<0 || spot.floor>16 || !(std::abs(feet.x)<=256.f && std::abs(feet.y)<=256.f &&
+        feet.z>=0.f && feet.z<=64.f)) return false;
+    const auto* layout=BuildingInterior::Get(home.model);
+    return layout && layout->IsFlatInteriorSpot(feet,spot.floor);
+}
+
+bool PrototypeWorld::CanUseHomeSpot(HomeUse use) const
+{
+    const auto& spot=m_HomeSpots[size_t(use)];
+    if(!IsPlayersHome(HomeAddress(m_Interior)) || spot.floor!=m_PlayerFloor) return false;
+    const auto from=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
+    const float dx=spot.feet.x-from.x,dy=spot.feet.y-from.y,dz=spot.feet.z-from.z;
+    const float distance=std::hypot(dx,dy);
+    if(distance>1.25f || std::abs(dz)>.3f) return false;
+    const auto* layout=BuildingInterior::Get(m_Interior.model);
+    if(!layout) return false;
+    const float door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const int steps=(std::max)(1,int(std::ceil(distance/.10f)));
+    for(int i=0;i<=steps;++i) {
+        const float t=float(i)/steps;
+        if(layout->BlocksConversation({from.x+dx*t,from.y+dy*t,from.z+dz*t},door)) return false;
+    }
+    return true;
+}
+
+std::string PrototypeWorld::HomeSpotDirections(HomeUse use) const
+{
+    const auto& spot=m_HomeSpots[size_t(use)];
+    if(spot.floor<0) return "미지정";
+    const std::string floor=std::to_string(spot.floor+1)+"층";
+    if(spot.floor!=m_PlayerFloor || !IsPlayersHome(HomeAddress(m_Interior))) return floor;
+    if(CanUseHomeSpot(use)) return floor+" · 사용 가능";
+    const auto local=ModularBuildings::Rotate(spot.feet,m_Interior.facingX,m_Interior.facingY);
+    const float x=m_Interior.x+WorldContent::MetresToTiles(local.x),y=m_Interior.y+WorldContent::MetresToTiles(local.y);
+    const float distance=WorldContent::TilesToMetres(std::hypot(x-m_PlayerX,y-m_PlayerY));
+    return floor+" · "+DirectionTo(x,y,.02f)+" 약 "+std::to_string((std::max)(1,int(std::lround(distance))))+"m";
+}
+
+int PrototypeWorld::InventoryLockerSite() const
+{
+    const int site=CurrentWorkSite();
+    if(IsPlayersHome(site) && HasHomeSpot(HomeUse::Storage) && !CanUseHomeSpot(HomeUse::Storage)) return -1;
+    return site;
 }
 
 int PrototypeWorld::HomeAddress(const InteriorTarget& target) const

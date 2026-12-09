@@ -486,6 +486,8 @@ void PrototypeWorld::ResolvePlayerDeath()
     m_BackpackState=BackpackState::Worn;
     m_BackpackAction=m_BackpackSettle=0.f;
     ClearGuestAccess();
+    m_HomeSpots={};
+    m_HomeLayoutOpen=false;
     m_HomePolicy=HomePolicy::ByPermission;
     if(m_HomeVisitor.resident==successor) m_HomeVisitor={};
     else FinishHomeVisit();
@@ -808,11 +810,13 @@ void PrototypeWorld::Update(float deltaTime)
     }
 	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 	if(!m_BagOpen) m_DialogueRemaining = fmaxf(0.f, m_DialogueRemaining - deltaTime);
-    if(m_DialogueRemaining<=0.f && m_ConversingResident>=0) DismissDialogue();
+    if((m_DialogueRemaining<=0.f && m_ConversingResident>=0) ||
+       (m_HomeLayoutOpen && (m_DialogueRemaining<=0.f || !IsPlayersHome(HomeAddress(m_Interior)))))
+        DismissDialogue();
 	m_BagSiteCheckTimer -= deltaTime;
 	if(m_BagSiteCheckTimer <= 0.f) {
         m_BagSiteCheckTimer=.3f;
-        if(m_BagOpen && CurrentWorkSite()!=m_BagSite) ShowResources();
+        if(m_BagOpen && InventoryLockerSite()!=m_BagSite) ShowResources();
     }
 
 	if (m_Weapons.FinishReload(deltaTime))
@@ -1253,6 +1257,9 @@ void PrototypeWorld::ToggleSleep()
     if(m_Bleeding) {SetDialogue("[수면] 먼저 배낭의 의료 소모품으로 지혈하세요.");return;}
     if(m_Interior.model<0) {SetDialogue("[수면] 실내에 들어가서 잠을 청하세요.");return;}
     const int site=HomeAddress(m_Interior),owner=HomeResident(site);
+    if(IsPlayersHome(site) && HasHomeSpot(HomeUse::Rest) && !CanUseHomeSpot(HomeUse::Rest)) {
+        SetDialogue("[수면] 지정한 휴식 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Rest));return;
+    }
     if(owner>=0 && !IsPlayersHome(site) && !(m_GuestBed && m_GuestHome==site)) {
         const auto& resident=m_Residents[owner];
         if(m_GuestHome!=site || resident.relationship<18 || !CanHost(resident) || !PlayerCanReach(resident)) {
@@ -1349,6 +1356,7 @@ void PrototypeWorld::ShowVillage()
 void PrototypeWorld::SetDialogue(const std::string& utf8Text,int speaker)
 {
     m_PendingBarter={};
+    m_HomeLayoutOpen=false;
     m_ConversingResident=speaker;
     m_BagOpen=false;m_FeedbackItem=-1;
 	m_InspectionPanel=false;
@@ -3165,6 +3173,7 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
 void PrototypeWorld::DismissDialogue()
 {
     m_PendingBarter={};
+    m_HomeLayoutOpen=false;
     m_ConversingResident=-1;
     m_BagOpen=false;m_FeedbackItem=-1;
 	m_InspectionPanel=false;
