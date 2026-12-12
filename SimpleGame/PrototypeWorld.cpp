@@ -342,6 +342,7 @@ float PrototypeWorld::PhysicalEffort(float base) const
 void PrototypeWorld::ApplyPlayerDamage(float amount)
 {
     if(IsIncapacitated()) return;
+    if(amount>0) m_Sounds.emit(GameSound::Cue::Hurt);
     m_Health=fmaxf(0.f,m_Health-amount);
     if(!IsIncapacitated()) return;
 
@@ -736,8 +737,14 @@ void PrototypeWorld::Update(float deltaTime)
         (m_PlayerPoseSpeed>PlayerMotion::WalkSpeed+PlayerMotion::StopSpeed?PlayerMotion::Run:PlayerMotion::Walk):PlayerMotion::Idle;
     if(previousMotion==PlayerMotion::Idle) m_PlayerEntryDistance=0.f;
     m_PlayerEntryDistance+=actualDistance;
-    m_PlayerGaitPhase=PlayerMotion::WrappedPhase(m_PlayerGaitPhase+
-        actualDistance/PlayerMotion::StrideDistance((previousPoseSpeed+m_PlayerPoseSpeed)*.5f));
+    const float stride=actualDistance/PlayerMotion::StrideDistance((previousPoseSpeed+m_PlayerPoseSpeed)*.5f);
+    // Both foot contacts use the same distance-driven phase as the animation.
+    if(m_PlayerMoving && !handlingPose && int((m_PlayerGaitPhase+stride)*2)!=int(m_PlayerGaitPhase*2)) {
+        const auto ground=GetTerrain(int(std::lround(m_PlayerX)),int(std::lround(m_PlayerY)));
+        const bool soft=ground==Terrain::Forest || ground==Terrain::Field || ground==Terrain::Mountain;
+        m_Sounds.emit(m_Interior.model>=0?GameSound::Cue::Indoor:soft?GameSound::Cue::Soil:GameSound::Cue::Paved);
+    }
+    m_PlayerGaitPhase=PlayerMotion::WrappedPhase(m_PlayerGaitPhase+stride);
 	ResolvePlayerDeath();
 	// Equal offsets on both ground axes raise the fixed camera without
 	// changing the shared projection used by terrain and building meshes.
@@ -1078,6 +1085,7 @@ void PrototypeWorld::Interact(bool conversationOnly,bool includeNearbyLoot)
             return;
         }
         m_InteriorDoors[key]={target,progress,opening};
+        m_Sounds.emit(GameSound::Cue::Door);
         if(!granted) DismissDialogue();
         return;
     }
@@ -1098,6 +1106,7 @@ void PrototypeWorld::Interact(bool conversationOnly,bool includeNearbyLoot)
     resident.walking=false;
     resident.stepDistance=0.f;
     FaceResidentTowardPlayer(resident);
+    m_Sounds.emit(GameSound::Cue::Talk);
     PrintGeneratedNpcDialogue(npc);
 }
 
@@ -1286,6 +1295,7 @@ void PrototypeWorld::EatCrop(int food)
     m_Health=fminf(100.f,m_Health+5.f);
     SetDialogue(food==ItemArt::Fish?"[식사] 수산물을 먹었습니다.":"[식사] 작물을 먹었습니다.");
     m_FeedbackItem=food;
+    m_Sounds.emit(GameSound::Cue::Use);
 }
 
 void PrototypeWorld::PioneerKnowledge()
@@ -1679,12 +1689,14 @@ float PrototypeWorld::UpdateBackpack(float dt)
         m_BackpackAction=(std::min)(1.f,m_BackpackAction+dt/BackpackMotion::Duration);
         if(m_BackpackAction>=1.f) {
             m_BackpackState=BackpackState::Grounded;
+            m_Sounds.emit(GameSound::Cue::Bag);
             SetDialogue("[배낭] 바닥의 배낭 옆에서 F를 누르면 다시 멥니다.");
         }
     } else if(m_BackpackState==BackpackState::PickingUp) {
         m_BackpackAction=(std::max)(0.f,m_BackpackAction-dt/BackpackMotion::Duration);
         if(m_BackpackAction<=0.f) {
             m_BackpackState=BackpackState::Worn;
+            m_Sounds.emit(GameSound::Cue::Bag);
             SetDialogue("[배낭 착용] 배낭을 다시 멨습니다. B로 소지품을 확인하세요.");
         }
     }
@@ -1699,6 +1711,7 @@ void PrototypeWorld::Pickup()
         if(m_WaterServings==0) { SetDialogue("[식수 탱크] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
         if(m_Thirst>=99.f) { SetDialogue("[식수 탱크] 지금은 물이 충분합니다."); return; }
         --m_WaterServings;
+        m_Sounds.emit(GameSound::Cue::Drink);
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+
             "회분. 녹색 표지는 재배지로 이어집니다.\n"+PumpNote());
@@ -1713,6 +1726,7 @@ void PrototypeWorld::Pickup()
 			m_Weapons.hasKnife = true;
 			SetDialogue("[폐허 장비함] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
             m_FeedbackItem=ItemArt::Knife;
+            m_Sounds.emit(GameSound::Cue::Pickup);
 			return;
 		}
 
@@ -1723,6 +1737,7 @@ void PrototypeWorld::Pickup()
 			m_Weapons.reserve = 18;
 			SetDialogue("[폐허 장비함] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
             m_FeedbackItem=ItemArt::Pistol;
+            m_Sounds.emit(GameSound::Cue::Pickup);
 			return;
 		}
 
@@ -1762,6 +1777,7 @@ void PrototypeWorld::CollectGroundLoot(int index)
     m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
     SetDialogue(std::wstring(ItemArt::Name(item))+L"  +1    ·    보유 "+std::to_wstring(m_Resources[item])+L"개\nB  배낭에서 사용");
     m_FeedbackItem=item;
+    m_Sounds.emit(GameSound::Cue::Pickup);
 }
 
 void PrototypeWorld::MeleeAttack()
@@ -1775,6 +1791,7 @@ void PrototypeWorld::MeleeAttack()
 	}
 
 	m_Stamina -= effort;
+	m_Sounds.emit(GameSound::Cue::Impact);
 	InterruptGuard(guard,24.f + m_Weapons.upgradeLevel * 7.f);
 }
 
@@ -1793,6 +1810,7 @@ void PrototypeWorld::RangedAttack()
 		return;
 	}
 
+	m_Sounds.emit(GameSound::Cue::Impact);
 	--m_Weapons.ammo;
 	const float accuracy = fminf(0.92f, 0.58f + m_CombatLevel * 0.07f);
 	const bool hit = Noise(static_cast<int>(m_PlayerX * 10.f), static_cast<int>(m_PlayerY * 10.f), m_Weapons.ammo + m_CombatLevel * 31) < accuracy;

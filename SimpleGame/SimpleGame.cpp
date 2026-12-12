@@ -28,9 +28,11 @@
 #include "Win32EventProfile.h"
 #include "HudArtwork.h"
 #include "StartScreen.h"
+#include "GameAudioOutput.h"
 
 namespace
 {
+	GameSound::Output g_Audio;
 	Renderer* g_Renderer = nullptr;
 	PrototypeWorld* g_World = nullptr;
 	HWND g_DialogueWindow = nullptr;
@@ -241,7 +243,10 @@ LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
         const int hit=layout.hit(startMenu,{short(LOWORD(lp)),short(HIWORD(lp))});
         if(hit>=0 && (hit!=startMenu.selected || message==WM_LBUTTONUP)) {
             startMenu.selected=hit;
-            if(message==WM_LBUTTONUP) startMenu.activate(hit);
+            if(message==WM_LBUTTONUP) {
+                g_Audio.push(GameSound::bit(GameSound::Cue::Confirm));
+                startMenu.activate(hit);
+            }
             InvalidateRect(window,nullptr,FALSE);
         }
         return 0;
@@ -252,7 +257,7 @@ LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
         HDC dc=CreateCompatibleDC(dest);
         HBITMAP bitmap=CreateCompatibleBitmap(dest,bounds.right,bounds.bottom);
         auto old=SelectObject(dc,bitmap);
-        StartScreen::paint(dc,layout,startMenu,*g_Artwork);
+        StartScreen::paint(dc,layout,startMenu,*g_Artwork,g_Audio.label());
         BitBlt(dest,0,0,bounds.right,bounds.bottom,dc,0,0,SRCCOPY);
         SelectObject(dc,old); DeleteObject(bitmap); DeleteDC(dc);
         EndPaint(window,&paint);
@@ -273,6 +278,7 @@ void StartKey(GLFWwindow*,int key,int,int action,int)
 {
     if(action!=GLFW_PRESS || startMenu.choice!=StartScreen::Choice::Waiting) return;
     switch(key) {
+        case GLFW_KEY_F3: g_Audio.cycle();break;
         case GLFW_KEY_UP: case GLFW_KEY_W: startMenu.move(-1);break;
         case GLFW_KEY_DOWN: case GLFW_KEY_S: startMenu.move(1);break;
         case GLFW_KEY_ESCAPE: startMenu.back();break;
@@ -280,6 +286,8 @@ void StartKey(GLFWwindow*,int key,int,int action,int)
             startMenu.activate(startMenu.selected);break;
         default:return;
     }
+    g_Audio.push(GameSound::bit(key==GLFW_KEY_ENTER || key==GLFW_KEY_KP_ENTER || key==GLFW_KEY_SPACE
+        ?GameSound::Cue::Confirm:GameSound::Cue::Select));
     InvalidateRect(startPanel,nullptr,FALSE);
 }
 
@@ -302,6 +310,7 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
     glfwSetKeyCallback(window,StartKey);
     glfwSetFramebufferSizeCallback(window,SizeStartPanel);
     glfwShowWindow(window);
+    g_Audio.focus(glfwGetWindowAttrib(window,GLFW_FOCUSED)==GLFW_TRUE);
     SizeStartPanel(window,0,0);
     for(;;) {
         while(!glfwWindowShouldClose(window) && startMenu.choice==Choice::Waiting) glfwWaitEvents();
@@ -621,7 +630,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             } else {
                 SelectObject(dc,g_LabelFont);
                 SetTextColor(dc,RGB(178,198,200));
-                DrawTextW(dc,L"왼쪽 클릭  행동   ·   오른쪽 클릭  메뉴",-1,&notice,DT_SINGLELINE|DT_VCENTER);
+                DrawTextW(dc,L"좌클릭 행동  ·  우클릭 메뉴",-1,&notice,DT_SINGLELINE|DT_VCENTER);
+                DrawTextW(dc,g_Audio.label(),-1,&notice,DT_SINGLELINE|DT_VCENTER|DT_RIGHT);
                 SelectObject(dc,g_DetailFont);
             }
             RECT hint={12,56,area.right-12,85};
@@ -852,6 +862,12 @@ void RunGameShortcut(int key, int mods)
 void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
     if(action!=GLFW_PRESS) return;
+    if(key==GLFW_KEY_F3) {
+        g_Audio.cycle();
+        g_Audio.push(GameSound::bit(GameSound::Cue::Select));
+        if(g_EquipmentWindow) InvalidateRect(g_EquipmentWindow,nullptr,FALSE);
+        return;
+    }
     if(key==GLFW_KEY_F2) {g_ShowGuide=!g_ShowGuide;return;}
     if(key==GLFW_KEY_TAB) {SetActionMenu(!g_ActionMenuOpen);return;}
     if(g_ActionMenuOpen) {
@@ -898,7 +914,7 @@ int main(int argc, char** argv)
     uint32_t requestedSeed=0;
     bool useSeed=false;
     bool monitoring=true;
-    bool launchMonitoring=true;
+    bool launchMonitoring=true, audioEnabled=true;
     int fpsLimit=60;
     bool vsync=false;
     bool profileGpu=false;
@@ -921,6 +937,7 @@ int main(int argc, char** argv)
             else if(option=="--vsync=off") vsync=false;
             else { std::cerr<<"Expected --vsync=on or --vsync=off\n"; return 2; }
         }
+        if(option=="--no-audio") audioEnabled=false;
         if(option=="--no-monitoring") monitoring=false;
         if(option=="--no-monitoring-launch") launchMonitoring=false;
         if(option=="--profile-gpu") profileGpu=true;
@@ -977,6 +994,8 @@ int main(int argc, char** argv)
         if(option=="--background-pilot" || option=="--background-reference-look" || option=="--skip-title")
             showTitle=false;
     }
+    if(audioEnabled && frameProfilePath.empty()) g_Audio.start();
+    glfwSetWindowFocusCallback(window,[](GLFWwindow*,int focused){g_Audio.focus(focused==GLFW_TRUE);});
     if(showTitle && !ChooseWorld(window,useSeed,requestedSeed)) {
         if(startPanel) DestroyWindow(startPanel);
         g_Artwork.reset();
@@ -1034,6 +1053,8 @@ int main(int argc, char** argv)
         DestroyWindow(startPanel);
         startPanel=nullptr;
     } else glfwShowWindow(window);
+    g_Audio.focus(glfwGetWindowAttrib(window,GLFW_FOCUSED)==GLFW_TRUE);
+    g_Audio.update(g_World->SoundScene(),g_World->TakeSoundEvents());
 	const auto windowShown=StartupClock::now();
 	if(frameProfile.is_open()) {
 		auto startupMs=[startupBegin](StartupClock::time_point t) {
@@ -1184,6 +1205,7 @@ int main(int argc, char** argv)
 		lastFrame = now;
 		UpdateMovement(window,*g_World,!g_ActionMenuOpen);
 		g_World->Update(delta);
+        g_Audio.update(g_World->SoundScene(),g_World->TakeSoundEvents());
         if(!drawable) {
             // Only iconification pauses game time. A hidden or empty surface still runs the world.
             publishSnapshotIfDue(now);

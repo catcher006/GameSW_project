@@ -1854,6 +1854,7 @@ struct WorldExplorationTests
         assert(w.m_Facilities[w.m_LocalWorkshop].studied);
         assert(w.PumpGuide()[0].find(L"3/5")!=std::wstring::npos);
         w.GatherResource();
+        assert(w.TakeSoundEvents() & GameSound::bit(GameSound::Cue::Gather));
         const int wood=w.m_Resources[ItemArt::Wood];
         assert(wood>=2 && w.PumpGuide()[0].find(L"4/5")!=std::wstring::npos);
         for(auto it=w.m_WorkshopPath.rbegin();it!=w.m_WorkshopPath.rend();++it) walk(*it);
@@ -1861,8 +1862,11 @@ struct WorldExplorationTests
         w.UseSite(false);assert(w.m_PumpState==State::Diagnosed);
         w.m_Resources[ItemArt::Wood]=1;
         w.UseSite(false);assert(w.m_PumpState==State::Diagnosed && w.m_Resources[ItemArt::Wood]==1);
+        assert(!(w.TakeSoundEvents() & GameSound::bit(GameSound::Cue::Repair)));
         w.m_Resources[ItemArt::Wood]=wood;
-        w.UseSite(false);assert(w.m_PumpState==State::Repaired && w.m_Resources[ItemArt::Wood]==wood-2);
+        w.UseSite(false);
+        assert(w.TakeSoundEvents() & GameSound::bit(GameSound::Cue::Repair));
+        assert(w.m_PumpState==State::Repaired && w.m_Resources[ItemArt::Wood]==wood-2);
         assert(w.PumpGuide()[0].find(L"5/5")!=std::wstring::npos);
         wchar_t directory[MAX_PATH],name[MAX_PATH];
         assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"rsc",0,name));
@@ -1870,9 +1874,11 @@ struct WorldExplorationTests
         auto loaded=PrototypeWorld::LoadGame(name,nullptr,1280,720);
         assert(loaded && loaded->m_PumpState==State::Repaired && loaded->PumpGuide()==w.PumpGuide());
         loaded->UseSite(false);
+        assert(loaded->TakeSoundEvents()==(GameSound::bit(GameSound::Cue::Pump)|GameSound::bit(GameSound::Cue::Restored)));
         assert(loaded->m_PumpState==State::Operational && loaded->m_WaterServings==8 && loaded->m_PumpReserve==7);
         assert(loaded->PumpGuide()[2].find(L"가득")!=std::wstring::npos);
         loaded->UseSite(false);
+        assert(!loaded->TakeSoundEvents());
         assert(loaded->m_PumpReserve==7 && loaded->m_Resources[ItemArt::Wood]==wood-2);
         assert(loaded->SaveGame(name));loaded.reset();
         loaded=PrototypeWorld::LoadGame(name,nullptr,1280,720);

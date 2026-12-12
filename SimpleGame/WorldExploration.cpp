@@ -1759,6 +1759,7 @@ void PrototypeWorld::InspectFacility()
 {
     if(NearWaterPoint() && (!m_WaterInspected || FindNearbyFacility()<0)) {
         m_WaterInspected=true;
+        m_Sounds.emit(GameSound::Cue::Inspect);
         SetDialogue("[식수 탱크] 폐허에 남은 식수 탱크입니다. 원수와 따로 보관합니다. 남은 식수 "+
                     std::to_string(m_WaterServings)+"회분 · F 마시기\n"+PumpNote());
         return;
@@ -1802,6 +1803,7 @@ void PrototypeWorld::InspectFacility()
 
 void PrototypeWorld::OpenInspectionText(const std::string& text)
 {
+    m_Sounds.emit(GameSound::Cue::Inspect);
     SetDialogue(text);
     const int length=MultiByteToWideChar(CP_UTF8,0,text.c_str(),int(text.size()),nullptr,0);
     m_DialogueText.resize(length);
@@ -2258,6 +2260,7 @@ void PrototypeWorld::GatherResource()
         "\n"+(parcel?BuildingAddress(*parcel):FacilityAddress(m_Facilities[index]))+"\n배낭 "+std::to_string(ResourceLoad())+"/120 · B 목록"+ResourceStatus(stock,rule)+
         (rule.item==4?"\n수자원시설에서 Enter로 내 원수를 정수해 마십니다.":""));
     m_FeedbackItem=rule.item;
+    m_Sounds.emit(GameSound::Cue::Gather);
 }
 int PrototypeWorld::WorkshopDistrict() const
 {
@@ -2266,6 +2269,7 @@ int PrototypeWorld::WorkshopDistrict() const
 
 void PrototypeWorld::ShowResources()
 {
+    if(!m_BagOpen) m_Sounds.emit(GameSound::Cue::Bag);
     m_ConversingResident=-1;
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
@@ -2354,6 +2358,7 @@ void PrototypeWorld::UseLootSupply(int item)
     m_BagOpen=true;
     ShowResources();
     m_FeedbackItem=item;
+    m_Sounds.emit(item==ItemArt::Water?GameSound::Cue::Drink:GameSound::Cue::Use);
     m_BagResult=std::wstring(ItemArt::Name(item))+L"  −1     ";
     const auto gain=[&](const wchar_t* label,int delta) {
         if(delta>0) m_BagResult+=std::wstring(label)+L" +"+std::to_wstring(delta)+L"   ";
@@ -2495,6 +2500,7 @@ void PrototypeWorld::CraftGatheringTool()
     m_Resources[0]-=6; m_Resources[1]-=6; m_HasGatheringTool=true;
     SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n채굴·광물선별장 입구에서 G로 표층 광석을 얻을 수 있습니다.");
     m_FeedbackItem=ItemArt::Pick;
+    m_Sounds.emit(GameSound::Cue::Craft);
 }
 
 namespace {
@@ -3012,6 +3018,7 @@ void PrototypeWorld::ServiceWaterPump()
         if(m_Resources[0]<2) { SetDialogue(PumpNote()); return; }
         m_Resources[0]-=2;
         m_PumpState=PumpState::Repaired;
+        m_Sounds.emit(GameSound::Cue::Repair);
         SetDialogue(PumpNote()); return;
     }
     const int amount=(std::min)(2,(std::min)(8-m_WaterServings,m_PumpReserve));
@@ -3024,6 +3031,8 @@ void PrototypeWorld::ServiceWaterPump()
     m_PumpReserve-=amount;
     const bool first=m_PumpState==PumpState::Repaired;
     m_PumpState=PumpState::Operational;
+    m_Sounds.emit(GameSound::Cue::Pump);
+    if(first) m_Sounds.emit(GameSound::Cue::Restored);
     m_PumpFlowUntil=m_WorldSeconds+4.f;
     m_LastPumpVisitor=-1;
     if(first) RecordMonitorEvent(m_StartCity,"pump_restored","급수 펌프 시험 가동 완료");
@@ -3469,6 +3478,7 @@ void PrototypeWorld::CraftCropCrate()
     m_CrateWorkshop=index;
     SetDialogue("[상자 제작] 공방 입구에 작물 보관 상자를 놓았습니다. Shift+J로 작물 보관/회수. 같은 마을 주민에게 O로 전수하고 Y로 그 주민에게 목재를 건네세요.");
     m_FeedbackItem=ItemArt::Crate;
+    m_Sounds.emit(GameSound::Cue::Craft);
 }
 
 void PrototypeWorld::TeachCropCrate()
@@ -3773,6 +3783,7 @@ bool PrototypeWorld::TryFillWaterFromOutlet()
     m_Resources[ItemArt::Water]+=amount;
     SetDialogue("[급수전] 식수 "+std::to_string(amount)+"회분을 배낭에 넣었습니다.");
     m_FeedbackItem=ItemArt::Water;
+    m_Sounds.emit(GameSound::Cue::Drink);
     return true;
 }
 
@@ -4057,6 +4068,7 @@ bool PrototypeWorld::TryResidentPumpDrink(int index)
     --m_WaterServings;
     npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
     m_LastPumpVisitor=index;
+    if(NearWaterPoint()) m_Sounds.emit(GameSound::Cue::Drink);
     m_PumpFlowUntil=m_WorldSeconds+2.f;
     RecordMonitorEvent(npc.village,"resident_supply","주민이 복구된 급수대에서 식수를 마셨습니다.");
     return true;

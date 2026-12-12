@@ -62,7 +62,7 @@ struct Layout {
     }
 };
 
-inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork) {
+inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork,const wchar_t* audioLabel=nullptr) {
     using namespace Gdiplus;
     if(l.w<2 || l.h<2 || l.art<1) return;
     const int state=SaveDC(dc);
@@ -128,6 +128,7 @@ inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork) {
     }
     if(m.failed && !m.intro)
         text(L"저장 기록을 읽지 못했습니다. 원본은 유지됩니다.",16,line(376,32),RGB(255,178,134));
+    if(audioLabel) text(audioLabel,15,line(407,29),muted);
     text(m.intro?L"Enter  시작     Esc  돌아가기":L"↑ ↓  선택     Enter  확인     마우스 클릭",15,line(447,32),muted);
     RestoreDC(dc,state);
 }

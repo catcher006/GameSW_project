@@ -1,5 +1,6 @@
 #pragma once
 #include "ItemArt.h"
+#include "GameSound.h"
 #include "WorldLayout.h"
 #include "DayLighting.h"
 #include "PlayerAnimation.h"
@@ -69,6 +70,10 @@ public:
     void ShowWorkshopGuide();
     void OperatePoweredWorkshop();
     void DrillBedrock();
+    GameSound::Mask TakeSoundEvents() { return m_Sounds.drain(); }
+    GameSound::Scene SoundScene() const {
+        return {DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)).lamps,m_Interior.model>=0,false};
+    }
     void ServiceWaterPump();
     std::array<std::wstring,3> PumpGuide() const;
     void BlockSupplyGuard();
@@ -564,6 +569,7 @@ private:
     enum class PumpState { Broken, Diagnosed, Repaired, Operational };
     PumpState m_PumpState=PumpState::Broken;
     int m_PumpReserve=8;
+    GameSound::Events m_Sounds;
     float m_PumpFlowUntil=0.f;
     int m_LastPumpVisitor=-1;
     bool TryResidentPumpDrink(int index);
