@@ -70,6 +70,7 @@ public:
     void OperatePoweredWorkshop();
     void DrillBedrock();
     void ServiceWaterPump();
+    std::array<std::wstring,3> PumpGuide() const;
     void BlockSupplyGuard();
     void CraftCropCrate();
     void SelectProductionCrate();
@@ -563,6 +564,9 @@ private:
     enum class PumpState { Broken, Diagnosed, Repaired, Operational };
     PumpState m_PumpState=PumpState::Broken;
     int m_PumpReserve=8;
+    float m_PumpFlowUntil=0.f;
+    int m_LastPumpVisitor=-1;
+    bool TryResidentPumpDrink(int index);
     std::string PumpNote() const;
     std::vector<WalkTile> m_FieldPath,m_WorkshopPath;
     struct DistrictStreetGrid;

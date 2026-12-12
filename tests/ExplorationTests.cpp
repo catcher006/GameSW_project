@@ -1814,6 +1814,84 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: six workshop clue orders, partial journal restore, public and individual learning restore"<<std::endl;
     }
+    static void CheckFirstPump(unsigned seed)
+    {
+        using State=PrototypeWorld::PumpState;
+        PrototypeWorld w(nullptr,1280,720,seed);
+        const auto& path=w.m_FieldPath.size()>5?w.m_FieldPath:w.m_WorkshopPath;
+        assert(path.size()>5 && path[3]==w.m_WaterPoint && w.m_LocalWorkshop>=0);
+        assert(w.PumpGuide()[0].find(L"1/5")!=std::wstring::npos);
+        // Follow consecutive road tiles with live acceleration and braking.
+        auto walk=[&](const PrototypeWorld::WalkTile& tile) {
+            const float dx=tile[0]-w.m_PlayerX,dy=tile[1]-w.m_PlayerY;
+            if(std::hypot(dx,dy)<.08f) return;
+            assert(std::hypot(dx,dy)<1.12f);
+            const int x=int(std::lround(dx)),y=int(std::lround(dy));
+            w.SetMoveKey(0,x-y<0);w.SetMoveKey(1,x-y>0);
+            w.SetMoveKey(2,x+y>0);w.SetMoveKey(3,x+y<0);
+            for(int n=0;n<28;++n) {
+                const float left=x*(tile[0]-w.m_PlayerX)+y*(tile[1]-w.m_PlayerY);
+                if(left<.022f) break;
+                w.Update((std::min)(.2f,(left-.015f)/PlayerMotion::WalkSpeed));
+            }
+            for(int i=0;i<4;++i) w.SetMoveKey(i,false);
+            w.Update(.2f);w.Update(.1f);
+            assert(std::hypot(tile[0]-w.m_PlayerX,tile[1]-w.m_PlayerY)<.08f);
+        };
+        for(int i=1;i<=3;++i) walk(path[i]);
+        w.Interact();assert(w.m_WaterInspected && w.m_WaterServings==7);
+        assert(w.PumpGuide()[0].find(L"2/5")!=std::wstring::npos);
+        assert(w.m_LocalWorker>=0);
+        w.PrintGeneratedNpcDialogue(w.m_LocalWorker);
+        assert(w.GetDialogueText().find(L"주황색 표지")!=std::wstring::npos);
+        w.DismissDialogue();
+        const auto thirst=w.m_Thirst;w.m_Thirst=10;
+        assert(w.PumpGuide()[0]==L"수분 부족");w.m_Thirst=thirst;
+        for(int i=2;i>=0;--i) walk(path[i]);
+        for(const auto& tile:w.m_WorkshopPath) walk(tile);
+        assert(w.FindNearbyFacility()==w.m_LocalWorkshop);
+        w.InspectFacility();w.StudyFacility();
+        assert(w.m_Facilities[w.m_LocalWorkshop].studied);
+        assert(w.PumpGuide()[0].find(L"3/5")!=std::wstring::npos);
+        w.GatherResource();
+        const int wood=w.m_Resources[ItemArt::Wood];
+        assert(wood>=2 && w.PumpGuide()[0].find(L"4/5")!=std::wstring::npos);
+        for(auto it=w.m_WorkshopPath.rbegin();it!=w.m_WorkshopPath.rend();++it) walk(*it);
+        for(int i=1;i<=3;++i) walk(path[i]);
+        w.UseSite(false);assert(w.m_PumpState==State::Diagnosed);
+        w.m_Resources[ItemArt::Wood]=1;
+        w.UseSite(false);assert(w.m_PumpState==State::Diagnosed && w.m_Resources[ItemArt::Wood]==1);
+        w.m_Resources[ItemArt::Wood]=wood;
+        w.UseSite(false);assert(w.m_PumpState==State::Repaired && w.m_Resources[ItemArt::Wood]==wood-2);
+        assert(w.PumpGuide()[0].find(L"5/5")!=std::wstring::npos);
+        wchar_t directory[MAX_PATH],name[MAX_PATH];
+        assert(GetTempPathW(MAX_PATH,directory) && GetTempFileNameW(directory,L"rsc",0,name));
+        assert(w.SaveGame(name));
+        auto loaded=PrototypeWorld::LoadGame(name,nullptr,1280,720);
+        assert(loaded && loaded->m_PumpState==State::Repaired && loaded->PumpGuide()==w.PumpGuide());
+        loaded->UseSite(false);
+        assert(loaded->m_PumpState==State::Operational && loaded->m_WaterServings==8 && loaded->m_PumpReserve==7);
+        assert(loaded->PumpGuide()[2].find(L"가득")!=std::wstring::npos);
+        loaded->UseSite(false);
+        assert(loaded->m_PumpReserve==7 && loaded->m_Resources[ItemArt::Wood]==wood-2);
+        assert(loaded->SaveGame(name));loaded.reset();
+        loaded=PrototypeWorld::LoadGame(name,nullptr,1280,720);
+        assert(loaded && loaded->PumpGuide()[0].find(L"복구 완료")!=std::wstring::npos);
+        assert(DeleteFileW(name));
+        const int id=loaded->m_LocalWorker;assert(id>=0);
+        loaded->PrintGeneratedNpcDialogue(id);
+        assert(loaded->GetDialogueText().find(L"펌프가 돌아가서")!=std::wstring::npos);
+        loaded->DismissDialogue();
+        auto& npc=loaded->m_Residents[id];
+        npc.interior={};npc.usesBuildingSurface=false;npc.hydration=20.f;
+        npc.drinkingWater=npc.waterToCarry=0;
+        npc.worldX=float(w.m_WaterPoint[0]);npc.worldY=float(w.m_WaterPoint[1]);
+        assert(loaded->TryResidentPumpDrink(id) && npc.hydration>35 && loaded->m_WaterServings==7);
+        assert(loaded->PumpGuide()[2].find(L"주민")!=std::wstring::npos);
+        assert(!loaded->TryResidentPumpDrink(id) && loaded->m_WaterServings==7);
+        std::cout<<"PASS: walk, pump repair, retries, saves and resident water "<<seed<<std::endl;
+    }
+
     static void StarterLoop(uint32_t seed=20260915u)
     {
         wchar_t directory[MAX_PATH], name[MAX_PATH];
@@ -3943,6 +4021,10 @@ int main(int argc,char** argv) {
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    if(argc>=3 && std::strcmp(argv[1],"--first-pump")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckFirstPump(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--combat-reload")==0) {
         WorldExplorationTests::CheckReload();return 0;
     }

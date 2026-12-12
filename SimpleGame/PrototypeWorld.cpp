@@ -776,6 +776,8 @@ void PrototypeWorld::Update(float deltaTime)
             if(int(i)==m_HomeVisitor.resident) m_HomeVisitor.until+=motionDt;
             continue;
         }
+        if(!suspended && motionDt>0.f && m_PumpState==PumpState::Operational &&
+           npc.hydration<35.f) TryResidentPumpDrink(int(i));
         if(!suspended && (int(i)!=m_HomeVisitor.resident || !UpdateHomeVisitor(npc))) UpdateResidentRoutine(i);
 
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
@@ -1698,7 +1700,8 @@ void PrototypeWorld::Pickup()
         if(m_Thirst>=99.f) { SetDialogue("[식수 탱크] 지금은 물이 충분합니다."); return; }
         --m_WaterServings;
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
-        SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+"회분. 녹색 표지를 따라 재배지로 가세요.");
+        SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+
+            "회분. 녹색 표지는 재배지로 이어집니다.\n"+PumpNote());
         m_FeedbackItem=ItemArt::Water;
         return;
     }
@@ -2374,6 +2377,13 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
     if(FindNearbyRemains().index>=0) return L"F 유품 회수";
     if(NearWaterPoint()) {
         if(focus) *focus={float(m_WaterPoint[0]),float(m_WaterPoint[1]),21.f};
+        if(m_PumpState==PumpState::Repaired && m_WaterServings<8) return L"Enter  펌프 시험 가동";
+        if(m_PumpState==PumpState::Diagnosed && m_Resources[ItemArt::Wood]>=2) return L"Enter  손잡이 교체";
+        if(m_PumpState==PumpState::Operational) {
+            if(!m_WaterServings) return m_PumpReserve?L"Enter  탱크 보충":L"식수 소진";
+            if(m_Thirst>=99.f && m_WaterServings<8 && m_PumpReserve) return L"Enter  탱크 보충";
+            if(m_Thirst>=99.f) return L"Q  급수대 확인";
+        }
         return L"E 식수 마시기";
     }
     const auto target=FindInteriorEntrance();

@@ -2013,6 +2013,22 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
         (canTakeOreOrder?" · Shift+T 광석 가공 의뢰":"");
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다."+actions,npc);return;}
 	auto& workshop=m_CityWorkshops[person.village];
+    std::string waterHint;
+    if(person.village==m_StartCity && m_LocalWorkshop>=0 &&
+       (turn==0 || npc==m_LocalWorker || std::hypot(person.worldX-m_WaterPoint[0],person.worldY-m_WaterPoint[1])<6.f)) {
+        if(m_PumpState==PumpState::Operational)
+            waterHint=m_WaterServings?"펌프가 돌아가서 이제 우리도 지나가다 물을 마셔.":"탱크가 비었어. 비축조에 물이 남았는지 봐 줘.";
+        else if(!m_WaterInspected)
+            waterHint="청록색 물탱크가 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+"에 있어. 거기서 E를 눌러 물을 마셔.";
+        else if(!m_Facilities[m_LocalWorkshop].studied && m_PumpState==PumpState::Broken)
+            waterHint="주황색 표지를 따라가 봐. 공방 입구에서 Q로 조사하고 K로 펌프 정비 기록을 읽을 수 있어.";
+        else if(m_PumpState==PumpState::Repaired)
+            waterHint="손잡이가 단단히 고정됐어. 탱크에 빈자리가 있으면 Enter로 한번 돌려 봐.";
+        else if(m_Resources[ItemArt::Wood]<2)
+            waterHint="공방에서 G로 목재 두 개를 챙겨 와. 손잡이를 새로 만들 수 있어.";
+        else waterHint="이제 급수대로 돌아가서 Enter로 손잡이를 확인해 봐.";
+        waterHint="[급수대] "+waterHint+"\n";
+    }
     const bool workshopLead=npc==workshop.worker && workshop.site>=0 && !workshop.heard;
     if(workshopLead) {
         workshop.heard=true;
@@ -2021,7 +2037,7 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
         if(known.size()>=20) known.erase(known.begin());
         known.push_back(news);
         if(workshop.site<int(m_Facilities.size())) m_Facilities[workshop.site].reported=true;
-        SetDialogue("[공방 주민 전언] "+news+" · J 단서 기록"+actions,npc);
+        SetDialogue(waterHint+"[공방 주민 전언] "+news+" · J 단서 기록"+actions,npc);
         return;
     }
     Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
@@ -2034,7 +2050,7 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	}
 	RecordMonitorEvent(person.village,"news","주민 전언: "+news,MonitoringDistrictAt(person.worldX,person.worldY,person.village));
 	site.reported=true;
-	SetDialogue("["+std::string(names[npc%12])+" · "+roles[person.role]+" · "+bond+"] 목표: "+
+	SetDialogue(waterHint+"["+std::string(names[npc%12])+" · "+roles[person.role]+" · "+bond+"] 목표: "+
 		(person.role==0?"보급 확보":person.role==1?"식량 유지":"기술 연구")+"\n"+
 		FacilityAddress(site)+" · "+DirectionTo(static_cast<float>(site.x),static_cast<float>(site.y))+"\n"+
 		std::string(report)+"\n[간판/전언] "+FacilitySignText(site)+" · [유형] "+FacilityTypeName(site)+
@@ -2890,6 +2906,73 @@ void PrototypeWorld::DrillBedrock()
     SetDialogue("[암반 채굴] 착암기로 단단한 암반을 뚫어 광석 "+std::to_string(amount)+"개를 회수했습니다.");
 }
 
+// Derive the optional guide from world state, including earlier saves and
+// supplies gathered before the player learned about the pump.
+std::array<std::wstring,3> PrototypeWorld::PumpGuide() const
+{
+    if(IsIncapacitated() || m_WorldEnded) return {};
+    const bool live=m_PumpState==PumpState::Operational;
+    const bool fixed=m_PumpState==PumpState::Repaired;
+    const bool diagnosed=m_PumpState==PumpState::Diagnosed;
+    const bool shop=m_LocalWorkshop>=0 && !m_WorkshopPath.empty();
+    const bool studied=shop && m_Facilities[m_LocalWorkshop].studied;
+    const int wood=m_Resources[ItemArt::Wood];
+    const bool needDrink=m_WaterServings==8 && m_Thirst<99.f;
+    const bool waterFirst=!m_WaterInspected || (needDrink && !studied && !diagnosed);
+    const bool needShop=!live && !fixed && !waterFirst && ((!diagnosed && !studied) || wood<2);
+    const auto supplies=L"탱크 "+std::to_wstring(m_WaterServings)+L"/8   ·   비축 "+std::to_wstring(m_PumpReserve)+L"/8";
+    // Urgent needs interrupt the hint only. Repair progress stays in the world.
+    if(m_Thirst<kLowNeed && (m_Resources[ItemArt::Water]>0 || m_WaterServings>0)) {
+        const bool carried=m_Resources[ItemArt::Water]>0;
+        return {L"수분 부족",carried?L"B  배낭에서 정수된 물 마시기":L"청록색 물탱크에서 E로 마시기",supplies};
+    }
+    if(m_Satiety<kLowNeed && m_Thirst>=kLowNeed) {
+        const bool carried=m_Resources[ItemArt::Ration] || m_Resources[ItemArt::Crop] || m_Resources[ItemArt::Fish];
+        if(carried || m_LocalField>=0)
+            return {L"포만 부족",carried?L"B  배낭에서 식량 먹기":L"녹색 표지를 따라 재배지로",
+                carried?L"식사 후 복구 안내가 이어집니다":L"Q  조사  ·  G  수확  ·  B  먹기"};
+    }
+    if(live) {
+        const wchar_t* hint=m_LastPumpVisitor>=0 && m_PumpFlowUntil>m_WorldSeconds?L"주민이 식수를 마셨습니다  ·  −1":
+            m_WaterServings==8?L"탱크가 가득 찼습니다":
+            m_PumpReserve>0?L"급수대에서 Enter  식수 보충":
+            m_WaterServings>0?L"비축 소진  ·  탱크 잔량 이용 가능":L"식수 소진  ·  다른 급수전 이용";
+        return {L"급수 펌프  ·  복구 완료",supplies,hint};
+    }
+    if(needShop && !shop) return {L"생활권 탐험",L"연결된 정비공방이 없습니다",L"F1  현지 공방 안내"};
+    const auto goal=needShop?m_WorkshopPath.back():m_WaterPoint;
+    const float dx=goal[0]-m_PlayerX,dy=goal[1]-m_PlayerY;
+    const float distance=std::hypot(dx,dy);
+    const bool here=needShop?(m_Interior.model>=0?(m_Interior.facility && m_Interior.index==m_LocalWorkshop):
+        distance<3.5f && FindNearbyFacility()==m_LocalWorkshop):NearWaterPoint();
+    const float sx=dx-dy,sy=dx+dy;
+    const wchar_t* arrow=std::abs(sx)<std::abs(sy)*.42f?(sy>0?L"↑":L"↓"):
+        std::abs(sy)<std::abs(sx)*.42f?(sx>0?L"→":L"←"):
+        sy>0?(sx>0?L"↗":L"↖"):(sx>0?L"↘":L"↙");
+    std::wstring route=here?L"현장":std::wstring(arrow)+L" "+std::to_wstring(int(std::ceil(WorldContent::TilesToMetres(distance))))+L" m";
+    if(!here && m_Interior.model>=0) route=L"건물 밖으로";
+    std::wstring title,action,detail;
+    if(waterFirst) {
+        title=L"1/5  식수 확보";
+        action=here?(needDrink?L"E  물 마시기":L"Q  탱크 조사"):L"청록색 물탱크 찾기";
+        detail=m_NpcConversationCount?L"금색 표식  F  줍기  ·  B  배낭":L"주변 주민에게 Shift+E로 길 묻기";
+    } else if(needShop) {
+        const bool inspect=!m_Facilities[m_LocalWorkshop].inspected;
+        title=(inspect || (!studied && !diagnosed))?L"2/5  정비 기록":L"3/5  수리 준비";
+        action=inspect?L"Q  공방 입구 조사":(!studied && !diagnosed)?L"K  정비 기록 읽기":L"G  공방에서 목재 채집";
+        detail=!here?L"주황 표지를 따라 정비공방으로":
+            ResourceLoad()>=120 && wood<2?L"V  물품을 보관해 공간 확보":
+            L"목재 "+std::to_wstring(wood)+L"/2   ·   Shift+E  주민 대화";
+    } else {
+        title=fixed?L"5/5  시험 가동":L"4/5  펌프 정비";
+        action=!here?L"청록색 물탱크로 돌아가기":fixed?
+            (m_WaterServings<8?L"Enter  시험 가동":needDrink?L"E  한 모금 마시기":L"수분이 줄면 E로 마시기"):
+            diagnosed?L"Enter  손잡이 교체":L"Enter  고장 진단";
+        detail=fixed?supplies:L"목재 "+std::to_wstring(wood)+L"/2   ·   급수대에서 정비";
+    }
+    return {title,action+L"   "+route,detail};
+}
+
 std::string PrototypeWorld::PumpNote() const
 {
     switch(m_PumpState) {
@@ -2898,10 +2981,13 @@ std::string PrototypeWorld::PumpNote() const
             return "공방 기록 확보 · 급수대에서 Enter로 펌프 손잡이를 점검하세요.";
         return "보충 펌프 고장 · 주황 말뚝 끝 공방에서 Q 조사 후 K로 정비 기록을 읽으세요.";
     case PumpState::Diagnosed:
+        if(m_Resources[ItemArt::Wood]>=2) return "손잡이 균열 확인 · Enter로 목재 2개를 사용해 교체하세요.";
         return "손잡이 균열 확인 · 공방에서 G로 목재를 모아 배낭에 2개를 넣고 급수대에서 Enter로 교체하세요.";
     case PumpState::Repaired:
         return "손잡이 교체 완료 · 탱크에 빈자리가 있을 때 Enter로 시험 가동하세요.";
     case PumpState::Operational:
+        if(!m_PumpReserve) return "비축조가 비었습니다. 탱크에 남은 식수만 이용할 수 있습니다.";
+        if(m_WaterServings==8) return "탱크가 가득 찼습니다. 비축조 잔량 "+std::to_string(m_PumpReserve)+"회분.";
         return "보충 펌프 정상 · Enter로 비축 식수를 옮깁니다. 비축조 잔량 "+std::to_string(m_PumpReserve)+"회분.";
     }
     return {};
@@ -2909,7 +2995,7 @@ std::string PrototypeWorld::PumpNote() const
 
 void PrototypeWorld::ServiceWaterPump()
 {
-    if(InteractionSiteType()==TypeId(FacilityType::IntegratedWaterFacility)) {
+    if(!NearWaterPoint() && InteractionSiteType()==TypeId(FacilityType::IntegratedWaterFacility)) {
         if(!m_Resources[4]) {SetDialogue("[정수] 시설에서 F로 원수를 확보하세요.");return;}
         if(m_Thirst>=99.f) {SetDialogue("[정수] 지금은 물이 충분합니다.");return;}
         --m_Resources[4];
@@ -2936,8 +3022,13 @@ void PrototypeWorld::ServiceWaterPump()
     const int before=m_WaterServings;
     m_WaterServings+=amount;
     m_PumpReserve-=amount;
+    const bool first=m_PumpState==PumpState::Repaired;
     m_PumpState=PumpState::Operational;
-    SetDialogue("[급수 설비 가동] 비축조의 식수를 옮겼습니다. 탱크 "+std::to_string(before)+" → "+
+    m_PumpFlowUntil=m_WorldSeconds+4.f;
+    m_LastPumpVisitor=-1;
+    if(first) RecordMonitorEvent(m_StartCity,"pump_restored","급수 펌프 시험 가동 완료");
+    SetDialogue(std::string(first?"[복구 완료] 급수 펌프가 작동합니다. 주민도 식수를 이용합니다.\n":"[급수 설비 가동] ")+
+                "탱크 "+std::to_string(before)+" → "+
                 std::to_string(m_WaterServings)+"회분. "+PumpNote());
 }
 
@@ -3947,6 +4038,27 @@ bool PrototypeWorld::GatherResidentSupply(ResidentNpc& npc,int item)
     }
     RecordMonitorEvent(npc.village,"resident_supply",
         "주민이 "+std::string(item==ItemArt::RawWater?"식수":kResourceNames[item])+"를 확보했습니다.",district);
+    return true;
+}
+
+// The starting tank is a finite shared source, not a new remote supply site.
+bool PrototypeWorld::TryResidentPumpDrink(int index)
+{
+    if(m_PumpState!=PumpState::Operational || m_WaterServings<=0) return false;
+    auto& npc=m_Residents[index];
+    if(!npc.IsAutonomous() || npc.rest==ResidentRest::Sleeping || npc.interior.model>=0 || npc.usesBuildingSurface ||
+       npc.hydration>=35.f || npc.drinkingWater>0 || npc.waterToCarry>0 ||
+       std::hypot(npc.worldX-m_WaterPoint[0],npc.worldY-m_WaterPoint[1])>=1.35f) return false;
+    for(int step=1;step<=12;++step) {
+        const float t=step/12.f;
+        if(!CanWalk(npc.worldX+(m_WaterPoint[0]-npc.worldX)*t,
+                    npc.worldY+(m_WaterPoint[1]-npc.worldY)*t)) return false;
+    }
+    --m_WaterServings;
+    npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
+    m_LastPumpVisitor=index;
+    m_PumpFlowUntil=m_WorldSeconds+2.f;
+    RecordMonitorEvent(npc.village,"resident_supply","주민이 복구된 급수대에서 식수를 마셨습니다.");
     return true;
 }
 

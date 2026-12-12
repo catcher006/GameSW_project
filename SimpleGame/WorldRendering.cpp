@@ -542,6 +542,26 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     m_Renderer->EndActorDepth();
                 } else if(entry.kind==6) {
                     DrawWaterStation(*m_Renderer,sx,sy);
+                    const bool running=m_PumpState==PumpState::Operational;
+                    const bool fitted=running || m_PumpState==PumpState::Repaired;
+                    const bool flowing=m_PumpFlowUntil>m_WorldSeconds;
+                    // A broken linkage hangs down. The fitted lever moves only during transfer.
+                    const float lift=flowing?3.f*std::sin(m_WorldSeconds*9.f):0.f;
+                    m_Renderer->DrawLine(sx-12,sy+7,sx-12,sy+22,3,.31f,.34f,.32f);
+                    m_Renderer->DrawLine(sx-12,sy+22,sx-(fitted?22.f:15.f),sy+(fitted?24.f+lift:17.f),
+                        2.6f,.77f,.54f,.32f);
+                    m_Renderer->DrawCircle(sx-12,sy+22,1.7f,8,.78f,.76f,.63f);
+                    m_Renderer->DrawLine(sx+6,sy+8,sx+6,sy+22,3,.07f,.16f,.20f);
+                    if(m_WaterServings>0)
+                        m_Renderer->DrawLine(sx+6,sy+8,sx+6,sy+8+1.75f*m_WaterServings,1.6f,.53f,.91f,1.f);
+                    m_Renderer->DrawCircle(sx-2,sy+24,2.7f,10,.10f,.17f,.16f);
+                    m_Renderer->DrawCircle(sx-2,sy+24,1.8f,10,running?.35f:1.f,running?1.f:fitted?.8f:.34f,.28f);
+                    if(flowing) {
+                        for(int i=0;i<3;++i) {
+                            const float phase=std::fmod(m_WorldSeconds*1.4f+i/3.f,1.f);
+                            m_Renderer->DrawCircle(sx+17,sy+8-8*phase,.9f,6,.53f,.91f,1.f);
+                        }
+                    }
                 } else if(entry.kind==7 || entry.kind==8) {
                     DrawTrailPost(*m_Renderer,sx,sy,entry.kind==7);
                 } else if(entry.kind==terrainDecoration)
@@ -561,6 +581,12 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         m_Renderer->BeginActorDepth(sy,z,npcHeight);
                         DrawCharacter(sx,sy,npc.isLegacy,npc.walking,false,npc.gaitPhase);
                         m_Renderer->EndActorDepth();
+                    }
+                    if(entry.index==m_LastPumpVisitor && m_PumpFlowUntil>m_WorldSeconds) {
+                        const float y=sy+npcHeight+6;
+                        m_Renderer->DrawDiamond(sx,y,8,11,.05f,.15f,.18f);
+                        m_Renderer->DrawDiamond(sx,y,5,8,.54f,.91f,1.f);
+                        m_Renderer->DrawCircle(sx,y-1,2.4f,8,.54f,.91f,1.f);
                     }
                 }
                 else if(entry.kind==4)

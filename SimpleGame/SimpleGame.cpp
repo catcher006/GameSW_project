@@ -35,6 +35,9 @@ namespace
 	PrototypeWorld* g_World = nullptr;
 	HWND g_DialogueWindow = nullptr;
 	HWND g_StatusWindow = nullptr;
+    HWND g_GuideWindow = nullptr;
+    bool g_ShowGuide=true;
+    std::array<std::wstring,3> g_Guide{};
 	HWND g_EquipmentWindow = nullptr;
     HWND g_ActionWindow = nullptr;
     bool g_ActionMenuOpen = false;
@@ -339,6 +342,12 @@ void LayoutHudWindows()
             (std::max)(1,int(std::lround(266*g_UiScale))),SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(g_ActionWindow,nullptr,FALSE);
     }
+    if(g_GuideWindow) {
+        const int y=layout.status.y+layout.status.height+int(std::lround(8*g_UiScale));
+        SetWindowPos(g_GuideWindow,nullptr,layout.status.x,y,int(std::lround(294*g_UiScale)),
+            int(std::lround(90*g_UiScale)),SWP_NOZORDER|SWP_NOACTIVATE);
+        InvalidateRect(g_GuideWindow,nullptr,FALSE);
+    }
     if(g_LogoWindow) g_Artwork->PrepareLogo(layout.logo.width,layout.logo.height);
     for(int i=0;i<4;++i) if(windows[i]) {
         const auto& r=rects[i];
@@ -579,6 +588,18 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 				brush=CreateSolidBrush(ink); FillRect(dc,&track,brush); DeleteObject(brush);
 			}
 		}
+        else if(window==g_GuideWindow) {
+            RECT key={logicalWidth-95,6,logicalWidth-12,29};
+            SelectObject(dc,g_LabelFont);
+            SetTextColor(dc,RGB(168,188,193));
+            DrawTextW(dc,L"F2  숨기기",-1,&key,DT_SINGLELINE|DT_RIGHT|DT_VCENTER);
+            for(int row=0;row<3;++row) {
+                RECT line={13,6+row*26,logicalWidth-(row==0?91:10),31+row*26};
+                SelectObject(dc,row==0?g_TitleFont:row==1?g_DetailFont:g_LabelFont);
+                SetTextColor(dc,row==0?RGB(141,218,201):row==1?RGB(240,244,241):RGB(180,201,203));
+                DrawTextW(dc,g_Guide[row].c_str(),-1,&line,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            }
+        }
 		else if(equipment)
 		{
             RECT title={14,6,62,31},help={238,6,area.right-14,31};
@@ -658,6 +679,18 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 void UpdateHudWindows()
 {
 	if(!g_World) return;
+    if(g_GuideWindow) {
+        const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
+        const bool fits=g_VisibleDialogue.empty() ||
+            layout.status.y+layout.status.height+int(std::ceil(98*g_UiScale))<=layout.dialogue.y;
+        const bool visible=g_ShowGuide && fits && !g_World->IsIncapacitated() && !g_World->BagOpen();
+        if(visible) {
+            const auto next=g_World->PumpGuide();
+            if(next!=g_Guide) {g_Guide=next;InvalidateRect(g_GuideWindow,nullptr,FALSE);}
+        }
+        const bool shown=(GetWindowLongPtrW(g_GuideWindow,GWL_STYLE)&WS_VISIBLE)!=0;
+        if(shown!=visible) ShowWindow(g_GuideWindow,visible?SW_SHOWNA:SW_HIDE);
+    }
 	const auto values=g_World->GetHudValues();
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
 	const auto& equipment=g_World->GetEquipmentText();
@@ -819,6 +852,7 @@ void RunGameShortcut(int key, int mods)
 void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
     if(action!=GLFW_PRESS) return;
+    if(key==GLFW_KEY_F2) {g_ShowGuide=!g_ShowGuide;return;}
     if(key==GLFW_KEY_TAB) {SetActionMenu(!g_ActionMenuOpen);return;}
     if(g_ActionMenuOpen) {
         switch(key) {
@@ -962,6 +996,8 @@ int main(int argc, char** argv)
 	g_EquipmentWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,928,18,334,180,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	SetWindowLongPtrW(g_StatusWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	SetWindowLongPtrW(g_EquipmentWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
+    g_GuideWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if(g_GuideWindow) SetWindowLongPtrW(g_GuideWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	g_ActionWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	if(g_ActionWindow) SetWindowLongPtrW(g_ActionWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 
@@ -1275,9 +1311,9 @@ int main(int argc, char** argv)
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
-    for(HWND child : {g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
+    for(HWND child : {g_GuideWindow,g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
         if(child && IsWindow(child)) DestroyWindow(child);
-    g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
+    g_GuideWindow=g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);
