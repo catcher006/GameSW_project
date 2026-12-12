@@ -181,15 +181,63 @@ ModularBuildings::Visibility PrototypeWorld::BuildingVisibility(int model,int in
     if(m_Interior.model>=0 && m_Interior.facility==facility && m_Interior.index==index) {
         visibility.activeFloor=m_PlayerFloor;
         visibility.hideRoof=true;
+        visibility.cutaway=true;
     }
     visibility.doorProgress=DoorProgress(facility,index);
     return visibility;
+}
+
+// Frame the entire active slab in the same isometric coordinates used by
+// picking. The street zoom is kept separately and restored on exit.
+void PrototypeWorld::FrameInterior()
+{
+    if(m_Interior.model<0) {
+        if(m_Renderer->EndInteriorView() || m_FramedModel>=0) {
+            m_CameraX=m_PlayerX;m_CameraY=m_PlayerY;
+            m_FramedModel=-1;
+            Resize(int(std::lround(m_Renderer->ViewWidth())),int(std::lround(m_Renderer->ViewHeight())));
+        }
+        return;
+    }
+    const auto& t=m_Interior;
+    const bool changed=m_FramedModel!=t.model || m_FramedFloor!=m_PlayerFloor || m_FramedFacing!=t.facingX*2+t.facingY;
+    if(changed) {
+        const auto* model=ModularBuildings::Get(t.model);
+        if(!model) return;
+        ModularBuildings::Bounds floor;
+        for(const auto& part:model->parts) {
+            if(part.role!=ModularBuildings::Floor || part.roofAttached || part.visualOnly ||
+               (std::max)(0,part.floor)!=m_PlayerFloor) continue;
+            floor.Add(part.bounds.minimum);floor.Add(part.bounds.maximum);
+        }
+        if(floor.minimum.x>floor.maximum.x) floor=model->bounds;
+        const auto bounds=ModularBuildings::RotateBounds(floor,t.facingX,t.facingY);
+        const auto lo=bounds.minimum,hi=bounds.maximum;
+        m_FrameX=WorldContent::MetresToTiles((lo.x+hi.x)*.5f);
+        m_FrameY=WorldContent::MetresToTiles((lo.y+hi.y)*.5f);
+        const float span=WorldContent::MetresToTiles(hi.x-lo.x+hi.y-lo.y);
+        m_FrameWidth=span*WorldContent::kTileHalfWidthPixels+32.f;
+        m_FrameHeight=span*WorldContent::kTileHalfHeightPixels+WorldContent::ProjectedHeight(hi.z-lo.z+3.f);
+        m_FrameRise=WorldContent::ProjectedHeight((hi.z+lo.z)*.5f+1.f)-WorldContent::kCameraGroundOffsetPixels;
+        m_FramedModel=t.model;m_FramedFloor=m_PlayerFloor;m_FramedFacing=t.facingX*2+t.facingY;
+    }
+    const bool follow=m_Renderer->SetInteriorView(m_FrameWidth,m_FrameHeight,changed);
+    const float shift=m_FrameRise/(2.f*WorldContent::kTileHalfHeightPixels);
+    m_CameraX=t.x+m_FrameX+shift;m_CameraY=t.y+m_FrameY+shift;
+    if(follow) {
+        const float rise=WorldContent::ProjectedHeight(m_PlayerElevation)/(2.f*WorldContent::kTileHalfHeightPixels);
+        m_CameraX=m_PlayerX+rise;m_CameraY=m_PlayerY+rise;
+    }
+    const int width=int(std::lround(m_Renderer->ViewWidth())),height=int(std::lround(m_Renderer->ViewHeight()));
+    Resize(width,height);
 }
 
 void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
 {
     using Clock=std::chrono::steady_clock;
     const auto started=profile?Clock::now():Clock::time_point{};
+    FrameInterior();
+    const bool indoors=m_Interior.model>=0;
     m_Renderer->SetTerrainCamera(m_CameraX,m_CameraY,WorldContent::kTileHalfHeightPixels);
     const float entryDistance=m_PlayerMotion==PlayerMotion::Run?.18f:.12f;
     const float entryBlend=(std::min)(1.f,m_PlayerEntryDistance/entryDistance);
@@ -199,11 +247,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->BeginFrame(elapsedSeconds);
     m_Renderer->SetWorldLight(DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)));
     const auto setupDone=profile?Clock::now():started;
-    if(m_Renderer->HasPhotoAssets()) {
+    if(!indoors && m_Renderer->HasPhotoAssets()) {
         PrepareWorldBackground();
         m_Renderer->SetLandLighting(m_BackgroundPilotEnabled && m_GroundLightingEnabled);
     }
-    for(int band=0;!m_Renderer->HasPhotoAssets() && band<8;++band)
+    for(int band=0;(indoors || !m_Renderer->HasPhotoAssets()) && band<8;++band)
     {
         const float y=-m_WindowHeight*.5f+(band+.5f)*m_WindowHeight/8.f;
         const float tint=float(band)/7.f;
@@ -211,7 +259,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             0.025f+tint*0.025f,0.055f+tint*0.045f,0.072f+tint*0.052f);
     }
     const auto groundStart=profile?Clock::now():setupDone;
-    DrawGround(profile?&profile->backgroundDrawMs:nullptr);
+    if(!indoors) DrawGround(profile?&profile->backgroundDrawMs:nullptr);
     const auto groundDone=profile?Clock::now():groundStart;
     const int centerX=int(floorf(m_CameraX)),centerY=int(floorf(m_CameraY));
     const int radius=VisibleTileRadius();
@@ -220,6 +268,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     actors.clear();
     actors.reserve(m_Residents.size()+m_Loot.size()+128);
     auto addActor=[&](ActorId id,int kind,int index) {
+        if(indoors && kind!=4) {
+            if(kind!=2) return;
+            const auto& npc=m_Residents[index];
+            if(HomeAddress(npc.interior)!=HomeAddress(m_Interior) || npc.floor!=m_PlayerFloor) return;
+        }
         const Actor* actor=m_SceneGraph.FindActor(id);
         if(actor && actor->IsActive())
             actors.push_back({actor->GetWorldX(),actor->GetWorldY(),kind,index,actors.size()});
@@ -231,6 +284,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(m_Residents[index].IsAutonomous()) addActor(m_ResidentActors[index],2,index);
     if(!m_WorldEnded) addActor(m_PlayerActor,4,0);
     auto villageMarker=[&](const WalkTile& tile,int kind) {
+        if(indoors) return;
         if(abs(tile[0]-centerX)<=radius && abs(tile[1]-centerY)<=radius)
             actors.push_back({float(tile[0]),float(tile[1]),kind,0,actors.size()});
     };
@@ -244,6 +298,27 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     for(int i=0;i<int(m_Guards.size());++i) addActor(m_Guards[i].actor,9,i);
     m_Renderer->ClearActorSightlines();
     const float playerHeight=PlayerRenderElevation();
+    const auto& supplies=RoomSupplies();
+    const unsigned taken=supplies.empty()?0:TakenSupplies();
+    const auto& furnishings=RoomDecorations();
+    if(!furnishings.empty()) {
+        std::vector<Renderer::RoomMark> marks;
+        marks.reserve(furnishings.size()+supplies.size());
+        for(const auto& d:furnishings)
+            marks.push_back({WorldContent::TilesToMetres(d.x-m_Interior.x),WorldContent::TilesToMetres(d.y-m_Interior.y),
+                d.w,d.d,SupplyMesh::lamp(d.asset)});
+        for(const auto& s:supplies) if(s.fixture>=0)
+            marks.push_back({WorldContent::TilesToMetres(s.x-m_Interior.x),WorldContent::TilesToMetres(s.y-m_Interior.y),.62f,.39f,0});
+        m_Renderer->SetRoomMarks(m_WorldSeed,m_DecorKey,m_Interior.model,marks);
+    }
+    for(int i=0;i<int(supplies.size());++i) {
+        if(taken&(1u<<i)) continue;
+        const auto& item=supplies[i];
+        const float dx=WorldContent::TilesToMetres(item.x-m_PlayerX);
+        const float dy=WorldContent::TilesToMetres(item.y-m_PlayerY);
+        if(dx*dx+dy*dy<100.f)
+            m_Renderer->AddActorSightline({dx,dy,item.feet.z-playerHeight-1.35f+(item.fixture>=0?SupplyMesh::CounterHeight:0.f)});
+    }
     auto elevation=[&](const RenderActor& actor) {
         if(actor.kind==2 && m_Residents[actor.index].usesBuildingSurface) return m_Residents[actor.index].elevation;
         return m_BackgroundPilotEnabled && m_Renderer->HasPhotoAssets()?AlleyHeightOffsetAt(actor.x,actor.y):0.f;
@@ -256,6 +331,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             WorldContent::TilesToMetres(actor.y-m_PlayerY),elevation(actor)-playerHeight});
     }
     const bool photo=m_Renderer->HasPhotoAssets();
+    if(!indoors) {
     const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
     if(cacheDecorations && m_TerrainDecorations.empty())
         m_TerrainDecorations.resize(size_t(kWorldSide)*kWorldSide,TerrainDecorationState::Unknown);
@@ -410,6 +486,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             }
         }
     }
+    } else {
+        float sx,sy;
+        WorldToScreen(float(m_Interior.x),float(m_Interior.y),&sx,&sy);
+        m_Renderer->DrawBuildingModel(m_Interior.model,sx,sy,m_Interior.facingX,m_Interior.facingY,
+            {WorldContent::TilesToMetres(m_PlayerX-m_Interior.x),WorldContent::TilesToMetres(m_PlayerY-m_Interior.y),
+             1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility));
+    }
     // Preserve equal-depth submission order without allocating a sort buffer.
     std::sort(actors.begin(),actors.end(),[](const RenderActor& a,const RenderActor& b) {
         const float depthA=a.x+a.y,depthB=b.x+b.y;
@@ -452,7 +535,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     {
         const int firstX=centerX-radius+(std::max)(diagonal,0);
         const int lastX=centerX+radius+(std::min)(diagonal,0);
-        for(int tileX=firstX;tileX<=lastX;++tileX)
+        for(int tileX=firstX;!indoors && tileX<=lastX;++tileX)
         {
             const int tileY=centerY+diagonal-(tileX-centerX);
             float sx,sy;
@@ -478,11 +561,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     DrawBuilding(tileX,tileY,x,y);
                     const auto& parcel=m_Buildings[building];
                     considerDoor(tileX,tileY,parcel.model,parcel.facingX,parcel.facingY);
-                    if(m_Buildings[building].crateCount>0 && m_Renderer->HasPhotoAssets()) {
+                    if(m_Buildings[building].crateCount>0) {
                         const auto access=GetWorkSite(int(m_Facilities.size())+building).access;
                         float crateX,crateY;
                         WorldToScreen(float(access[0]),float(access[1]),&crateX,&crateY);
-                        m_Renderer->DrawGroundItem(ItemArt::Crate,crateX+WorldContent::kPixelsPerMetre*.75f,crateY);
+                        m_Renderer->DrawSupply(ItemArt::Crate,crateX+WorldContent::kPixelsPerMetre*.75f,crateY);
                     }
                 });
                 continue;
@@ -596,6 +679,35 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         }
     }
     m_Renderer->ClearActorSightlines();
+    m_Renderer->EndRoom();
+    for(const auto& decor:furnishings) {
+        float x,y;
+        WorldToScreen(decor.x,decor.y,&x,&y);
+        if(std::abs(x)>m_WindowWidth*.5f+24.f ||
+           std::abs(y+WorldContent::ProjectedHeight(decor.z))>m_WindowHeight*.5f+36.f) continue;
+        m_Renderer->DrawSupply(decor.asset,x,y,decor.z);
+        if(decor.scatter>=0) {
+            WorldToScreen(decor.scatterX,decor.scatterY,&x,&y);
+            m_Renderer->DrawSupply(decor.scatter,x,y,decor.z);
+        }
+    }
+    if(!supplies.empty()) {
+        const int nearest=NearbySupply();
+        for(int i=0;i<int(supplies.size());++i) {
+            const auto& item=supplies[i];
+            float x,y;
+            WorldToScreen(item.x,item.y,&x,&y);
+            if(item.fixture>=0) m_Renderer->DrawSupply(item.fixture,x,y,item.feet.z);
+            if(taken&(1u<<i)) continue;
+            const float base=item.feet.z+(item.fixture>=0?SupplyMesh::CounterHeight:0.f);
+            m_Renderer->DrawSupply(item.item,x,y,base);
+            if(i==nearest) {
+                const float tip=y+WorldContent::ProjectedHeight(base)+13.f+std::sin(elapsedSeconds*3.f);
+                m_Renderer->DrawDiamond(x,tip,7,8,.06f,.12f,.12f);
+                m_Renderer->DrawDiamond(x,tip,4,5,1.f,.83f,.38f);
+            }
+        }
+    }
     m_Renderer->ResetWorldLight();
     InteractionFocus focus;
     m_RenderedPrompt=GetInteractionPrompt(&focus);
@@ -608,15 +720,35 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             m_Renderer->DrawLine(tip,y,tip-side*5,y+edge*3,1.5f,.53f,1.f,.84f);
         }
     }
+    // Screen-sized guides stay legible when a large factory fits in one view.
+    const float pixel=1.f/m_Renderer->ViewZoom();
+    if(indoors && !m_WorldEnded && m_Renderer->ViewZoom()<1.9f) {
+        float x,y;
+        ActorWorldToScreen(m_PlayerX,m_PlayerY,&x,&y,true);
+        y+=WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres)+9.f*pixel;
+        for(float side:{-1.f,1.f}) {
+            m_Renderer->DrawLine(x+side*6*pixel,y+5*pixel,x,y,6*pixel,.04f,.09f,.11f);
+            m_Renderer->DrawLine(x+side*6*pixel,y+5*pixel,x,y,3*pixel,1.f,.94f,.74f);
+        }
+    }
+    if(indoors && m_PlayerFloor==0) {
+        const auto local=ModularBuildings::MainEntry(m_Interior.model).position;
+        const auto door=ModularBuildings::Rotate(local,m_Interior.facingX,m_Interior.facingY);
+        WorldToScreen(m_Interior.x+WorldContent::MetresToTiles(door.x),
+            m_Interior.y+WorldContent::MetresToTiles(door.y),&doorScreenX,&doorScreenY);
+        doorScreenY+=WorldContent::ProjectedHeight(door.z);
+        showDoor=true;
+    }
     if(showDoor) {
+        const float unit=indoors?1.85f*pixel:1.f;
         for(float side:{-1.f,1.f})
-            m_Renderer->DrawLine(doorScreenX+side*5,doorScreenY+7,doorScreenX,doorScreenY+2,4,.06f,.12f,.14f);
+            m_Renderer->DrawLine(doorScreenX+side*5*unit,doorScreenY+7*unit,doorScreenX,doorScreenY+2*unit,4*unit,.06f,.12f,.14f);
         for(float side:{-1.f,1.f})
-            m_Renderer->DrawLine(doorScreenX+side*5,doorScreenY+7,doorScreenX,doorScreenY+2,2,.56f,.92f,.85f);
+            m_Renderer->DrawLine(doorScreenX+side*5*unit,doorScreenY+7*unit,doorScreenX,doorScreenY+2*unit,2*unit,.56f,.92f,.85f);
     }
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
-    PrefetchBuildingModels(centerX,centerY,radius);
+    if(!indoors) PrefetchBuildingModels(centerX,centerY,radius);
     if(profile) {
         const auto done=Clock::now();
         using Milliseconds=std::chrono::duration<double,std::milli>;

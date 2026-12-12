@@ -154,6 +154,34 @@ const std::array<std::string,5>& ModelRoots() {
     }();
     return roots;
 }
+// Walkable links between detached foundation slabs, in model-local metres.
+// Keep the imported facade and outdoor footprint unchanged.
+static void AddInteriorLinks(int id,Model& model) {
+    auto link=[&](float left,float bottom,float right,float top,float z) {
+        Part part{};
+        part.name="walkway_"+std::to_string(model.parts.size());
+        part.role=Floor;part.interiorOnly=true;
+        part.first=unsigned(model.CornerCount());
+        part.firstVertex=unsigned(model.vertices.size());
+        const Point a{left,bottom,z},b{right,bottom,z},c{right,top,z},d{left,top,z};
+        for(Point p:{a,b,c,a,c,d}) {
+            part.bounds.Add(p);
+            model.vertices.push_back({p.x,p.y,p.z,0,0,1,.32f,.35f,.34f,1});
+        }
+        part.count=6;
+        model.parts.push_back(part);
+    };
+    const std::string slug=DefinitionAt(id).slug;
+    if(slug=="mineral_extraction_sorting") link(-5.6f,1,-.35f,5,.45f);
+    if(slug=="waste_resource_recovery") link(-5,-4,0,0,.42f);
+    if(slug=="advanced_materials_plant") {
+        link(-11,-2,-8,2,.65f);
+        link(8,-2,11,2,.65f);
+    }
+    if(slug=="civil_assembly_works") link(22,14,25,18,.45f);
+    if(slug=="information_electronics_institute") link(-4,-2,1.8f,2,.42f);
+    if(slug=="materials_nanotechnology_institute") link(3.5f,-2,4.5f,2,.40f);
+}
 const Model* Get(int id) {
     if(id<0 || id>=ModelCount) return nullptr;
     static std::array<Model,ModelCount> models;
@@ -171,6 +199,7 @@ const Model* Get(int id) {
                     std::fprintf(stderr,"Building model unavailable: %s: %s\n",path.c_str(),error.c_str());
                     return;
                 }
+                AddInteriorLinks(id,model);
                 model.source=path;
                 break;
             }

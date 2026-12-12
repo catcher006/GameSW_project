@@ -14,6 +14,7 @@
 #include <iostream>
 #include <fstream>
 #include "../SimpleGame/PrototypeWorld.h"
+#include "../SimpleGame/SupplyMesh.h"
 #include "../SimpleGame/BuildingInterior.h"
 #include "../SimpleGame/FacilityBalance.h"
 #include "../SimpleGame/ItemArt.h"
@@ -69,7 +70,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -426,7 +427,13 @@ struct WorldExplorationTests
             const int before=world.m_Resources[rule.item];
             world.m_WorldSeconds+=2.f;
             world.m_Stamina=100;
+            const auto& supplies=world.RoomSupplies();
+            assert(supplies.size()>1 && supplies[1].harvest);
+            const float x=world.m_PlayerX,y=world.m_PlayerY,z=world.m_PlayerElevation;
+            world.m_PlayerX=supplies[1].x;world.m_PlayerY=supplies[1].y;
+            world.m_PlayerElevation=supplies[1].feet.z;
             world.GatherResource();
+            world.m_PlayerX=x;world.m_PlayerY=y;world.m_PlayerElevation=z;
             assert(parcel.stock.resourceTaken==rule.amount && world.m_Resources[rule.item]==before+rule.amount);
             for(const auto& other:world.m_Buildings)
                 if(&other!=&parcel && other.appearance==parcel.appearance) assert(!other.stock.resourceTaken);
@@ -1814,6 +1821,158 @@ struct WorldExplorationTests
         DeleteFileW(name);
         std::cout<<"PASS: six workshop clue orders, partial journal restore, public and individual learning restore"<<std::endl;
     }
+    // Flood the same 20 cm grid as the collision model from the open main
+    // entrance. Testing only the threshold misses inaccessible annexes.
+    static void CheckInteriorLinks()
+    {
+        using namespace ModularBuildings;
+        int checked=0;
+        for(int id=0;id<ModelCount;++id) {
+            const auto* layout=BuildingInterior::Get(id);
+            if(!layout) continue;
+            ++checked;
+            const auto& model=*Get(id);
+            Visibility view;
+            view.activeFloor=0;view.hideRoof=true;view.cutaway=true;
+            bool floorVisible=false;
+            for(const auto& part:model.parts) {
+                if(!PartVisible(part,view)) continue;
+                assert(!ShellPart(part) && !SealedBay(part));
+                if(part.role==Floor && !part.visualOnly) floorVisible=true;
+            }
+            assert(floorVisible);
+            const auto e=layout->entry;
+            const auto lo=model.bounds.minimum,hi=model.bounds.maximum;
+            const float step=BuildingInterior::Detail::CellSize;
+            const int w=int((hi.x-lo.x)/step)+3,h=int((hi.y-lo.y)/step)+3;
+            const int sx=int((e.x-lo.x)/step)+1,sy=int((e.y-lo.y)/step)+1;
+            std::vector<unsigned char> cells(w*h);
+            int inside=0;
+            for(int i=0;i<w*h;++i) {
+                const float x=e.x+(i%w-sx)*step,y=e.y+(i/w-sy)*step;
+                float z;int floor;
+                if(!layout->TryMove(x,y,e.z,z,1.f,&floor) || floor!=0) continue;
+                // The ambulance ramp outside the clinic is not an interior slab.
+                cells[i]=layout->IsFlatInteriorSpot({x,y,z},0)?2:1;
+                if(cells[i]==2) ++inside;
+            }
+            const int start=sy*w+sx;
+            assert(cells[start]);
+            std::vector<int> queue{start};
+            if(cells[start]==2) --inside;
+            cells[start]=0;
+            for(size_t j=0;j<queue.size();++j) for(int d:{1,-1,w,-w}) {
+                const int i=queue[j]+d;
+                if(i<0 || i>=w*h || !cells[i]) continue;
+                if(cells[i]==2) --inside;
+                cells[i]=0;queue.push_back(i);
+            }
+            if(inside>25) std::cerr<<DefinitionAt(id).slug<<" isolated floor cells "<<inside<<"\n";
+            assert(inside<=25); // at most one square metre of sampling slivers
+        }
+        assert(checked>=35);
+        std::cout<<"PASS: ground-floor links and cutaway visibility for "<<checked<<" models\n";
+    }
+
+    static void CheckRoomSupplies(unsigned seed)
+    {
+        PrototypeWorld w(nullptr,1280,720,seed);
+        w.m_Interior=w.HomeEntrance(w.PlayerHome());
+        assert(w.RoomSupplies().empty());
+        int checked=0,placed=0,total=0,example=-1,fixtures=0,decorated=0,props=0;
+        std::array<bool,40> seen{};
+        const int sites=int(w.m_Facilities.size()+w.m_Buildings.size());
+        for(int site=0;site<sites;++site) {
+            const auto target=w.HomeEntrance(site);
+            const int type=target.facility?w.m_Facilities[target.index].type:w.m_Buildings[target.index].appearance;
+            if(seen[type] || target.model<0 || w.IsPlayersHome(site) || w.HomeResident(site)>=0) continue;
+            const auto* layout=BuildingInterior::Get(target.model);
+            if(!layout) continue;
+            seen[type]=true;
+            w.m_Interior=target;
+            ++checked;
+            const auto& supplies=w.RoomSupplies();
+            const auto& decor=w.RoomDecorations();
+            if(!decor.empty()) ++decorated;
+            else std::cerr<<"No decor type "<<type<<"\n";
+            props+=int(decor.size());
+            for(const auto& object:decor) {
+                assert(object.asset>=SupplyMesh::Bed && object.asset<SupplyMesh::AssetCount);
+                const auto& mesh=SupplyMesh::asset(object.asset);
+                assert(mesh.bounds.minimum.x>=-object.w && mesh.bounds.maximum.x<=object.w &&
+                       mesh.bounds.minimum.y>=-object.d && mesh.bounds.maximum.y<=object.d);
+                assert(layout->IsFlatInteriorSpot(w.InteriorLocalPosition(target,object.x,object.y,object.z),0));
+                w.m_PlayerX=object.x;w.m_PlayerY=object.y;w.m_PlayerElevation=object.z;
+                assert(w.NearbySupply()<0);
+            }
+            if(supplies.empty()) {std::cerr<<"Empty type "<<type<<" model "<<target.model<<"\n";continue;}
+            ++placed;
+            total+=int(supplies.size());
+            if(type==5) assert(supplies.front().item==ItemArt::MedicalSupplies);
+            if(type==6) assert(supplies.front().item==ItemArt::Record);
+            if(type==20) assert(supplies.front().item==ItemArt::MachinePart);
+            if(example<0 || type==5) example=site;
+            for(const auto& supply:supplies) {
+                if(supply.fixture>=0) {
+                    ++fixtures;
+                    assert(SupplyMesh::asset(supply.fixture).bounds.maximum.z>=SupplyMesh::CounterHeight);
+                }
+                const auto& mesh=SupplyMesh::asset(supply.item);
+                assert(mesh.vertices.size()>=36 && mesh.vertices.size()%3==0 && mesh.bounds.maximum.z>.1f);
+                assert(layout->IsFlatInteriorSpot(supply.feet,0));
+                w.m_PlayerX=supply.x;w.m_PlayerY=supply.y;w.m_PlayerElevation=supply.feet.z;
+                assert(w.NearbySupply()>=0);
+            }
+        }
+        std::cerr<<"Supply coverage "<<placed<<"/"<<checked<<" types, "<<total<<" objects, "<<fixtures<<" fixtures\n";
+        std::cerr<<"Decor coverage "<<decorated<<"/"<<checked<<" types, "<<props<<" groups\n";
+        assert(example>=0 && placed==checked && fixtures>0 && props>0);
+        for(int item=0;item<ItemArt::Count;++item) {
+            const auto& mesh=SupplyMesh::asset(item);
+            assert(mesh.CornerCount()==mesh.vertices.size() && mesh.bounds.maximum.z>0);
+        }
+        w.m_Interior=w.HomeEntrance(example);
+        for(int id=SupplyMesh::Bed;id<SupplyMesh::AssetCount;++id) {
+            const auto& model=SupplyMesh::asset(id);
+            assert(!model.vertices.empty() && model.vertices.size()%3==0);
+            if(id>=SupplyMesh::Scatter) assert(model.bounds.maximum.z<.05f);
+        }
+        const auto original=w.RoomDecorations();
+        auto item=w.RoomSupplies().front();
+        w.m_PlayerX=item.x+(item.fixture>=0?.24f:0.f);w.m_PlayerY=item.y;w.m_PlayerElevation=item.feet.z;
+        if(item.fixture>=0) assert(!w.TryMovePlayer(item.x,item.y,w.m_Interior));
+        w.m_PlayerUsesBuildingSurface=true;
+        w.m_Resources.fill(0);w.m_Resources[0]=120;
+        w.QuickCollect();assert(!w.TakenSupplies());
+        w.m_Resources.fill(0);
+        assert(w.GetInteractionPrompt().find(ItemArt::Name(item.item))!=std::wstring::npos);
+        float px,py;
+        w.WorldToScreen(item.x,item.y,&px,&py);
+        w.InteractAt(px,py+WorldContent::ProjectedHeight(item.feet.z+(item.fixture>=0?SupplyMesh::CounterHeight:0.f))+4.f);
+        assert(w.TakenSupplies()==1 && w.m_Resources[item.item]==1);
+        assert(w.RoomSupplies().front().fixture==item.fixture);
+        w.QuickCollect();assert(w.ResourceLoad()==1);
+        w.GatherResource();assert(w.ResourceLoad()==1);
+        w.m_PlayerFloor=1;assert(!w.TakenSupplies());w.m_PlayerFloor=0;
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path));
+        auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(loaded && loaded->TakenSupplies()==1 && loaded->NearbySupply()<0);
+        assert(loaded->RoomSupplies().front().item==item.item);
+        const auto& restored=loaded->RoomDecorations();
+        assert(restored.size()==original.size());
+        for(size_t i=0;i<original.size();++i)
+            assert(restored[i].asset==original[i].asset && restored[i].x==original[i].x && restored[i].y==original[i].y &&
+                   restored[i].scatter==original[i].scatter && restored[i].scatterX==original[i].scatterX &&
+                   restored[i].scatterY==original[i].scatterY);
+        loaded.reset();
+        WriteOlderSave(path,37);
+        loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(loaded && !loaded->TakenSupplies());
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: 3D supplies, capacity, pickup, floor isolation and v37/v38 saves "<<seed<<"\n";
+    }
+
     static void CheckFirstPump(unsigned seed)
     {
         using State=PrototypeWorld::PumpState;
@@ -2245,7 +2404,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-37 ")==0);
+        assert(header.find("REASCEND-38 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         auto& resident=loaded->m_Residents[requester];
@@ -4027,6 +4186,13 @@ int main(int argc,char** argv) {
     _set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
+        WorldExplorationTests::CheckInteriorLinks();return 0;
+    }
+    if(argc>=3 && std::strcmp(argv[1],"--room-supplies")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckRoomSupplies(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc>=3 && std::strcmp(argv[1],"--first-pump")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckFirstPump(std::stoul(argv[i]));
         return 0;

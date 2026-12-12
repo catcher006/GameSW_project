@@ -314,11 +314,30 @@ private:
         m_CellOffsets.back() = m_Surfaces.size();
     }
 
+    // A facade between two supported floor cells is a partition. Do not
+    // erase exterior edges, stair openings or the moving entrance leaves.
+    bool SharedFloor(float x,float y,float low,float high) const {
+        auto heightAt=[&](float px,float py) {
+            int col=Column(px),row=Row(py);
+            if(col<0 || col>=m_Width || row<0 || row>=m_Depth) return -1000.f;
+            size_t cell=Index(col,row);
+            for(size_t i=m_CellOffsets[cell];i<m_CellOffsets[cell+1];++i) {
+                const auto& s=m_Surfaces[i];
+                if(!(s.flags&(Ground|Tread)) && s.height+.06f<high && s.height+2.4f>low) return s.height;
+            }
+            return -1000.f;
+        };
+        const float z=heightAt(x,y);
+        if(z< -100.f) return false;
+        auto level=[&](float px,float py) {return std::abs(heightAt(px,py)-z)<.25f;};
+        return level(x-.62f,y) && level(x+.62f,y) && level(x,y-.62f) && level(x,y+.62f);
+    }
+
     void CollectObstacles(int id, const ModularBuildings::Model& model) {
         std::vector<ObstacleSample> samples;
         for (size_t partIndex = 0; partIndex < model.parts.size(); ++partIndex) {
             const auto& part = model.parts[partIndex];
-            if (part.visualOnly || part.roofAttached || part.role == ModularBuildings::Roof ||
+            if (part.visualOnly || ModularBuildings::SealedBay(part) || part.roofAttached || part.role == ModularBuildings::Roof ||
                 part.role == ModularBuildings::Canopy || IsTread(part) ||
                 IsThreshold(part, m_Door) || IsTreadFinish(part) ||
                 BuildingDoors::IsMovingPart(id,partIndex)) continue;
@@ -358,6 +377,7 @@ private:
                         low = (std::min)(low, b[k].z);
                         high = (std::max)(high, b[k].z);
                     }
+                    if(ModularBuildings::ShellPart(part) && SharedFloor(centre.x,centre.y,low,high)) return;
                     samples.push_back({cell, {low, high, triangleKind}});
                 });
             }

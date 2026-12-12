@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 37;
+constexpr int kCurrentSaveVersion = 38;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -490,7 +490,12 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                             payload<<"\nORE_ORDERS ";
                             if(ArchiveOreOrders(archive)) {
                                 payload<<"\nHOME_LAYOUT ";
-                                if(ArchiveHomeLayout(archive)) ok=WriteSaveFile(path,payload.str());
+                                if(ArchiveHomeLayout(archive)) {
+                                    payload<<"\nROOM_SUPPLIES "<<m_TakenSupplies.size()<<' ';
+                                    for(const auto& floor:m_TakenSupplies)
+                                        payload<<floor.first<<' '<<floor.second<<' ';
+                                    ok=WriteSaveFile(path,payload.str());
+                                }
                             }
                         }
                     }
@@ -834,6 +839,18 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=37) {
         std::string marker;
         if(!(input>>marker) || marker!="HOME_LAYOUT" || !world->ArchiveHomeLayout(archive)) return {};
+    }
+    if(format>=38) {
+        std::string marker;
+        size_t count;
+        const auto limit=17*(world->m_Buildings.size()+world->m_Facilities.size());
+        if(!(input>>marker>>count) || marker!="ROOM_SUPPLIES" || count>limit) return {};
+        for(size_t i=0;i<count;++i) {
+            int key;
+            unsigned mask;
+            if(!(input>>key>>mask) || key<0 || size_t(key)>=limit || !mask || mask>=4096 ||
+                !world->m_TakenSupplies.emplace(key,mask).second) return {};
+        }
     }
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!archive.good() || !(input>>std::ws).eof()) return {};

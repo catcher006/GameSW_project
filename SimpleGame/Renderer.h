@@ -12,6 +12,7 @@
 #include "WorldScale.h"
 #include "WorldLayout.h"
 #include "ModularBuildingModel.h"
+#include "SupplyMesh.h"
 
 struct SubmissionProfile;
 
@@ -26,7 +27,27 @@ public:
 
 	bool IsInitialized() const;
 	void Resize(int width,int height);
-    void SetViewZoom(float zoom) { if(zoom>0.f) m_ViewZoom=zoom; }
+    void SetViewZoom(float zoom) {
+        if(zoom>0.f) {m_StreetZoom=zoom;if(!m_InsideView) m_ViewZoom=zoom;}
+    }
+    bool ZoomInside(int direction) {
+        if(!m_InsideView) return false;
+        m_InteriorZoom=(std::max)(0,(std::min)(5,m_InteriorZoom+direction));
+        return true;
+    }
+    bool SetInteriorView(float width,float height,bool reset) {
+        if(reset) m_InteriorZoom=0;
+        m_InsideView=true;
+        const float fit=(std::min)(m_WindowSizeX*.93f/width,m_WindowSizeY*.74f/height);
+        m_ViewZoom=(std::min)((std::max)(fit,6.f),fit*std::pow(1.42f,float(m_InteriorZoom)));
+        return m_InteriorZoom>0;
+    }
+    bool EndInteriorView() {
+        const bool wasInside=m_InsideView;
+        m_InsideView=false;m_InteriorZoom=0;m_ViewZoom=m_StreetZoom;
+        return wasInside;
+    }
+    float ViewZoom() const { return m_ViewZoom; }
     float ViewWidth() const { return m_WindowSizeX/m_ViewZoom; }
     float ViewHeight() const { return m_WindowSizeY/m_ViewZoom; }
 	void BeginFrame(float elapsedSeconds);
@@ -95,6 +116,10 @@ public:
     bool HasFutureProps() const {return m_FuturePropsReady;}
     void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
     void DrawAddressSprite(int number,bool available,float cx,float ground,float width,float height);
+    struct RoomMark { float x,y,w,d,light; };
+    void SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks);
+    void EndRoom() { m_RoomActive=false; }
+    void DrawSupply(int item,float x,float ground,float elevation=0.f);
     bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
         CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={});
@@ -167,7 +192,13 @@ private:
         std::vector<const void*> exteriorOffsets;
     };
     void DrawLivingMesh(const LivingGpuModel& mesh,bool exterior);
+    GLuint m_RoomMap=0;
+    unsigned m_RoomSeed=0;
+    int m_RoomKey=-1,m_RoomModel=-1;
+    bool m_RoomActive=false;
+    float m_RoomExtent=1;
     struct LivingProgram {
+        GLint room=-1;
         GLuint id=0;
         GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
         GLint useDoorMotion=-1;
@@ -175,7 +206,9 @@ private:
         GLint hasGroundColor=-1;
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
-    std::array<LivingGpuModel,ModularBuildings::ModelCount> m_LivingGpu;
+    bool DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,CameraProjection::Point player,
+        ModularBuildings::Visibility visibility,float elevation);
+    std::array<LivingGpuModel,ModularBuildings::ModelCount+SupplyMesh::AssetCount> m_LivingGpu;
     LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
     struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};
     BuildingShadowProgram m_BuildingShadowProgram;
@@ -228,7 +261,9 @@ private:
 	float m_ObjectPivotY = 0.f;
 	float m_ObjectScale = 1.f;
 	bool m_Initialized = false;
-	float m_ViewZoom=1.f;
+	float m_ViewZoom=1.f,m_StreetZoom=1.f;
+    bool m_InsideView=false;
+    int m_InteriorZoom=0;
     unsigned int m_WindowSizeX = 0;
 	unsigned int m_WindowSizeY = 0;
 	GLuint m_InstanceVbo = 0;

@@ -27,6 +27,20 @@ uniform vec4 u_TextureMean[9];
 uniform vec2 u_Facing;
 uniform vec3 u_Sun;
 uniform vec3 u_Tint;
+uniform vec3 u_Room;
+uniform sampler2D u_RoomMap;
+
+float wearHash(vec2 p) {
+    vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float wearNoise(vec2 p) {
+    vec2 cell=floor(p),f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(wearHash(cell),wearHash(cell+vec2(1,0)),f.x),
+               mix(wearHash(cell+vec2(0,1)),wearHash(cell+vec2(1,1)),f.x),f.y);
+}
 uniform float u_SunStrength;
 uniform vec3 u_SunColor;
 uniform vec3 u_Ambient;
@@ -245,6 +259,29 @@ void main() {
     // conspicuous dark holes rather than sparse environment reflections.
     if(glass && v_Color.a<.5)ambient=environment*mix(1.0,ao,.15);
     vec3 linearColor=max((direct+ambient)*u_Tint,vec3(0));
+    if(u_Room.x>0. && !glass && !water) {
+        vec2 p=v_Position.xy;
+        vec2 ground=texture(u_RoomMap,p*u_Room.x+.5).rg;
+        float horizontal=smoothstep(.7,.95,geometricNormal.z);
+        float patches=wearNoise(p*.44+u_Room.z)*.62+wearNoise(p*1.9)*.28+wearNoise(p*7.)*.1;
+        float grime=smoothstep(.48,.74,patches);
+        float light=sin(dot(p,vec2(.81,.39))+u_Room.z+v_LocalPosition.z*.4);
+        float sun=smoothstep(.45,.98,light)*clamp(u_SunStrength,0.,1.);
+        vec3 shade=mix(vec3(.38,.44,.52),vec3(1.05,.94,.74),sun);
+        linearColor*=shade*mix(vec3(1),vec3(.50,.41,.31),grime*.84);
+        linearColor+=vec3(.19,.079,.021)*ground.y*(.24+.76*horizontal);
+        linearColor*=1.-.77*ground.x*horizontal;
+    } else if(u_Room.y>0.) {
+        vec2 p=v_LocalPosition.xy+v_LocalPosition.z*vec2(.49,1.31);
+        float wear=wearNoise(p*3.+u_Room.z)*.68+wearNoise(p*11.+u_Room.z)*.32;
+        linearColor*=mix(vec3(.46,.52,.55),vec3(.86,.80,.69),wear);
+        linearColor*=mix(vec3(1),vec3(.64,.47,.30),smoothstep(.57,.83,wear));
+        if((u_Room.y==2. && v_LocalPosition.z>.965) || (u_Room.y==3. && v_LocalPosition.z>1.20))
+            linearColor+=vec3(1.35,.71,.20);
+        if(u_Room.y==4. && v_LocalPosition.z>1.16 && v_LocalPosition.z<1.52 &&
+           v_LocalPosition.x<-.04 && v_LocalPosition.y<.055)
+            linearColor+=vec3(.03,.11,.12);
+    }
     // Shoulder compression preserves bright metallic highlights without
     // changing the display-encoded framebuffer used by the world renderer.
     linearColor=linearColor/(vec3(1)+linearColor*.3);

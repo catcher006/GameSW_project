@@ -273,13 +273,29 @@ inline bool HasOperableMainDoor(int id) {
     return model && std::any_of(model->parts.begin(),model->parts.end(),
         [id](const Part& part) {return IsOperableMainDoorPart(id,part);});
 }
+// Joined wings keep their original facade labels, even along shared seams.
+// A row of full-width racks seals the west loading bay, and the generator
+// casings enclose entire accessible slabs. Preserve them only in the street view.
+inline bool SealedBay(const Part& part) {
+    return part.name.find("ph05_storage_side_racking_")==0 ||
+        part.name.find("ph36_convert_module_")==0;
+}
+inline bool ShellPart(const Part& part) {
+    return part.role==Wall || part.role==Window || part.role==Door || part.role==Frame ||
+        part.role==Canopy || (part.side && part.role==Detail);
+}
 struct Visibility {
     int activeFloor=-1;
     bool hideRoof=false;
     unsigned hiddenRoles=0;
     float doorProgress=0.f;
+    bool cutaway=false;
 };
 inline bool PartVisible(const Part& part,const Visibility& v) {
+    if(v.cutaway && (ShellPart(part) || SealedBay(part) || part.exteriorOnly ||
+        (part.side && part.role==Equipment) ||
+        ((std::max)(0,part.floor)<v.activeFloor && part.name.find("stair")==std::string::npos) ||
+        (part.role==Structural && part.side && part.name.find("step")==std::string::npos))) return false;
     return !part.collisionOnly && !(part.interiorOnly && v.activeFloor<0) && !(part.exteriorOnly && v.activeFloor>=0) &&
         !(v.hiddenRoles&(1u<<part.role)) && !(v.hideRoof && (part.role==Roof || part.roofAttached)) &&
         (v.activeFloor<0 || part.floor<=v.activeFloor);

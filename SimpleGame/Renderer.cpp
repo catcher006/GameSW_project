@@ -659,6 +659,7 @@ void Renderer::DeleteGraphicsResources()
     if(m_LivingPartTexture)glDeleteTextures(1,&m_LivingPartTexture);
     if(m_DoorMotionBuffer)glDeleteBuffers(1,&m_DoorMotionBuffer);
     if(m_DoorMotionTexture)glDeleteTextures(1,&m_DoorMotionTexture);
+    if(m_RoomMap) {glDeleteTextures(1,&m_RoomMap);m_RoomMap=0;}
     if(m_BuildingAlbedoTexture)glDeleteTextures(1,&m_BuildingAlbedoTexture);
     if(m_BuildingSurfaceTexture)glDeleteTextures(1,&m_BuildingSurfaceTexture);
     if(m_ModelFallbackTexture)glDeleteTextures(1,&m_ModelFallbackTexture);
@@ -959,6 +960,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.rootDepth=uniform("u_RootDepth");
             program.sun=uniform("u_Sun");
             program.tint=uniform("u_Tint");
+            program.room=uniform("u_Room");
             program.sunStrength=uniform("u_SunStrength");program.sunColor=uniform("u_SunColor");program.ambient=uniform("u_Ambient");
             program.hasGroundColor=uniform("u_HasGroundColor");
             program.hasSunShadow=uniform("u_HasSunShadow");program.lightFromLocal=uniform("u_LightFromLocal");
@@ -967,6 +969,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.skipPartOpacity=uniform("u_SkipPartOpacity");
             program.useDoorMotion=uniform("u_UseDoorMotion");
             glUseProgram(program.id);
+            glUniform1i(uniform("u_RoomMap"),7);
             glUniform1i(uniform("u_BaseColor"),kBuildingAlbedoTextureUnit);
             glUniform1i(uniform("u_Surface"),kBuildingSurfaceTextureUnit);
             glUniform1i(uniform("u_ModelBaseColor"),kModelBaseColorTextureUnit);
@@ -1028,7 +1031,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     vertices.reserve(direct?drawableCorners:drawableVertices);
     std::vector<GLuint> indices;
     if(!direct) indices.reserve(drawableCorners);
-    const auto* door=BuildingDoors::Get(id);
+    const auto* door=id<ModularBuildings::ModelCount?BuildingDoors::Get(id):nullptr;
     for(unsigned part=0;part<model.parts.size();part++) {
         const auto& range=model.parts[part];
         if(range.collisionOnly || !range.count) continue;
@@ -1222,8 +1225,61 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
 bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     CameraProjection::Point player,ModularBuildings::Visibility visibility)
 {
+    return id>=0 && id<ModularBuildings::ModelCount && DrawMeshAt(id,sx,sy,facingX,facingY,player,visibility,0);
+}
+
+// The two channels hold local furniture contact and the spill from surviving
+// desk lamps. Bake once per room, independent of the number of pixels on screen.
+void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks)
+{
+    m_RoomActive=!marks.empty();
+    if(!m_RoomActive || (m_RoomMap && key==m_RoomKey && seed==m_RoomSeed && model==m_RoomModel)) return;
+    m_RoomKey=key;m_RoomSeed=seed;m_RoomModel=model;
+    constexpr int side=512;
+    std::vector<unsigned char> data(side*side*2);
+    m_RoomExtent=8;
+    for(const auto& m:marks)
+        m_RoomExtent=(std::max)(m_RoomExtent,(std::max)(std::abs(m.x),std::abs(m.y))+4.f);
+    const float scale=side/(2*m_RoomExtent);
+    for(const auto& m:marks) {
+        const float cx=side*.5f+m.x*scale,cy=side*.5f+m.y*scale;
+        const int span=int((m.light>0?3.7f:2.2f)*scale)+1;
+        for(int y=(std::max)(0,int(cy)-span);y<(std::min)(side,int(cy)+span+1);++y)
+            for(int x=(std::max)(0,int(cx)-span);x<(std::min)(side,int(cx)+span+1);++x) {
+                const float dx=(x+.5f-cx)/scale,dy=(y+.5f-cy)/scale;
+                const float ax=(std::max)(0.f,std::abs(dx)-m.w*.87f);
+                const float ay=(std::max)(0.f,std::abs(dy)-m.d*.87f);
+                const float falloff=1.f/(1+13*(ax*ax+ay*ay));
+                auto* v=&data[(y*side+x)*2];
+                v[0]=(std::max)(v[0],static_cast<unsigned char>(255*falloff));
+                const float light=m.light*(std::max)(0.f,1.f-(dx*dx+dy*dy)/12.f);
+                v[1]=(std::max)(v[1],static_cast<unsigned char>(255*light*light*light));
+            }
+    }
+    if(!m_RoomMap) glGenTextures(1,&m_RoomMap);
+    glActiveTexture(GL_TEXTURE7);
+    GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
+    glBindTexture(GL_TEXTURE_2D,m_RoomMap);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RG8,side,side,0,GL_RG,GL_UNSIGNED_BYTE,data.data());
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(GL_TEXTURE0);
+}
+
+void Renderer::DrawSupply(int item,float x,float ground,float elevation)
+{
+    if(item>=0 && item<SupplyMesh::AssetCount)
+        DrawMeshAt(ModularBuildings::ModelCount+item,x,ground,0,-1,{0,0,0},{},elevation);
+}
+
+bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
+    CameraProjection::Point player,ModularBuildings::Visibility visibility,float elevation)
+{
     if(std::abs(facingX)+std::abs(facingY)!=1) return false;
-    const auto* model=ModularBuildings::Get(id);
+    const bool supply=id>=ModularBuildings::ModelCount;
+    const auto* model=supply?&SupplyMesh::asset(id-ModularBuildings::ModelCount):ModularBuildings::Get(id);
     if(!model) return false;
 
     const auto* door=visibility.doorProgress>0.f?BuildingDoors::Get(id):nullptr;
@@ -1241,13 +1297,13 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
 
     const float width=ViewWidth(),height=ViewHeight();
     const float px=m_ObjectPivotX*width*.5f,py=m_ObjectPivotY*height*.5f;
-    const float originX=px+(sx-px)*m_ObjectScale,originY=py+(sy-py)*m_ObjectScale;
+    const float originX=px+(sx-px)*m_ObjectScale,originY=py+(sy+WorldContent::ProjectedHeight(elevation)-py)*m_ObjectScale;
     const float pixelsPerMetre=WorldContent::kPixelsPerMetre*m_ObjectScale;
     static const auto frame=CameraProjection::Fixed35();
     const auto& lo=drawBounds.minimum;
     const auto& hi=drawBounds.maximum;
     const auto center=ModularBuildings::Rotate({(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f,(lo.z+hi.z)*.5f},facingX,facingY);
-    const bool castsShadow=m_WorldShadows && m_WorldSunStrength>.01f && m_WorldSun.z>.05f;
+    const bool castsShadow=!visibility.cutaway && !supply && m_WorldShadows && m_WorldSunStrength>.01f && m_WorldSun.z>.05f;
     const float xyHalf=(hi.x-lo.x+hi.y-lo.y)*.5f,zHalf=(hi.z-lo.z)*.5f;
     const float bodyX=CameraProjection::Dot(center,frame.right);
     const float bodyY=CameraProjection::Dot(center,frame.up);
@@ -1299,7 +1355,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
     bool usePartOpacity=false;
     m_LivingStats.parts+=unsigned(model->parts.size());
     if(useDoorMotion) m_DoorMotion.resize(model->parts.size());
-    if(!m_BuildingSightlines.empty() || hasVisibilityFilter || useDoorMotion) {
+    if(!supply && (!m_BuildingSightlines.empty() || hasVisibilityFilter || useDoorMotion)) {
         m_LivingOpacity.clear();
         m_LivingOpacity.reserve(model->parts.size());
         for(size_t i=0;i<model->parts.size();++i) {
@@ -1321,7 +1377,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
             }
             float alpha=ModularBuildings::PartVisible(part,visibility)?1.f:0.f;
             for(const auto& actor:m_BuildingSightlines) {
-                if(alpha<1.f) break;
+                if(alpha<1.f || (visibility.cutaway && part.role==ModularBuildings::Floor)) break;
                 alpha=ModularBuildings::PartOpacity(part,visibility,actor,eye,moves?&posed:nullptr);
             }
             m_LivingOpacity.push_back(alpha);
@@ -1349,7 +1405,7 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glBindTexture(GL_TEXTURE_BUFFER,m_LivingPartTexture);
         if(initialize) glTexBuffer(GL_TEXTURE_BUFFER,GL_R32F,m_LivingPartBuffer);
     }
-    const auto* sunShadow=bodyVisible?PrepareBuildingSunShadow(id,*model,facingX,facingY,exterior,usePartOpacity,doorProgress,drawBounds):nullptr;
+    const auto* sunShadow=bodyVisible && !supply?PrepareBuildingSunShadow(id,*model,facingX,facingY,exterior,usePartOpacity,doorProgress,drawBounds):nullptr;
     if(m_VertexArrayState==VertexArrayState::Preserve) glBindFramebuffer(GL_FRAMEBUFFER,m_SceneFrameBuffer);
     if(shadowVisible) {
         const auto& shadow=m_BuildingShadowProgram;
@@ -1377,11 +1433,27 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glUniform1f(program.pixelsPerMetre,pixelsPerMetre);
         // Every ground origin uses one camera and elevation. Convert its projected
         // Y back to ground depth, preserving the same basis across separate meshes.
-        glUniform1f(program.rootDepth,-frame.eye.y/frame.up.y*sy/WorldContent::kPixelsPerMetre);
+        glUniform1f(program.rootDepth,-frame.eye.y/frame.up.y*sy/WorldContent::kPixelsPerMetre-frame.eye.z*elevation);
         glUniform3f(program.sun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
         // The PBR pass already receives linear sun and sky radiance. The sprite
         // tint also contains daylight attenuation and would apply it a second time.
         glUniform3f(program.tint,1.f,1.f,1.f);
+        const bool room=m_RoomActive && !supply && visibility.activeFloor>=0 && id==m_RoomModel;
+        GLint oldRoomTexture=0;
+        if(room) {
+            glActiveTexture(GL_TEXTURE7);glGetIntegerv(GL_TEXTURE_BINDING_2D,&oldRoomTexture);
+            glBindTexture(GL_TEXTURE_2D,m_RoomMap);
+        }
+        const int assetId=id-ModularBuildings::ModelCount;
+        float finish=0.f;
+        if(assetId>=SupplyMesh::Bed) {
+            finish=1.f;
+            if(assetId<SupplyMesh::Scatter && SupplyMesh::lamp(assetId)>0.f) {
+                const int kind=SupplyMesh::Bed+(assetId-SupplyMesh::Bed)%SupplyMesh::StyleSize;
+                finish=kind==SupplyMesh::SideTable?2.f:kind==SupplyMesh::ReadingTable?3.f:4.f;
+            }
+        }
+        glUniform3f(program.room,room?.5f/m_RoomExtent:0.f,finish,float(m_RoomSeed%113u)+finish*assetId*.73f);
         glUniform1f(program.sunStrength,m_WorldSunStrength);
         glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
@@ -1404,6 +1476,9 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
         glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
         glBindBufferBase(GL_UNIFORM_BUFFER,kBuildingMaterialBlockBinding,gpu.materialBuffer);
         DrawLivingMesh(gpu,exterior);
+        if(room) {
+            glActiveTexture(GL_TEXTURE7);glBindTexture(GL_TEXTURE_2D,oldRoomTexture);
+        }
         ++m_LivingStats.models;
         m_LivingStats.triangles+=(exterior?gpu.exteriorIndices:gpu.indices)/3;
     }

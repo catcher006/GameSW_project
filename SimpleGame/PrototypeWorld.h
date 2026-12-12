@@ -236,6 +236,25 @@ private:
         bool usesBuildingSurface;
         InteriorTarget interior;
     };
+    struct RoomSupply { CameraProjection::Point feet; float x,y; int item; bool harvest=false; int fixture=-1; };
+    struct RoomDecor {
+        float x,y,z,w,d;
+        int asset;
+        int scatter=-1;
+        float scatterX=0,scatterY=0;
+    };
+    mutable int m_DecorKey=-1;
+    mutable std::vector<RoomDecor> m_Decor;
+    const std::vector<RoomDecor>& RoomDecorations() const;
+    mutable int m_SupplyCacheKey=-1;
+    mutable std::vector<RoomSupply> m_SupplyCache;
+    std::unordered_map<int,unsigned> m_TakenSupplies;
+    int SupplyKey() const;
+    const std::vector<RoomSupply>& RoomSupplies() const;
+    unsigned TakenSupplies() const;
+    int NearbySupply() const;
+    std::string SupplyStatus() const;
+    void CollectSupply(int index);
     InteriorTarget m_Interior;
     std::unordered_map<unsigned,DoorMotion> m_InteriorDoors;
     int m_PlayerFloor=0;
@@ -752,7 +771,10 @@ private:
 	int ActiveChunkRadius() const;
 	float m_PlayerX = 0.f;
 	float m_PlayerY = 0.f;
-	float m_CameraX = 0.f;
+	void FrameInterior();
+    int m_FramedModel=-1,m_FramedFloor=-1,m_FramedFacing=0;
+    float m_FrameX=0,m_FrameY=0,m_FrameWidth=0,m_FrameHeight=0,m_FrameRise=0;
+    float m_CameraX = 0.f;
 	float m_CameraY = 0.f;
 	float m_Health = 100.f;
 	float m_Stamina = 100.f;

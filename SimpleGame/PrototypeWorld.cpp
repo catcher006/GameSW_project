@@ -749,8 +749,10 @@ void PrototypeWorld::Update(float deltaTime)
 	// Equal offsets on both ground axes raise the fixed camera without
 	// changing the shared projection used by terrain and building meshes.
 	const float elevationOffset=WorldContent::ProjectedHeight(m_PlayerElevation)/(2.f*WorldContent::kTileHalfHeightPixels);
-	m_CameraX += (m_PlayerX + elevationOffset - m_CameraX) * fminf(1.f, deltaTime * 5.f);
-	m_CameraY += (m_PlayerY + elevationOffset - m_CameraY) * fminf(1.f, deltaTime * 5.f);
+    if(m_Interior.model<0 || !m_Renderer) {
+        m_CameraX += (m_PlayerX + elevationOffset - m_CameraX) * fminf(1.f, deltaTime * 5.f);
+        m_CameraY += (m_PlayerY + elevationOffset - m_CameraY) * fminf(1.f, deltaTime * 5.f);
+    }
 	SyncSceneActors();
     const bool newDay=DayLighting::WorldDay(m_WorldSeconds)!=previousDay;
     if(m_ConversingResident>=0 &&
@@ -1415,6 +1417,24 @@ const std::wstring& PrototypeWorld::GetDialogueText() const
 void PrototypeWorld::InteractAt(float screenX,float screenY)
 {
     if(IsIncapacitated() || m_Sleeping || BackpackBusy() || m_BagOpen) return;
+    if(m_Interior.model>=0) {
+        const auto& items=RoomSupplies();
+        const unsigned taken=TakenSupplies();
+        int hit=-1;
+        float best=14.f;
+        for(int i=0;i<int(items.size());++i) {
+            if(taken&(1u<<i)) continue;
+            float x,y;
+            WorldToScreen(items[i].x,items[i].y,&x,&y);
+            const float distance=std::hypot(screenX-x,screenY-y-WorldContent::ProjectedHeight(items[i].feet.z+(items[i].fixture>=0?SupplyMesh::CounterHeight:0.f))-4.f);
+            if(distance<best) {best=distance;hit=i;}
+        }
+        if(hit>=0) {
+            if(hit==NearbySupply()) CollectSupply(hit);
+            else SetDialogue("[실내] 물건 가까이로 이동하세요.");
+            return;
+        }
+    }
     int picked=-1;
     float best=(std::numeric_limits<float>::max)();
     if(m_Interior.model<0) {
@@ -1424,8 +1444,7 @@ void PrototypeWorld::InteractAt(float screenX,float screenY)
             float x,y;
             WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&x,&y);
             const auto art=WorldContent::GroundItem(ItemArt::Water+int(m_Loot[index].type));
-            const float iconY=m_Renderer && !m_Renderer->HasPhotoAssets()?
-                y+art.cellSize*.28f:y-art.bottomMargin*art.cellSize;
+            const float iconY=y+4.f;
             const float dx=screenX-x;
             const float iconDy=screenY-iconY;
             const float markerDy=screenY-(y+art.cellSize+6.f);
@@ -1452,6 +1471,12 @@ void PrototypeWorld::QuickCollect(bool includeNearbyLoot)
     if(NearWaterPoint()) {
         m_WaterInspected=true;
         Pickup();
+        return;
+    }
+    if(!RoomSupplies().empty()) {
+        const int nearest=NearbySupply();
+        if(nearest>=0) CollectSupply(nearest);
+        else SetDialogue(SupplyStatus());
         return;
     }
     if(TryFillWaterFromOutlet()) return;
@@ -1935,19 +1960,8 @@ void PrototypeWorld::DrawLevelObject(int kind, int index, float elapsedSeconds)
     WorldToScreen(actor->GetWorldX(),actor->GetWorldY(),&sx,&sy);
     const int art=cache?ItemArt::Cache:ItemArt::Water+int(m_Loot[index].type);
     const float size=WorldContent::GroundItem(art).cellSize;
-    if(m_Renderer->HasPhotoAssets()) {
-        m_Renderer->DrawGroundShadow(sx,sy,size*.68f,size*.18f,.52f);
-        m_Renderer->DrawGroundItem(art,sx,sy);
-    } else if(cache) {
-        m_Renderer->DrawRect(sx,sy+size*.22f,size*.82f,size*.45f,.13f,.20f,.19f);
-        m_Renderer->DrawRect(sx,sy+size*.44f,size*.9f,size*.12f,.20f,.32f,.28f);
-        m_Renderer->DrawRect(sx,sy+size*.25f,size*.12f,size*.12f,.84f,.65f,.28f);
-    } else {
-        static const float colors[][3]={{.22f,.62f,.88f},{.74f,.72f,.24f},{.86f,.24f,.30f},
-            {.96f,.52f,.14f},{.55f,.25f,.95f}};
-        const auto& rgb=colors[int(m_Loot[index].type)];
-        m_Renderer->DrawRect(sx,sy+size*.28f,size*.60f,size*.52f,rgb[0],rgb[1],rgb[2]);
-    }
+    m_Renderer->DrawGroundShadow(sx,sy,size*.55f,size*.15f,.42f);
+    m_Renderer->DrawSupply(art,sx,sy);
     if(!cache || !m_Weapons.hasGun) {
         const float x=sx,y=sy+size+6.f+std::sin(elapsedSeconds*2.f)*.7f;
         m_Renderer->DrawDiamond(x,y,7.f,9.f,.08f,.06f,.03f);
@@ -2348,6 +2362,28 @@ bool PrototypeWorld::TryMovePlayer(float x,float y,const InteriorTarget& nearby)
     MovementLocation location={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,
         m_PlayerUsesBuildingSurface,m_Interior};
     if(!TryMoveCharacter(location,x,y,nearby)) return false;
+    if(location.interior.model>=0 && location.floor==m_PlayerFloor && HomeAddress(location.interior)==HomeAddress(m_Interior)) {
+        for(const auto& decor:RoomDecorations()) {
+            if(std::abs(location.elevation-decor.z)>.35f) continue;
+            auto clearance=[&](float px,float py) {
+                const float dx=std::abs(WorldContent::TilesToMetres(px-decor.x))-decor.w-.19f;
+                const float dy=std::abs(WorldContent::TilesToMetres(py-decor.y))-decor.d-.19f;
+                return (std::max)(dx,dy);
+            };
+            const float next=clearance(x,y);
+            if(next<0 && next<clearance(m_PlayerX,m_PlayerY)) return false;
+        }
+        for(const auto& object:RoomSupplies()) {
+            if(object.fixture<0 || std::abs(location.elevation-object.feet.z)>.35f) continue;
+            auto clearance=[&](float px,float py) {
+                const float dx=std::abs(WorldContent::TilesToMetres(px-object.x))-.82f;
+                const float dy=std::abs(WorldContent::TilesToMetres(py-object.y))-.59f;
+                return (std::max)(dx,dy);
+            };
+            const float next=clearance(x,y);
+            if(next<0 && next<clearance(m_PlayerX,m_PlayerY)) return false;
+        }
+    }
     if(location.interior.model!=m_Interior.model) m_BagSiteCheckTimer=0.f;
     m_PlayerX=location.x;
     m_PlayerY=location.y;
@@ -2393,6 +2429,11 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         return L"F 바닥의 배낭 다시 메기";
     }
     if(FindNearbyRemains().index>=0) return L"F 유품 회수";
+    const int supply=NearbySupply();
+    if(supply>=0) {
+        const auto& target=RoomSupplies()[supply];
+        return std::wstring(L"F  ")+ItemArt::Name(target.item)+(target.harvest?L" 채집":L" 줍기");
+    }
     if(NearWaterPoint()) {
         if(focus) *focus={float(m_WaterPoint[0]),float(m_WaterPoint[1]),21.f};
         if(m_PumpState==PumpState::Repaired && m_WaterServings<8) return L"Enter  펌프 시험 가동";

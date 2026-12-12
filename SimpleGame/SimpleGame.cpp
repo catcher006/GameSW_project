@@ -753,6 +753,7 @@ void UpdateDialogueWindow()
 
 void ChangeViewZoom(int direction)
 {
+    if(g_Renderer && g_Renderer->ZoomInside(direction)) return;
     const int level=(std::max)(0,(std::min)(WorldContent::kClosestZoomLevel,g_ZoomLevel+direction));
     if(level==g_ZoomLevel) return;
     g_ZoomLevel=level;
