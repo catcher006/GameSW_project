@@ -3792,6 +3792,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     if(startupOnly) {
+        if(argc>2) {
+            world.Render(1.f);
+            if(!SaveFrameBitmap(argv[2],ReadFramePixels())) return 4;
+        }
         world.Render(1.f);glFinish();glfwSwapBuffers(window);
         const auto firstFrame=std::chrono::steady_clock::now();
         auto seconds=[](auto duration){return std::chrono::duration<double>(duration).count();};

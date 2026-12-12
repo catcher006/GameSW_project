@@ -14,6 +14,49 @@
 #include <cmath>
 
 namespace {
+    // The two trails share a tile near the junction. Keep their silhouettes separate.
+    void DrawTrailPost(Renderer& r,float x,float y,bool field)
+    {
+        x+=field?-8.f:8.f;
+        const float red=field?.51f:.99f, green=field?.82f:.61f;
+        r.DrawGroundShadow(x,y,13,5,.75f);
+        r.DrawLine(x,y,x,y+17,3,.16f,.16f,.14f);
+        r.DrawLine(x-1,y+1,x-1,y+16,1,.64f,.59f,.46f);
+        r.DrawLine(x-3,y+1,x+3,y+1,2,.36f,.36f,.32f);
+        r.DrawDiamond(x,y+14,16,14,.10f,.14f,.14f);
+        r.DrawDiamond(x,y+14,13,11,red,green,.23f);
+        if(field) {
+            r.DrawLine(x-3,y+14,x,y+12,2,.13f,.29f,.14f);
+            r.DrawLine(x,y+12,x+2,y+16,2,.13f,.29f,.14f);
+        } else {
+            r.DrawLine(x-2,y+16,x+2,y+12,2,.33f,.19f,.09f);
+            r.DrawLine(x-2,y+12,x+2,y+16,2,.33f,.19f,.09f);
+        }
+    }
+
+    void DrawWaterStation(Renderer& r,float x,float y)
+    {
+        r.DrawGroundShadow(x+3,y,49,15,.9f);
+        r.DrawDiamond(x,y+2,39,15,.19f,.21f,.20f);
+        r.DrawDiamond(x,y+4,38,14,.46f,.47f,.42f);
+        // Ribbed cylindrical reservoir, inspection hatch and external tap.
+        for(int i=-11;i<=11;++i) {
+            const float arc=sqrtf(121.f-i*i)/11.f;
+            const float light=.42f+.48f*arc-.018f*i;
+            const float base=y+8-4*arc;
+            r.DrawLine(x+i,base,x+i,base+23,1.2f,.14f*light,.57f*light,.60f*light);
+            for(float h:{1.f,16.f,22.f})
+                r.DrawLine(x+i,base+h,x+i,base+h+2,1.2f,.55f*light,.63f*light,.60f*light);
+            r.DrawLine(x+i,y+32-4*arc,x+i,y+32+4*arc+.2f,1.2f,.36f,.60f,.59f);
+        }
+        r.DrawLine(x-4,y+33,x+3,y+33,4,.15f,.23f,.23f);
+        r.DrawLine(x-4,y+34,x+3,y+34,2,.65f,.72f,.67f);
+        r.DrawDiamond(x-2,y+14,7,10,.78f,.98f,.96f);
+        r.DrawCircle(x-2,y+13,3,10,.78f,.98f,.96f);
+        r.DrawLine(x+10,y+12,x+17,y+12,3,.62f,.61f,.49f);
+        r.DrawLine(x+17,y+13,x+17,y+8,2,.72f,.71f,.60f);
+        r.DrawLine(x+12,y+15,x+17,y+15,2,.91f,.46f,.21f);
+    }
     const auto kActorMargins=[] {
         std::array<float,3> margins={{190.f*WorldContent::kGameplayZoom,
             290.f*WorldContent::kGameplayZoom,100.f*WorldContent::kGameplayZoom}};
@@ -193,7 +236,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     };
     auto trail=[&](const std::vector<WalkTile>& path,int kind) {
         for(size_t i=2;i<path.size();i+=3) villageMarker(path[i],kind);
-        if(!path.empty()) villageMarker(path.back(),kind);
+        if(!path.empty() && path.size()%3!=0) villageMarker(path.back(),kind);
     };
     trail(m_FieldPath,7);
     trail(m_WorkshopPath,8);
@@ -312,6 +355,60 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         }
         if(cached) *cached=blocked?TerrainDecorationState::Absent:TerrainDecorationState::Present;
         if(!blocked) actors.push_back({x,y,terrainDecoration,0,actors.size()});
+    }
+    // Keep the city-centre spawn and all navigation cells intact. Paint the
+    // supply bays on the ground before actors so the markings never hide feet.
+    if(photo && abs(centerX-m_StartX)<=radius+10 && abs(centerY-m_StartY)<=radius+10) {
+        auto bay=[&](int tx,int ty,bool water) {
+            float x,y;
+            WorldToScreen(float(tx),float(ty),&x,&y);
+            const float red=water?.38f:.95f,green=water?.80f:.73f,blue=water?.81f:.39f;
+            m_Renderer->DrawDiamond(x,y,94,54,.09f,.12f,.12f,.38f);
+            for(int dx:{-1,1}) for(int dy:{-1,1}) {
+                m_Renderer->DrawLine(x+dx*46,y,x+dx*27,y+dy*11,2,red,green,blue,.73f);
+                m_Renderer->DrawLine(x,y+dy*26,x+dx*15,y+dy*17,2,red,green,blue,.61f);
+            }
+            for(int i=-2;i<=2;++i)
+                m_Renderer->DrawLine(x-23+i*5,y-13-i*2.85f,x-16+i*5,y-12-i*2.85f,2,red,green,blue,.53f);
+        };
+        bay(m_StartX-2,m_StartY,false);
+        bay(m_WaterPoint[0],m_WaterPoint[1],true);
+        // Stable, sparse wear around the junction. Avoid doors, lots and bridges.
+        for(int ty=m_StartY-10;ty<=m_StartY+10;++ty)
+        for(int tx=m_StartX-10;tx<=m_StartX+10;++tx) {
+            if(abs(tx)>=kWorldExtent || abs(ty)>=kWorldExtent) continue;
+            const int cell=(ty+kWorldExtent)*kWorldSide+tx+kWorldExtent;
+            if(m_FacilityFootprints[cell] || m_BuildingFootprints[cell] ||
+                m_FacilityAccess[cell] || m_BuildingAccess[cell]) continue;
+            const bool verge=m_SidewalkTiles[cell]!=0;
+            const bool wall=verge && (m_BuildingFootprints[cell+1] || m_BuildingFootprints[cell+kWorldSide] ||
+                m_FacilityFootprints[cell+1] || m_FacilityFootprints[cell+kWorldSide]);
+            const float wear=Noise(tx,ty,4921);
+            if(wear<(wall?.32f:verge?.68f:.88f) || (!verge && GetTerrain(tx,ty)!=Terrain::Road)) continue;
+            float x,y;
+            WorldToScreen(float(tx),float(ty),&x,&y);
+            if(fabsf(x)>m_WindowWidth*.5f+48 || fabsf(y)>m_WindowHeight*.5f+48) continue;
+            const float sign=Noise(tx,ty,4922)>.5f?1.f:-1.f;
+            const float slope=Noise(tx,ty,4923)*9.f-4.5f;
+            const int count=2+int(Noise(tx,ty,4924)*4);
+            x-=sign*count*3.f;
+            const float rootX=x,rootY=y;
+            for(int i=0;i<count;++i) {
+                const float nx=x+sign*(3+8*Noise(tx,ty,4930+i));
+                const float ny=y+10*Noise(tx,ty,4940+i)-5+slope;
+                m_Renderer->DrawLine(x,y,nx,ny,1.2f,.09f,.09f,.08f,.52f);
+                if(i==1) m_Renderer->DrawLine(x,y,x+sign*9,y-slope*2-3,1,.10f,.10f,.09f,.41f);
+                m_Renderer->DrawDiamond(nx+2,ny-2,3.f+i,1.5f+i*.4f,.53f,.50f,.43f,.49f);
+                x=nx;y=ny;
+            }
+            if(verge || wear>.97f) {
+                const float size=(verge?21.f:10.f)+Noise(tx,ty,4925)*9.f;
+                m_Renderer->DrawGroundShadow(rootX,rootY,size,.27f*size,.76f);
+                if(wall || wear>.92f)
+                    m_Renderer->DrawSprite(23,0,rootX+sign*6,rootY-1,size*.81f,size*.54f,.77f,1.f,sign>0);
+                m_Renderer->DrawSprite(23,wear>.83f?2:1,rootX,rootY-3,size,size*.81f,.89f,1.f,sign<0);
+            }
+        }
     }
     // Preserve equal-depth submission order without allocating a sort buffer.
     std::sort(actors.begin(),actors.end(),[](const RenderActor& a,const RenderActor& b) {
@@ -444,14 +541,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     m_Renderer->DrawDiamond(sx,head,(strike?9.f:7.f),(strike?8.f:5.f),1.f,strike?.15f:.58f,.14f);
                     m_Renderer->EndActorDepth();
                 } else if(entry.kind==6) {
-                    m_Renderer->DrawRect(sx,sy+9,17,18,.10f,.47f,.55f);
-                    m_Renderer->DrawRect(sx,sy+20,21,5,.34f,.86f,.89f);
-                    m_Renderer->DrawRect(sx+10,sy+9,7,3,.73f,.80f,.77f);
+                    DrawWaterStation(*m_Renderer,sx,sy);
                 } else if(entry.kind==7 || entry.kind==8) {
-                    const bool field=entry.kind==7;
-                    const float offset=field?-5.f:5.f;
-                    m_Renderer->DrawRect(sx+offset,sy+4,2,8,.36f,.29f,.17f);
-                    m_Renderer->DrawRect(sx+offset,sy+9,8,4,field?.25f:.96f,field?.83f:.57f,.18f);
+                    DrawTrailPost(*m_Renderer,sx,sy,entry.kind==7);
                 } else if(entry.kind==terrainDecoration)
                     DrawTerrainDecoration(entry.x,entry.y,sx,sy);
                 else if(entry.kind==2) {
