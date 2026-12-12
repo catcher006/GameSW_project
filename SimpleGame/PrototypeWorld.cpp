@@ -228,7 +228,7 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     AssignStarterHome();
 	std::cout << "\n[기록 보관소] 신호가 감지되었습니다. WASD 또는 방향키로 폐허를 탐험하세요.\n";
 	std::cout << "[레벨 1] F: 줍기·채집·마시기, B: 배낭, Z: 근접 공격, X: 사격, C: 장전.\n";
-	SetDialogue("[정착] 보급품이나 시설 곁에서 F로 줍거나 채집하세요. 식수 탱크에서는 F로 마십니다. B로 배낭을 열고 물품을 클릭해 사용하세요. F1 도보 안내 / F5 저장 / F9 이어하기.");
+	SetDialogue("WASD  이동    ·    청록색 물탱크 옆에서 E로 물 마시기\n금색 표식 근처에서 F로 줍기    ·    B로 배낭 열기\nF1  공방 안내    ·    F5  저장    ·    F9  이어하기");
 
 	for (int index = 0; index < static_cast<int>(m_Loot.size()); ++index)
 	{
@@ -1355,21 +1355,21 @@ void PrototypeWorld::ShowVillage()
 
 void PrototypeWorld::SetDialogue(const std::string& utf8Text,int speaker)
 {
+    const int length=MultiByteToWideChar(CP_UTF8,0,utf8Text.data(),int(utf8Text.size()),nullptr,0);
+    std::wstring text(length,L'\0');
+    if(length) MultiByteToWideChar(CP_UTF8,0,utf8Text.data(),int(utf8Text.size()),&text[0],length);
+    SetDialogue(text,speaker);
+}
+
+void PrototypeWorld::SetDialogue(const std::wstring& text,int speaker)
+{
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
     m_ConversingResident=speaker;
     m_BagOpen=false;m_FeedbackItem=-1;
-	m_InspectionPanel=false;
-	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8Text.c_str(), -1, nullptr, 0);
-
-	if (length <= 1)
-	{
-		m_DialogueText.clear();
-		return;
-	}
-	m_DialogueText.resize(static_cast<size_t>(length));
-	MultiByteToWideChar(CP_UTF8, 0, utf8Text.c_str(), -1, &m_DialogueText[0], length);
-	m_DialogueText.resize(static_cast<size_t>(length - 1));
+    m_InspectionPanel=false;
+    m_DialogueText=text;
+    if(text.empty()) {DismissDialogue();return;}
 	// Cap each page to four readable lines; preserve explicit paragraph breaks.
 	m_DialoguePages.clear();
 	std::wstring page, remaining=m_DialogueText;
@@ -1681,7 +1681,10 @@ float PrototypeWorld::UpdateBackpack(float dt)
         }
     } else if(m_BackpackState==BackpackState::PickingUp) {
         m_BackpackAction=(std::max)(0.f,m_BackpackAction-dt/BackpackMotion::Duration);
-        if(m_BackpackAction<=0.f) m_BackpackState=BackpackState::Worn;
+        if(m_BackpackAction<=0.f) {
+            m_BackpackState=BackpackState::Worn;
+            SetDialogue("[배낭 착용] 배낭을 다시 멨습니다. B로 소지품을 확인하세요.");
+        }
     }
     return 0.f;
 }
@@ -1754,7 +1757,7 @@ void PrototypeWorld::CollectGroundLoot(int index)
     loot.collected=true;
     actor->SetEnabled(false);
     m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
-    SetDialogue("[줍기] 물품을 배낭에 넣었습니다. B로 배낭을 열어 사용할 수 있습니다.");
+    SetDialogue(std::wstring(ItemArt::Name(item))+L"  +1    ·    보유 "+std::to_wstring(m_Resources[item])+L"개\nB  배낭에서 사용");
     m_FeedbackItem=item;
 }
 

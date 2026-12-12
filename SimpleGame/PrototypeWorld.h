@@ -98,6 +98,7 @@ public:
     int BagPage() const { return m_BagPage; }
     void UseBagSlot(int slot);
     unsigned BagRevision() const { return m_BagRevision; }
+    const std::wstring& BagResult() const { return m_BagResult; }
     int FeedbackItem() const { return m_FeedbackItem; }
 	void Pickup();
 	void MeleeAttack();
@@ -724,6 +725,7 @@ private:
 	void DrawLevelObject(int kind, int index, float elapsedSeconds);
 	void PrintGeneratedNpcDialogue(int npc);
 	void SetDialogue(const std::string& utf8Text,int speaker=-1);
+    void SetDialogue(const std::wstring& text,int speaker=-1);
 
 	uint32_t m_WorldSeed = 0;
     WorldContent::LayoutVersion m_Layout;
@@ -782,6 +784,7 @@ private:
     int m_BackpackFacing=0;
     float m_BackpackAction=0.f,m_BackpackSettle=0.f,m_BackpackStartTurn=0.f;
     float m_BackpackApproachSpeed=0.f,m_BackpackStartSpeed=0.f,m_BackpackStartIdlePhase=0.f;
+    std::wstring m_BagResult;
     int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
     unsigned m_BagRevision=0;
     std::vector<BagEntry> m_BagItems;

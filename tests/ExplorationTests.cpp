@@ -3299,6 +3299,8 @@ struct WorldExplorationTests
         w.m_Resources[ItemArt::Wood]=0;
         w.QuickCollect(); // Keyboard collection uses the same inventory path.
         assert(w.m_Loot[0].collected && w.m_Resources[ItemArt::Water]==1);
+        assert(w.GetDialogueText().find(L"정수된 물  +1")!=std::wstring::npos);
+        assert(w.GetDialogueText().find(L"보유 1개")!=std::wstring::npos);
         for(int i:{2,3,4}) {
             w.m_PlayerX=w.m_Loot[i].worldX-.2f;
             click(i);
@@ -3313,6 +3315,7 @@ struct WorldExplorationTests
         assert(w.BagItems().front().item==ItemArt::Water);
         w.UseBagSlot(0);
         assert(w.BagOpen() && w.m_Thirst==72.f && w.m_Resources[ItemArt::Water]==0);
+        assert(w.BagResult().find(L"수분 +")!=std::wstring::npos && w.BagResult().find(L"남은 수량 0")!=std::wstring::npos);
         w.UseBagSlot(0);
         assert(w.BagOpen() && w.m_Satiety==54.f && w.m_Stamina==58.f);
         w.m_Health=100.f;

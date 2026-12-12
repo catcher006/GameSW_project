@@ -27,6 +27,7 @@
 #include "GameInput.h"
 #include "Win32EventProfile.h"
 #include "HudArtwork.h"
+#include "StartScreen.h"
 
 namespace
 {
@@ -188,6 +189,11 @@ void ClickActionMenu(int width, POINT point)
 GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
 {
     auto panel=layout.dialogue;
+    if(g_World && g_World->BagOpen() && !g_World->BagResult().empty()) {
+        const int extra=int(std::lround(42*layout.scale));
+        panel.y-=extra;
+        panel.height+=extra;
+    }
     if(!g_World || !g_UiFont || g_InspectionVisible || g_World->BagOpen() ||
        g_World->HasDialoguePages() || g_VisibleDialogue.empty()) return panel;
     HDC dc=GetDC(g_DialogueWindow);
@@ -198,11 +204,126 @@ GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
     DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&text,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX|DT_CALCRECT);
     SelectObject(dc,previous);
     ReleaseDC(g_DialogueWindow,dc);
-    const int desired=int(std::ceil(layout.scale*((std::max)(icon?52:28,int(text.bottom))+26)));
+    const bool gear=g_World->FeedbackItem()==ItemArt::Knife || g_World->FeedbackItem()==ItemArt::Pistol;
+    const int desired=int(std::ceil(layout.scale*((std::max)(icon?52:28,int(text.bottom)+(gear?22:0))+26)));
     const int height=(std::min)(desired,panel.height);
     panel.y+=panel.height-height;
     panel.height=height;
     return panel;
+}
+
+std::wstring PersonalSavePath(bool createDirectory=false)
+{
+    wchar_t directory[32768];
+    const DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",directory,32768);
+    if(!length || length>=32768) return {};
+    const std::wstring folder=std::wstring(directory)+L"\\Reascend";
+    if(createDirectory) CreateDirectoryW(folder.c_str(),nullptr);
+    return folder+L"\\personal-world.save";
+}
+
+namespace {
+StartScreen::Menu startMenu;
+HWND startPanel=nullptr;
+
+LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
+{
+    RECT bounds;
+    GetClientRect(window,&bounds);
+    const StartScreen::Layout layout(bounds.right,bounds.bottom);
+    if(message==WM_ERASEBKGND) return 1;
+    if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if((message==WM_MOUSEMOVE || message==WM_LBUTTONUP) &&
+       startMenu.choice==StartScreen::Choice::Waiting) {
+        const int hit=layout.hit(startMenu,{short(LOWORD(lp)),short(HIWORD(lp))});
+        if(hit>=0 && (hit!=startMenu.selected || message==WM_LBUTTONUP)) {
+            startMenu.selected=hit;
+            if(message==WM_LBUTTONUP) startMenu.activate(hit);
+            InvalidateRect(window,nullptr,FALSE);
+        }
+        return 0;
+    }
+    if(message==WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dest=BeginPaint(window,&paint);
+        HDC dc=CreateCompatibleDC(dest);
+        HBITMAP bitmap=CreateCompatibleBitmap(dest,bounds.right,bounds.bottom);
+        auto old=SelectObject(dc,bitmap);
+        StartScreen::paint(dc,layout,startMenu,*g_Artwork);
+        BitBlt(dest,0,0,bounds.right,bounds.bottom,dc,0,0,SRCCOPY);
+        SelectObject(dc,old); DeleteObject(bitmap); DeleteDC(dc);
+        EndPaint(window,&paint);
+        return 0;
+    }
+    return DefWindowProcW(window,message,wp,lp);
+}
+
+void SizeStartPanel(GLFWwindow* window,int,int)
+{
+    RECT r;
+    GetClientRect(glfwGetWin32Window(window),&r);
+    SetWindowPos(startPanel,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);
+    InvalidateRect(startPanel,nullptr,FALSE);
+}
+
+void StartKey(GLFWwindow*,int key,int,int action,int)
+{
+    if(action!=GLFW_PRESS || startMenu.choice!=StartScreen::Choice::Waiting) return;
+    switch(key) {
+        case GLFW_KEY_UP: case GLFW_KEY_W: startMenu.move(-1);break;
+        case GLFW_KEY_DOWN: case GLFW_KEY_S: startMenu.move(1);break;
+        case GLFW_KEY_ESCAPE: startMenu.back();break;
+        case GLFW_KEY_SPACE: case GLFW_KEY_ENTER: case GLFW_KEY_KP_ENTER:
+            startMenu.activate(startMenu.selected);break;
+        default:return;
+    }
+    InvalidateRect(startPanel,nullptr,FALSE);
+}
+
+bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
+{
+    using StartScreen::Choice;
+    const auto save=PersonalSavePath();
+    const DWORD attributes=GetFileAttributesW(save.c_str());
+    startMenu.saved=attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
+    if(startMenu.saved) startMenu.selected=1;
+    WNDCLASSW wc={};
+    wc.lpfnWndProc=StartPanelProc;
+    wc.hInstance=GetModuleHandleW(nullptr);
+    wc.lpszClassName=L"ReascendStart";
+    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    if(!RegisterClassW(&wc)) return false;
+    startPanel=CreateWindowExW(0,wc.lpszClassName,L"",WS_CHILD|WS_VISIBLE,0,0,1,1,
+        glfwGetWin32Window(window),nullptr,wc.hInstance,nullptr);
+    if(!startPanel) return false;
+    glfwSetKeyCallback(window,StartKey);
+    glfwSetFramebufferSizeCallback(window,SizeStartPanel);
+    glfwShowWindow(window);
+    SizeStartPanel(window,0,0);
+    for(;;) {
+        while(!glfwWindowShouldClose(window) && startMenu.choice==Choice::Waiting) glfwWaitEvents();
+        if(glfwWindowShouldClose(window) || startMenu.choice==Choice::Exit) return false;
+        RedrawWindow(startPanel,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+        // World construction is CPU-only. Keep event dispatch and GL on this thread.
+        const bool resume=startMenu.choice==Choice::Resume;
+        auto pending=std::async(std::launch::async,[=]() {
+            if(resume) return PrototypeWorld::LoadGame(save,g_Renderer,1280,720);
+            if(useSeed) return std::make_unique<PrototypeWorld>(g_Renderer,1280,720,seed);
+            return std::make_unique<PrototypeWorld>(g_Renderer,1280,720);
+        });
+        while(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
+            glfwWaitEventsTimeout(.05);
+            if(glfwWindowShouldClose(window)) return false;
+        }
+        auto world=pending.get();
+        if(world) {g_World=world.release();break;}
+        startMenu.loadFailed();
+        InvalidateRect(startPanel,nullptr,FALSE);
+    }
+    glfwSetFramebufferSizeCallback(window,nullptr);
+    glfwSetKeyCallback(window,nullptr);
+    return true;
+}
 }
 
 void LayoutHudWindows()
@@ -258,7 +379,6 @@ LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
 
 void InitializeGameLogo(HWND gameWindow)
 {
-    g_Artwork=std::make_unique<HudArtwork>(gameWindow);
     if(!g_Artwork->HasLogo()) return;
     g_LogoWindow=CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",
         WS_CHILD|WS_VISIBLE,542,12,196,196,gameWindow,nullptr,
@@ -336,6 +456,15 @@ void DrawBagPanel(HDC dc,int width)
     RECT next={width-200,6,width-100,32},close={width-96,6,width-12,32};
     DrawActionButton(dc,next,L"다음 Space");
     DrawActionButton(dc,close,L"닫기 B");
+    if(!g_World->BagResult().empty()) {
+        RECT bar={12,147,width-14,186};
+        HBRUSH tint=CreateSolidBrush(RGB(28,65,63));
+        FillRect(dc,&bar,tint);DeleteObject(tint);
+        if(g_World->FeedbackItem()>=0) g_Artwork->DrawItem(dc,g_World->FeedbackItem(),18,149,35);
+        bar.left=62;
+        SetTextColor(dc,RGB(164,249,222));
+        DrawTextW(dc,g_World->BagResult().c_str(),-1,&bar,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+    }
     const auto& items=g_World->BagItems();
     if(items.empty()) {
         RECT empty={18,55,width-16,100};
@@ -501,6 +630,15 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             if(g_World && g_World->FeedbackItem()>=0) {
                 g_Artwork->DrawItem(dc,g_World->FeedbackItem(),area.left,area.top,52);
                 area.left+=62;
+                if(g_World->FeedbackItem()==ItemArt::Knife || g_World->FeedbackItem()==ItemArt::Pistol) {
+                    SelectObject(dc,g_LabelFont);
+                    SetTextColor(dc,RGB(164,249,222));
+                    RECT label=area; label.bottom=label.top+21;
+                    DrawTextW(dc,L"장비 획득",-1,&label,DT_SINGLELINE);
+                    area.top+=22;
+                    SelectObject(dc,g_UiFont);
+                    SetTextColor(dc,RGB(233,240,237));
+                }
             }
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
             if(pages && g_World->HasDialoguePages()) {
@@ -633,14 +771,7 @@ void RunGameShortcut(int key, int mods)
         return;
     }
     if (key == GLFW_KEY_F5 || key == GLFW_KEY_F9) {
-        wchar_t directory[32768];
-        DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",directory,32768);
-        std::wstring path;
-        if(length && length<32768) {
-            path=std::wstring(directory)+L"\\Reascend";
-            CreateDirectoryW(path.c_str(),nullptr);
-            path+=L"\\personal-world.save";
-        }
+        const auto path=PersonalSavePath(key==GLFW_KEY_F5);
         if(key==GLFW_KEY_F5) g_World->SaveGame(path);
         else {
             auto restored=PrototypeWorld::LoadGame(path,g_Renderer,g_ViewWidth,g_ViewHeight);
@@ -805,7 +936,22 @@ int main(int argc, char** argv)
 		return 1;
 	}
 	HWND gameWindow = glfwGetWin32Window(window);
-	InitializeGameLogo(gameWindow);
+    g_Artwork=std::make_unique<HudArtwork>(gameWindow);
+    bool showTitle=frameProfilePath.empty();
+    for(int i=1;i<argc;++i) {
+        const std::string option(argv[i]);
+        if(option=="--background-pilot" || option=="--background-reference-look" || option=="--skip-title")
+            showTitle=false;
+    }
+    if(showTitle && !ChooseWorld(window,useSeed,requestedSeed)) {
+        if(startPanel) DestroyWindow(startPanel);
+        g_Artwork.reset();
+        delete g_Renderer;
+        return glfwWindowShouldClose(window) || startMenu.choice==StartScreen::Choice::Exit?0:1;
+    }
+    if(!showTitle) g_World=useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
+        new PrototypeWorld(g_Renderer,1280,720);
+    InitializeGameLogo(gameWindow);
 	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
 	g_UiFont=CreateFontW(-18,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
@@ -819,8 +965,6 @@ int main(int argc, char** argv)
 	g_ActionWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	if(g_ActionWindow) SetWindowLongPtrW(g_ActionWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 
-    g_World = useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
-        new PrototypeWorld(g_Renderer, 1280, 720);
     g_World->EnableBackgroundPrefetch();
     for(int argument=1;argument<argc;++argument) {
         const std::string option(argv[argument]);
@@ -850,7 +994,10 @@ int main(int argc, char** argv)
 	glFinish();
 	glfwSwapBuffers(window);
 	const auto firstFrameReady=StartupClock::now();
-	glfwShowWindow(window);
+    if(startPanel) {
+        DestroyWindow(startPanel);
+        startPanel=nullptr;
+    } else glfwShowWindow(window);
 	const auto windowShown=StartupClock::now();
 	if(frameProfile.is_open()) {
 		auto startupMs=[startupBegin](StartupClock::time_point t) {

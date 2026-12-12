@@ -2293,6 +2293,7 @@ void PrototypeWorld::ShowResources()
     const int pages=(std::max)(1,(int(m_BagItems.size())+3)/4);
     m_BagPage=(std::min)(m_BagOpen?m_BagPage:0,pages-1);
     ++m_BagRevision;
+    m_BagResult.clear();
     m_BagOpen=true;m_InspectionPanel=false;m_FeedbackItem=-1;
     m_DialogueRemaining=1.f;
     m_DialogueText=L"소지품  "+std::to_wstring(ResourceLoad())+L"/120     "+std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
@@ -2303,9 +2304,13 @@ void PrototypeWorld::UseLootSupply(int item)
     if((item==ItemArt::Water && m_Thirst>=99.f) ||
        (item==ItemArt::Ration && m_Satiety>=99.f && m_Stamina>=100.f) ||
        (item==ItemArt::Medkit && m_Health>=100.f && (m_Bleeding || m_WoundRestRemaining<=0.f))) {
+        m_FeedbackItem=-1;
+        m_BagResult.clear();
+        ++m_BagRevision;
         m_DialogueText=L"지금은 충분히 회복했습니다.";
         return;
     }
+    const int water=int(m_Thirst),food=int(m_Satiety),stamina=int(m_Stamina),health=int(m_Health);
     --m_Resources[item];
     switch(item) {
     case ItemArt::Water:
@@ -2333,6 +2338,18 @@ void PrototypeWorld::UseLootSupply(int item)
     m_BagOpen=true;
     ShowResources();
     m_FeedbackItem=item;
+    m_BagResult=std::wstring(ItemArt::Name(item))+L"  −1     ";
+    const auto gain=[&](const wchar_t* label,int delta) {
+        if(delta>0) m_BagResult+=std::wstring(label)+L" +"+std::to_wstring(delta)+L"   ";
+    };
+    gain(L"수분",int(m_Thirst)-water);
+    gain(L"포만",int(m_Satiety)-food);
+    gain(L"기력",int(m_Stamina)-stamina);
+    gain(L"체력",int(m_Health)-health);
+    if(item==ItemArt::Medkit && int(m_Health)==health) m_BagResult+=L"상처 치료   ";
+    if(item==ItemArt::Chip) m_BagResult+=L"생존 경험치 +36   ";
+    if(item==ItemArt::Upgrade) m_BagResult+=L"강화 단계 +1   ";
+    m_BagResult+=L"·   남은 수량 "+std::to_wstring(m_Resources[item]);
 }
 
 void PrototypeWorld::UseBagSlot(int slot)
