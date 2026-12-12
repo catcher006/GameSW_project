@@ -45,7 +45,9 @@ public:
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
 	void Interact(bool conversationOnly=false,bool includeNearbyLoot=true);
     void InteractAt(float screenX,float screenY);
-	std::wstring GetInteractionPrompt() const;
+	struct InteractionFocus { float x=0,y=0,width=0; };
+    std::wstring GetInteractionPrompt(InteractionFocus* focus=nullptr) const;
+    const std::wstring& RenderedPrompt() const { return m_RenderedPrompt; }
 	void HelpResident(bool parts=false);
     void EatCrop(int food=5);
     void ToggleSleep();
@@ -450,6 +452,7 @@ private:
     WalkTile WorkAccess(int address);
     ResourceRule WaterOutletRule(const NeighborhoodWater& outlet) const;
     int TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity);
+    int ReachableOutlet() const;
     bool TryFillWaterFromOutlet();
     std::vector<NeighborhoodWater> m_NeighborhoodWater;
     void UpdateResidentRoutine(size_t index);
@@ -550,7 +553,8 @@ private:
     static int GuardStrip(float x);
     void IndexGuardCandidates();
     mutable std::array<int,8> m_EquipmentState{};
-    mutable std::wstring m_EquipmentPrompt,m_EquipmentLabel;
+    mutable std::wstring m_EquipmentLabel;
+    std::wstring m_RenderedPrompt;
     void UpdateSupplyGuard(DistrictGuard& guard,float dt);
     WalkTile m_WaterPoint{};
     int m_WaterServings=8;

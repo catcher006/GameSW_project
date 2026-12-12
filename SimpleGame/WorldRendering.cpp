@@ -571,6 +571,17 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     }
     m_Renderer->ClearActorSightlines();
     m_Renderer->ResetWorldLight();
+    InteractionFocus focus;
+    m_RenderedPrompt=GetInteractionPrompt(&focus);
+    if(focus.width>0) {
+        float x,y;
+        ActorWorldToScreen(focus.x,focus.y,&x,&y,false);
+        for(int side:{-1,1}) for(int edge:{-1,1}) {
+            const float tip=x+side*focus.width;
+            m_Renderer->DrawLine(tip,y,tip-side*5,y+edge*3,3,.05f,.14f,.14f);
+            m_Renderer->DrawLine(tip,y,tip-side*5,y+edge*3,1.5f,.53f,1.f,.84f);
+        }
+    }
     if(showDoor) {
         for(float side:{-1.f,1.f})
             m_Renderer->DrawLine(doorScreenX+side*5,doorScreenY+7,doorScreenX,doorScreenY+2,4,.06f,.12f,.14f);

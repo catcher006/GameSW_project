@@ -2360,10 +2360,19 @@ bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const Inte
     return true;
 }
 
-std::wstring PrototypeWorld::GetInteractionPrompt() const
+std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
 {
+    if(focus) *focus={};
+    if(IsIncapacitated() || BackpackBusy() || m_Sleeping || m_BagOpen) return L"";
+    if(BackpackWithinReach()) {
+        if(focus) *focus={m_BackpackGround.x,m_BackpackGround.y,10.f};
+        return L"F 바닥의 배낭 다시 메기";
+    }
     if(FindNearbyRemains().index>=0) return L"F 유품 회수";
-    if(NearWaterPoint()) return L"E 식수 마시기";
+    if(NearWaterPoint()) {
+        if(focus) *focus={float(m_WaterPoint[0]),float(m_WaterPoint[1]),21.f};
+        return L"E 식수 마시기";
+    }
     const auto target=FindInteriorEntrance();
     const auto* door=BuildingDoors::Get(target.model);
     if(door && !door->leaves.empty()) {
@@ -2374,7 +2383,29 @@ std::wstring PrototypeWorld::GetInteractionPrompt() const
         if(m_Interior.model<0 && HomeResident(address)>=0 && m_GuestHome!=address) return L"E 노크";
         return open?L"E 문 닫기":L"E 문 열기";
     }
-    if(FindNearbyResident()>=0) return L"E 주민과 대화";
+    const int resident=FindNearbyResident();
+    if(resident>=0) {
+        const auto& npc=m_Residents[resident];
+        if(focus) *focus={npc.worldX,npc.worldY,8.f};
+        return L"E 주민과 대화";
+    }
+    if(m_Interior.model<0) {
+        const int outlet=ReachableOutlet();
+        if(outlet>=0) {
+            const auto& tile=m_NeighborhoodWater[outlet].access;
+            if(focus) *focus={float(tile[0]),float(tile[1]),12.f};
+            return L"F 급수전에서 식수 받기";
+        }
+        if(IsNearEquipmentCache() && !m_Weapons.hasGun) {
+            if(focus) *focus={float(m_StartX-2),float(m_StartY),10.f};
+            return L"F 보급함에서 장비 받기";
+        }
+        const int item=FindNearbyItem();
+        if(item>=0) {
+            if(focus) *focus={m_Loot[item].worldX,m_Loot[item].worldY,10.f};
+            return std::wstring(L"F ")+ItemArt::Name(ItemArt::Water+int(m_Loot[item].type))+L" 줍기";
+        }
+    }
     return L"";
 }
 
@@ -3154,20 +3185,17 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
         warning=warning || guard.state!=GuardState::Idle;
         strike=strike || guard.state==GuardState::Windup;
     }
-    const auto prompt=BackpackWithinReach()?std::wstring(L"F 바닥의 배낭 다시 메기"):GetInteractionPrompt();
     const std::array<int,8> state={{m_Weapons.hasGun,m_Weapons.hasKnife,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.reloading,
         strike?2:warning?1:0,m_Interior.model>=0,m_PlayerFloor}};
-    if(!m_EquipmentLabel.empty() && state==m_EquipmentState && prompt==m_EquipmentPrompt)
+    if(!m_EquipmentLabel.empty() && state==m_EquipmentState)
         return m_EquipmentLabel;
     m_EquipmentState=state;
-    m_EquipmentPrompt=prompt;
 	std::wstring text=m_Weapons.hasGun?L"권총  "+std::to_wstring(m_Weapons.ammo)+L" / "+std::to_wstring(m_Weapons.reserve):(m_Weapons.hasKnife?L"전투 칼":L"맨손");
 	if(m_Weapons.reloading) text+=L" · 장전 중";
+    if(m_Interior.model>=0) text+=L"  ·  "+std::to_wstring(m_PlayerFloor+1)+L"층";
     if(strike) text+=L"\n공격 임박 · 왼쪽 Ctrl 방어 또는 이탈";
     else if(warning) text+=L"\n경비 구역 · 거리를 벌리세요";
-	if(m_Interior.model>=0) text+=L"\n건물 "+std::to_wstring(m_PlayerFloor+1)+L"층";
-	if(!prompt.empty()) text+=L"\n"+prompt;
-	return m_EquipmentLabel=text+L"\n왼쪽 클릭 · E 행동  |  오른쪽 클릭 · 메뉴";
+	return m_EquipmentLabel=text;
 }
 
 void PrototypeWorld::DismissDialogue()

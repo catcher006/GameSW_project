@@ -46,7 +46,7 @@ namespace
 	HFONT g_TitleFont = nullptr, g_DetailFont = nullptr, g_LabelFont = nullptr;
 	bool g_InspectionVisible = false;
 	std::array<int,6> g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
-	std::wstring g_EquipmentText;
+	std::wstring g_EquipmentText,g_NearbyAction;
 	WNDPROC g_OriginalDialogueWindowProc = nullptr;
 	std::wstring g_VisibleDialogue;
 	int g_WindowWidth=1280,g_WindowHeight=720;
@@ -183,12 +183,34 @@ void ClickActionMenu(int width, POINT point)
 }
 }
 
+// Shrink a short message only after measuring the same font and wrap width
+// used by WM_PAINT. The inventory and inspection keep their own hit regions.
+GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
+{
+    auto panel=layout.dialogue;
+    if(!g_World || !g_UiFont || g_InspectionVisible || g_World->BagOpen() ||
+       g_World->HasDialoguePages() || g_VisibleDialogue.empty()) return panel;
+    HDC dc=GetDC(g_DialogueWindow);
+    if(!dc) return panel;
+    auto previous=SelectObject(dc,g_UiFont);
+    const bool icon=g_World->FeedbackItem()>=0;
+    RECT text={0,0,int(panel.width/layout.scale)-32-(icon?62:0),0};
+    DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&text,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX|DT_CALCRECT);
+    SelectObject(dc,previous);
+    ReleaseDC(g_DialogueWindow,dc);
+    const int desired=int(std::ceil(layout.scale*((std::max)(icon?52:28,int(text.bottom))+26)));
+    const int height=(std::min)(desired,panel.height);
+    panel.y+=panel.height-height;
+    panel.height=height;
+    return panel;
+}
+
 void LayoutHudWindows()
 {
     const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
     g_UiScale=layout.scale;
     const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
-    const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,layout.dialogue};
+    const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,DialogueBounds(layout)};
     if(g_ActionWindow) {
         const auto& equipment=layout.equipment;
         const int menuTop=equipment.y+equipment.height+int(std::lround(8*g_UiScale));
@@ -303,17 +325,17 @@ void DrawBagPanel(HDC dc,int width)
     RECT title={14,6,width/3,32};
     SelectObject(dc,g_DetailFont);
     DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-    RECT hint={width/3,6,width-373,32};
-    DrawTextW(dc,L"1–4 물품 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    if(width>=760) {
+        RECT hint={width/3,6,width-373,32};
+        SetTextColor(dc,RGB(184,207,201));
+        DrawTextW(dc,L"1–4  물품 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+    }
     RECT backpack=BackpackButton(width);
-    HBRUSH backpackBrush=CreateSolidBrush(RGB(38,64,61));
-    FillRect(dc,&backpack,backpackBrush);
-    DeleteObject(backpackBrush);
     const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
-    DrawTextW(dc,action,-1,&backpack,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    DrawActionButton(dc,backpack,action,true);
     RECT next={width-200,6,width-100,32},close={width-96,6,width-12,32};
-    DrawTextW(dc,L"다음 Space",-1,&next,DT_CENTER|DT_SINGLELINE);
-    DrawTextW(dc,L"닫기 B",-1,&close,DT_CENTER|DT_SINGLELINE);
+    DrawActionButton(dc,next,L"다음 Space");
+    DrawActionButton(dc,close,L"닫기 B");
     const auto& items=g_World->BagItems();
     if(items.empty()) {
         RECT empty={18,55,width-16,100};
@@ -333,7 +355,7 @@ void DrawBagPanel(HDC dc,int width)
         SelectObject(dc,g_DetailFont);SetTextColor(dc,RGB(232,233,222));
         DrawTextW(dc,name.c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
         cell.top+=23;SelectObject(dc,g_LabelFont);SetTextColor(dc,RGB(174,202,195));
-        DrawTextW(dc,entry.action.c_str(),-1,&cell,DT_SINGLELINE|DT_NOPREFIX);
+        DrawTextW(dc,entry.action.c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
     }
 }
 
@@ -356,7 +378,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         if(actionMenu) {ClickActionMenu(width,point);return 0;}
         if(equipment) {
             for(int i=0;i<ARRAYSIZE(kHudActions);++i) {
-                const RECT bounds=ActionButtonRect(i,3,width,139);
+                const RECT bounds=ActionButtonRect(i,3,width,90);
                 if(!PtInRect(&bounds,point)) continue;
                 if(kHudActions[i].key==GLFW_KEY_TAB) SetActionMenu(!g_ActionMenuOpen);
                 else RunMenuAction(kHudActions[i]);
@@ -394,9 +416,9 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		SetWindowExtEx(dc,logicalWidth,logicalHeight,nullptr);
 		SetViewportExtEx(dc,area.right,area.bottom,nullptr);
 		area.right=logicalWidth;area.bottom=logicalHeight;
-		HBRUSH background=CreateSolidBrush(RGB(16,23,28));
+		HBRUSH background=CreateSolidBrush(RGB(15,25,31));
 		FillRect(dc,&area,background); DeleteObject(background);
-		HPEN pen=CreatePen(PS_SOLID,1,RGB(55,73,78));
+		HPEN pen=CreatePen(PS_SOLID,1,RGB(69,96,102));
 		HGDIOBJ oldPen=SelectObject(dc,pen),oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
 		RoundRect(dc,1,1,area.right-1,area.bottom-1,12,12);
 		SelectObject(dc,oldBrush); SelectObject(dc,oldPen); DeleteObject(pen);
@@ -406,33 +428,64 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		if(window==g_StatusWindow)
 		{
 			RECT title={14,10,210,34};
-			SetTextColor(dc,RGB(151,189,187));
+			SetTextColor(dc,RGB(141,218,201));
 			DrawTextW(dc,L"생존 상태",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
 			const wchar_t* labels[]={L"체력",L"기력",L"수분",L"오염",L"포만",L"피로"};
 			const COLORREF colors[]={RGB(210,102,88),RGB(96,179,154),RGB(107,163,202),RGB(198,167,99),RGB(154,182,102),RGB(168,146,194)};
 			for(int i=0;i<6;++i)
 			{
 				const int y=38+i*30;
-				RECT label={14,y,100,y+23},value={148,y,208,y+23};
+                RECT label={14,y+1,83,y+26},value={158,y+1,210,y+26};
+                const int pct=(std::max)(0,(std::min)(100,g_StatusValues[i]));
+                const bool danger=(i==3 || i==5)?pct>=80:pct<=20;
+                const COLORREF ink=danger?RGB(255,145,112):colors[i];
 				SetTextColor(dc,RGB(209,218,215));
 				DrawTextW(dc,labels[i],-1,&label,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-				const std::wstring number=std::to_wstring(g_StatusValues[i]);
+				SetTextColor(dc,danger?ink:RGB(240,244,241));
+                const std::wstring number=std::to_wstring(pct);
 				DrawTextW(dc,number.c_str(),-1,&value,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
-				RECT track={14,y+23,208,y+26};
+				RECT track={70,y+10,163,y+17};
 				HBRUSH brush=CreateSolidBrush(RGB(40,53,59)); FillRect(dc,&track,brush); DeleteObject(brush);
-				track.right=14+194*g_StatusValues[i]/100;
-				brush=CreateSolidBrush(colors[i]); FillRect(dc,&track,brush); DeleteObject(brush);
+				track.right=70+93*pct/100;
+				brush=CreateSolidBrush(ink); FillRect(dc,&track,brush); DeleteObject(brush);
 			}
 		}
 		else if(equipment)
 		{
-			RECT title={14,10,280,33}; SetTextColor(dc,RGB(151,189,187));
-			DrawTextW(dc,L"장비 · 탐험",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-			SelectObject(dc,g_DetailFont);
-			RECT content={14,38,area.right-14,135}; SetTextColor(dc,RGB(209,218,215));
-			DrawTextW(dc,g_EquipmentText.c_str(),-1,&content,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+            RECT title={14,6,62,31},help={238,6,area.right-14,31};
+            SetTextColor(dc,RGB(141,218,201));
+            DrawTextW(dc,L"장비",-1,&title,DT_SINGLELINE);
+            SelectObject(dc,g_LabelFont);
+            SetTextColor(dc,RGB(183,202,202));
+            DrawTextW(dc,L"F1  공방 안내",-1,&help,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
+            SelectObject(dc,g_DetailFont);
+            RECT content={63,6,240,31};
+            SetTextColor(dc,RGB(235,240,238));
+            const auto nl=g_EquipmentText.find(L'\n');
+            DrawTextW(dc,g_EquipmentText.c_str(),nl==std::wstring::npos?-1:int(nl),&content,
+                DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            RECT notice={14,30,area.right-14,54};
+            if(nl!=std::wstring::npos) {
+                SetTextColor(dc,RGB(255,172,122));
+                DrawTextW(dc,g_EquipmentText.c_str()+nl+1,-1,&notice,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
+            } else {
+                SelectObject(dc,g_LabelFont);
+                SetTextColor(dc,RGB(178,198,200));
+                DrawTextW(dc,L"왼쪽 클릭  행동   ·   오른쪽 클릭  메뉴",-1,&notice,DT_SINGLELINE|DT_VCENTER);
+                SelectObject(dc,g_DetailFont);
+            }
+            RECT hint={12,56,area.right-12,85};
+            if(g_NearbyAction.empty()) {
+                SetTextColor(dc,RGB(178,198,200));
+                DrawTextW(dc,L"휠  확대·축소    ·    H  현재 위치",-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+            } else {
+                HBRUSH tint=CreateSolidBrush(RGB(28,65,63));
+                FillRect(dc,&hint,tint); DeleteObject(tint);
+                SetTextColor(dc,RGB(164,249,222));
+                DrawTextW(dc,g_NearbyAction.c_str(),-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            }
 			for(int i=0;i<ARRAYSIZE(kHudActions);++i)
-				DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,139),kHudActions[i].label);
+				DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,90),kHudActions[i].label);
 		}
 		else if(actionMenu) DrawActionMenu(dc,logicalWidth);
 		else if(bag) DrawBagPanel(dc,logicalWidth);
@@ -443,7 +496,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		else
 		{
 			RECT accent={0,12,3,area.bottom-12};
-			HBRUSH brush=CreateSolidBrush(RGB(192,157,91)); FillRect(dc,&accent,brush); DeleteObject(brush);
+			HBRUSH brush=CreateSolidBrush(RGB(99,202,176)); FillRect(dc,&accent,brush); DeleteObject(brush);
 			InflateRect(&area,-16,-10);
             if(g_World && g_World->FeedbackItem()>=0) {
                 g_Artwork->DrawItem(dc,g_World->FeedbackItem(),area.left,area.top,52);
@@ -470,7 +523,12 @@ void UpdateHudWindows()
 	const auto values=g_World->GetHudValues();
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
 	const auto& equipment=g_World->GetEquipmentText();
-	if(equipment!=g_EquipmentText) {g_EquipmentText=equipment;InvalidateRect(g_EquipmentWindow,nullptr,FALSE);}
+	const auto& action=g_World->RenderedPrompt();
+	if(equipment!=g_EquipmentText || action!=g_NearbyAction) {
+        g_EquipmentText=equipment;
+        g_NearbyAction=action;
+        InvalidateRect(g_EquipmentWindow,nullptr,FALSE);
+    }
 
 }
 
@@ -503,9 +561,9 @@ void UpdateDialogueWindow()
     drawnBagRevision=revision;
 	const bool wasVisible=!g_VisibleDialogue.empty();
 	g_VisibleDialogue=dialogue;
-	if(inspection!=g_InspectionVisible) {
+	{
 		g_InspectionVisible=inspection;
-		const auto panel=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,inspection).dialogue;
+		const auto panel=DialogueBounds(GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,inspection));
 		SetWindowPos(g_DialogueWindow,nullptr,panel.x,panel.y,panel.width,panel.height,SWP_NOZORDER|SWP_NOACTIVATE);
 	}
 	if(!wasVisible) SetDialogueVisibility(true);
@@ -750,10 +808,10 @@ int main(int argc, char** argv)
 	InitializeGameLogo(gameWindow);
 	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
-	g_UiFont=CreateFontW(21,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
-	g_TitleFont=CreateFontW(22,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
-	g_DetailFont=CreateFontW(18,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
-	g_LabelFont=CreateFontW(14,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
+	g_UiFont=CreateFontW(-18,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
+	g_TitleFont=CreateFontW(-18,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
+	g_DetailFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
+	g_LabelFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
 	g_StatusWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,18,18,224,224,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	g_EquipmentWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,928,18,334,180,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	SetWindowLongPtrW(g_StatusWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
@@ -783,12 +841,12 @@ int main(int argc, char** argv)
         if(delta!=0.) ChangeViewZoom(delta>0.?1:-1);
     });
 	UpdateDialogueWindow();
-	UpdateHudWindows();
 	// Prepare the first playable scene while the window is still hidden.
 	const auto firstFrameStart=StartupClock::now();
 	g_Renderer->SetWarmNearbyModels(true);
 	g_World->Render(static_cast<float>(glfwGetTime()));
 	g_Renderer->SetWarmNearbyModels(false);
+    UpdateHudWindows();
 	glFinish();
 	glfwSwapBuffers(window);
 	const auto firstFrameReady=StartupClock::now();

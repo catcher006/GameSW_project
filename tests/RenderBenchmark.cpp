@@ -3793,6 +3793,8 @@ int main(int argc, char** argv) {
     }
     if(startupOnly) {
         if(argc>2) {
+            renderer.SetViewZoom(WorldContent::SceneZoom(captureWidth,captureHeight,WorldContent::kDefaultZoomLevel));
+            world.Resize(int(std::lround(renderer.ViewWidth())),int(std::lround(renderer.ViewHeight())));
             world.Render(1.f);
             if(!SaveFrameBitmap(argv[2],ReadFramePixels())) return 4;
         }

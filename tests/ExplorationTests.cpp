@@ -3196,6 +3196,7 @@ struct WorldExplorationTests
         const auto rule=w.WaterOutletRule(outlet);
         w.m_PlayerX=float(outlet.access[0]);
         w.m_PlayerY=float(outlet.access[1]);
+        assert(w.ReachableOutlet()>=0);
         w.m_WorldSeconds=100.f;
         w.m_Thirst=46.f;
         w.m_Resources[ItemArt::Wood]=120;
@@ -3416,6 +3417,7 @@ struct WorldExplorationTests
         w.ShowResources();
         w.ToggleBackpack();
         assert(w.BackpackBusy() && !w.BagOpen() && !w.BackpackOnGround());
+        assert(w.GetInteractionPrompt().empty());
         w.SetMoveKey(1,true);
         w.Update(.06f);
         assert(w.m_BackpackSettle>0.f && w.m_BackpackAction==0.f && w.m_PlayerMotion==PlayerMotion::Idle);

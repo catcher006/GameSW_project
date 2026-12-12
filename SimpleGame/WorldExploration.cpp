@@ -3622,12 +3622,14 @@ int PrototypeWorld::TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity
     return amount;
 }
 
-bool PrototypeWorld::TryFillWaterFromOutlet()
+int PrototypeWorld::ReachableOutlet() const
 {
-    if(m_Interior.model>=0) return false;
-    NeighborhoodWater* nearest=nullptr;
+    if(m_Interior.model>=0) return -1;
+    int nearest=-1;
     float reach=1.35f;
-    for(auto& outlet:m_NeighborhoodWater) {
+    for(int i=0;i<int(m_NeighborhoodWater.size());++i) {
+        const auto& outlet=m_NeighborhoodWater[i];
+        if(std::abs(outlet.access[0]-m_PlayerX)>=reach || std::abs(outlet.access[1]-m_PlayerY)>=reach) continue;
         const float dx=outlet.access[0]-m_PlayerX,dy=outlet.access[1]-m_PlayerY;
         const float distance=std::hypot(dx,dy);
         if(distance>=reach) continue;
@@ -3638,10 +3640,17 @@ bool PrototypeWorld::TryFillWaterFromOutlet()
             clear=CanWalk(m_PlayerX+dx*t,m_PlayerY+dy*t);
         }
         if(!clear) continue;
-        nearest=&outlet;
+        nearest=i;
         reach=distance;
     }
-    if(!nearest) return false;
+    return nearest;
+}
+
+bool PrototypeWorld::TryFillWaterFromOutlet()
+{
+    const int index=ReachableOutlet();
+    if(index<0) return false;
+    auto* nearest=&m_NeighborhoodWater[index];
 
     const int capacity=120-ResourceLoad();
     if(capacity<=0) {
