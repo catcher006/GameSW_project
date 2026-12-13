@@ -3123,7 +3123,13 @@ struct WorldExplorationTests
         auto& npc=loaded->m_Residents[id];
         npc.interior={};npc.usesBuildingSurface=false;npc.hydration=20.f;
         npc.drinkingWater=npc.waterToCarry=0;
+        assert(loaded->m_WaterPoint==w.m_WaterPoint && loaded->m_WaterServings==8);
         npc.worldX=float(w.m_WaterPoint[0]);npc.worldY=float(w.m_WaterPoint[1]);
+        // The walk to the pump can take until bedtime. Teleporting the fixture
+        // outside does not wake a resident restored from a sleeping pose.
+        npc.rest=PrototypeWorld::ResidentRest::Sleeping;
+        assert(!loaded->TryResidentPumpDrink(id) && loaded->m_WaterServings==8);
+        npc.rest=PrototypeWorld::ResidentRest::Awake;
         assert(loaded->TryResidentPumpDrink(id) && npc.hydration>35 && loaded->m_WaterServings==7);
         assert(loaded->PumpGuide()[2].find(L"주민")!=std::wstring::npos);
         assert(!loaded->TryResidentPumpDrink(id) && loaded->m_WaterServings==7);

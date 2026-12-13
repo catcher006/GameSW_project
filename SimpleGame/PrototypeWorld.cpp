@@ -962,7 +962,8 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i,float dt)
     const bool finishingWater=npc.rest==ResidentRest::Awake && npc.supplyItem==ItemArt::RawWater &&
         npc.workDestination==npc.supplySite && !npc.workRoute.empty() && npc.workRoute.size()<=drinkRange;
     const bool takingCareOfNeeds=(!finishingWater && UpdateResidentRest(npc)) ||
-        (hungry && UpdateFoodWork(npc)) || UpdateResidentWater(npc) ||
+        (npc.hydration<15.f && UpdateResidentWater(npc)) ||
+        (hungry && UpdateFoodWork(npc)) || (npc.hydration>=15.f && UpdateResidentWater(npc)) ||
         (finishingWater && UpdateResidentRest(npc));
     if(!takingCareOfNeeds && !hungry && npc.woundAge>0.f && npc.hydration>=35.f && npc.home>=0 &&
        !npc.belongings[ItemArt::MedicalSupplies]) {
@@ -981,6 +982,23 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i,float dt)
             FinishResidentWork(npc);
         }
     } else if(available && poweredWork) {
+        // Check supplies before leaving home. An empty bottle halfway through
+        // a long commute can send the worker all the way back across town.
+        if(npc.jobSite<0 && npc.home>=0 && !npc.drinkingWater && npc.interior.model<0 &&
+           !npc.usesBuildingSurface && npc.hydration<35.f+kWaterRecovery) {
+            const auto door=WorkAccess(shop.site);
+            const float travel=(fabsf(npc.worldX-door[0])+fabsf(npc.worldY-door[1]))/kResidentWalkSpeed;
+            const auto home=WorkAccess(npc.home);
+            const bool atHome=std::hypot(npc.worldX-home[0],npc.worldY-home[1])<2.f;
+            const bool fetching=npc.supplyItem==ItemArt::RawWater && npc.supplySite>=0 &&
+                npc.workDestination==npc.supplySite && !npc.workRoute.empty();
+            if(fetching || (atHome && npc.hydration-travel*kHydrationLoss<35.f)) {
+                if(atHome && npc.homeWater>0) {
+                    --npc.homeWater;
+                    ++npc.drinkingWater;
+                } else if(GatherResidentSupply(npc,ItemArt::RawWater)) return;
+            }
+        }
         UpdatePoweredWork(npc,shop,dt);
     } else if(!takingCareOfNeeds && npc.home>=0) {
         const bool gathering=(crateOrder && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
@@ -1285,7 +1303,12 @@ void PrototypeWorld::Update(float deltaTime)
             npc.workDestination==npc.supplySite && npc.hydration<35.f && npc.interior.model<0 &&
             !npc.drinkingWater && (npc.hydration<15.f ||
                 float(npc.workRoute.size())*kHydrationLoss/kResidentWalkSpeed>npc.hydration-10.f);
-        const bool run=suspended || urgentRun || ((commute || waterTrip) && npc.workRoute.size()>(npc.running?6u:24u));
+        const bool mealTrip=workplace.worker==int(i) && HasResidentPowerOrder(int(i)) &&
+            npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
+            !npc.meals && !npc.belongings[ItemArt::Crop] && npc.workDestination>=0 &&
+            (npc.workDestination==npc.field || npc.workDestination==npc.foodSupply);
+        const bool run=suspended || urgentRun || ((commute || waterTrip || mealTrip) &&
+            npc.workRoute.size()>(npc.running?6u:24u));
 		const float dx=npc.goalX-npc.worldX,dy=npc.goalY-npc.worldY;
 		const float distance=sqrtf(dx*dx+dy*dy);
 		if(distance>.003f) {
