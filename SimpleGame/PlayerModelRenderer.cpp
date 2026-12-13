@@ -372,6 +372,15 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             bend(43,64,-.425f,-1.73f-.12f*w,.22f);
             break;
         case 13:raise=.24f;flex=.61f;arc=-.23f;break;
+        case 14: // lift food to mouth
+            raise=.63f;flex=1.84f;arc=.42f;
+            bend(15,38,.18f,-.42f*w,-.31f*w);break;
+        case 15:raise=1.06f;flex=.38f;arc=.17f;break;
+        case 16:bend(15,38,.18f,-.18f,-.36f-.19f*w);break;
+        case 17:
+            bend(15,38,.18f,-.45f,-.39f);
+            bend(16,38,.425f,-1.24f,-.25f);
+            break;
         }
         if(m_ArmAction) {
             bend(42,64,-.18f,-w*raise,w*arc);

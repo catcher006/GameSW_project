@@ -24,6 +24,7 @@ uniform vec3 u_SunColor;
 uniform vec3 u_Ambient;
 uniform float u_SunStrength;
 uniform float u_Wetness;
+uniform vec3 u_Seasons;
 uniform float u_Lamps;
 uniform int u_LampCount;
 uniform vec3 u_LampPositions[2];
@@ -308,6 +309,10 @@ void main() {
         if(courtyardStone) moisture=applyPavingWeather(paving,color,roughness);
         else if(continuousGround) moisture=applyGroundFinish(cell,finish,color,roughness);
     }
+    float green=smoothstep(.008,.09,color.g-max(color.r,color.b));
+    color*=vec3(1.)+green*(u_Seasons.x*vec3(-.18,.15,-.08)+u_Seasons.y*vec3(.62,-.15,-.36));
+    float frost=u_Seasons.z*smoothstep(.79,.99,geometricNormal.z)*(.12+.32*moisture);
+    color=mix(color,color*.48+vec3(.52,.58,.65),frost);
     // Rain settles on upward-facing ground. Preserve the baked variation in
     // paving and let the existing sky, path lamps and reflected light respond.
     if(u_Wetness>0. && geometricNormal.z>.62) {

@@ -259,7 +259,7 @@ void Renderer::InitializeUniforms()
 	glUniform2f(location("u_RiverBounds"), WorldContent::kRiverMinX, WorldContent::kRiverMaxX);
 	m_SceneUniforms = {
 		location("u_TerrainCamera"), location("u_TerrainHalfHeight"), location("u_TerrainProjection"), location("u_UseIsolatedGround"),
-		location("u_WorldSun"), location("u_WorldSunStrength"), location("u_WaterAmbient"), location("u_WaterSunColor"), location("u_Rain"),
+		location("u_WorldSun"), location("u_WorldSunStrength"), location("u_WaterAmbient"), location("u_WaterSunColor"), location("u_Rain"), location("u_Seasons"),
 		location("u_Viewport"), location("u_SurfaceTime"), location("u_LandCoverMapping"),
 		location("u_HasLandLight"), location("u_LandLightMapping"),
 		location("u_PlayerNextFrame"), location("u_PlayerFrameBlend"),
@@ -738,7 +738,20 @@ void Renderer::Resize(int width,int height)
     glBindTexture(GL_TEXTURE_2D,0);
     glViewport(0,0,width,height);
 }
-void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY) {
+void Renderer::WarmSceneAssets() {
+    // GL calls stay on the context thread while terrain or the saved world is decoded.
+    if(!HasPhotoAssets() || m_LivingOpaqueProgram.id) return;
+    GLint vao=0,program=0,buffer=0,unit=0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);
+    glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+    glGetIntegerv(GL_ACTIVE_TEXTURE,&unit);
+    PrepareLivingModel(ModularBuildings::ModelCount+ItemArt::Water,SupplyMesh::asset(ItemArt::Water));
+    glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,buffer);
+    glUseProgram(program);glActiveTexture(unit);
+}
+
+void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY,Background::RenderMesh* previous) {
     FlushBatch();
     if(!m_WorldBackground) {
         Background::RendererConfig config;
@@ -751,7 +764,7 @@ void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,f
         m_WorldBackground.reset(new Background::BackgroundRenderer());
         m_WorldBackground->Initialize(m_WindowSizeX,m_WindowSizeY,config);
     }
-    m_WorldBackground->SetMesh(std::move(mesh));
+    m_WorldBackground->SetMesh(std::move(mesh),previous);
     UpdateLandLightBounds(originX,originY);
 }
 
@@ -816,6 +829,7 @@ void Renderer::SetWorldLight(const DayLighting::State& state) {
     m_WorldSun=CameraProjection::Unit(state.direction);m_WorldSunStrength=state.strength;m_WorldShadows=true;
     m_WaterAmbient=state.ambient;
     m_Rain=state.rain;
+    m_Seasons=state.seasons;
     m_WaterSunColor=state.sunColor;
 }
 
@@ -898,7 +912,7 @@ void Renderer::BindLootLabels(bool hover)
         SetTextColor(dc,RGB(255,255,255));SetBkMode(dc,TRANSPARENT);
         for(int i=0;i<=ItemArt::Count+1;++i) {
             RECT key={0,i*32,32,i*32+32},name={41,i*32,251,i*32+32};
-            DrawTextW(dc,L"F",1,&key,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+            DrawTextW(dc,L"E",1,&key,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
             const wchar_t* label=i>ItemArt::Count?L"가까이 다가가세요":i==ItemArt::Count?L"고철 · 기계부품":ItemArt::Name(i);
             DrawTextW(dc,label,-1,&name,
                 DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
@@ -1034,7 +1048,9 @@ void Renderer::BeginFrame(float elapsedSeconds)
 
 void Renderer::DrawRain(DayLighting::Weather weather,float seconds)
 {
-    if(weather.rain<.002f) return;
+    const float precipitation=weather.rain+weather.snow;
+    const float foliage=(weather.calendar.spring+weather.calendar.autumn)*(1.f-weather.cloud)*m_WorldSunStrength;
+    if(precipitation<.002f && foliage<.01f) return;
     FlushBatch();
     // The streaks are translucent and cannot become a target or erase the ID
     // of a resident, door or item behind them.
@@ -1045,7 +1061,7 @@ void Renderer::DrawRain(DayLighting::Weather weather,float seconds)
     const float cy=(m_TerrainCameraX+m_TerrainCameraY)*m_TerrainHalfHeight;
     const float t=std::fmod(seconds,6.f*DayLighting::SecondsPerHour);
     const float wind=std::copysign(.24f*t-.065f/.23f*std::cos(.23f*t),weather.drift);
-    const int count=(std::min)(1500,int(m_WindowSizeX*m_WindowSizeY/1850.f));
+    const int count=precipitation<.002f?0:(std::min)(1500,int(m_WindowSizeX*m_WindowSizeY/1850.f));
     unsigned seed=0xbf0ae4c5u;
     auto random=[&]() {
         seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
@@ -1056,8 +1072,16 @@ void Renderer::DrawRain(DayLighting::Weather weather,float seconds)
     };
     for(int i=0;i<count;++i) {
         const float plane=random(),u=random(),v=random(),weight=random();
-        const float alpha=DayLighting::Smooth(weight*.73f,weight*.73f+.26f,weather.rain);
+        const float alpha=DayLighting::Smooth(weight*.73f,weight*.73f+.26f,precipitation);
         if(alpha<=0.f) continue;
+        if(std::fmod(u*73.17f+v*29.5f,1.f)<weather.snow/precipitation) {
+            const float depth=.70f+.4f*plane;
+            const float x=wrap(u*w+(wind*31.f+9.f*std::sin(t*1.9f+v*54.f))*pixel-cx*depth,w+5.f*pixel);
+            const float y=wrap(v*h-(18.f+plane*34.f)*t*pixel-cy*depth,h+5.f*pixel);
+            const float radius=(.64f+plane*1.05f)*pixel;
+            DrawLine(x-radius,y,x+radius,y,2.f*radius,.90f,.95f,1.f,(.42f+.40f*plane)*alpha);
+            continue;
+        }
         const float fall=137.f+plane*119.f;
         const float length=(6.f+plane*8.f)*pixel;
         const float depth=.74f+.36f*plane;
@@ -1065,6 +1089,21 @@ void Renderer::DrawRain(DayLighting::Weather weather,float seconds)
         const float y=wrap(v*h-fall*t*pixel-cy*depth,h+length*2.f);
         DrawLine(x,y,x+weather.drift*length,y-length,(.75f+plane*.44f)*pixel,
             .73f*glint,.86f*glint,glint,(.13f+.24f*plane)*alpha);
+    }
+    if(foliage>.01f) {
+        // A separate stream keeps the same leaves in view as showers come and go.
+        seed=0x76ef135bu;
+        const bool autumn=weather.calendar.autumn>weather.calendar.spring;
+        const int n=(std::min)(64,int(m_WindowSizeX*m_WindowSizeY/28500.f));
+        for(int i=0;i<n;++i) {
+            const float u=random(),v=random(),z=random();
+            const float phase=t*(1.8f+z)+v*31.f,depth=.75f+.25f*z;
+            const float x=wrap(u*w+(16.f*t+13.f*std::sin(phase))*pixel-cx*depth,w+8.f*pixel);
+            const float y=wrap(v*h-(12.f+z*21.f)*t*pixel-cy*depth,h+8.f*pixel);
+            const float r=pixel*(.75f+1.4f*z);
+            DrawLine(x-r,y,x+r,y+r*std::cos(phase),r*(1.1f+.5f*std::sin(phase)),
+                1.f,autumn?.48f+.26f*u:.81f,autumn?.17f:.87f,foliage*(.48f+.34f*z));
+        }
     }
     FlushBatch();
     glColorMaski(1,GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
@@ -1199,7 +1238,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.sun=uniform("u_Sun");
             program.tint=uniform("u_Tint");
             program.room=uniform("u_Room");
-            program.sunStrength=uniform("u_SunStrength");program.sunColor=uniform("u_SunColor");program.ambient=uniform("u_Ambient");
+            program.sunStrength=uniform("u_SunStrength");program.sunColor=uniform("u_SunColor");program.ambient=uniform("u_Ambient");program.life=uniform("u_SiteLife");
             program.hasGroundColor=uniform("u_HasGroundColor");
             program.hasSunShadow=uniform("u_HasSunShadow");program.lightFromLocal=uniform("u_LightFromLocal");
             program.shadowBias=uniform("u_ShadowBias");program.time=uniform("u_Time");
@@ -1635,8 +1674,10 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         if(ModularBuildings::Occludes(drawBounds,p,eye) ||
            ModularBuildings::Occludes(drawBounds,{p.x,p.y,p.z-.65f},eye)) m_BuildingSightlines.push_back(p);
     };
-    addSightline(player);
-    for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
+    if(!supply) {
+        addSightline(player);
+        for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
+    }
     const bool exterior=gpu.interiorParts && visibility.activeFloor<0;
     const bool hasVisibilityFilter=visibility.activeFloor>=0 || visibility.hideRoof || visibility.hiddenRoles!=0;
     bool usePartOpacity=false;
@@ -1753,6 +1794,7 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         glUniform1f(program.sunStrength,m_WorldSunStrength);
         glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
+        if(program.life>=0) glUniform3f(program.life,supply?0.f:m_SiteWear,supply?0.f:m_Occupied,supply?0.f:m_Powered);
         glUniform1i(program.hasGroundColor,m_BuildingGroundReady);
         glUniform1i(program.hasSunShadow,sunShadow!=nullptr);
         if(sunShadow) {
@@ -1863,6 +1905,7 @@ void Renderer::FlushBatch()
         glUniform3f(m_SceneUniforms.worldSun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
         glUniform1f(m_SceneUniforms.worldSunStrength,m_WorldSunStrength);
         glUniform1f(m_SceneUniforms.rain,m_Rain);
+        glUniform3f(m_SceneUniforms.seasons,m_Seasons.x,m_Seasons.y,m_Seasons.z);
         glUniform3f(m_SceneUniforms.waterAmbient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
         glUniform3f(m_SceneUniforms.waterSunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform2f(m_SceneUniforms.viewport,ViewWidth(),ViewHeight());

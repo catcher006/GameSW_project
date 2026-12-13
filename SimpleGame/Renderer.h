@@ -49,6 +49,10 @@ public:
         m_InsideView=false;m_InteriorZoom=0;m_ViewZoom=m_StreetZoom;
         return wasInside;
     }
+    void BlendViewZoom(float from,float t) { m_ViewZoom=from+(m_ViewZoom-from)*t; }
+    void SetSiteLife(float wear,float occupied,float powered) {
+        m_SiteWear=wear;m_Occupied=occupied;m_Powered=powered;
+    }
     float ViewZoom() const { return m_ViewZoom; }
     float ViewWidth() const { return m_WindowSizeX/m_ViewZoom; }
     float ViewHeight() const { return m_WindowSizeY/m_ViewZoom; }
@@ -76,7 +80,8 @@ public:
         m_TerrainHalfWidth=WorldContent::kTileHalfWidthPixels*ratio;
         m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
     }
-    void UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY);
+    void WarmSceneAssets();
+    void UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY,Background::RenderMesh* previous=nullptr);
     void StageWorldBackground(Background::RenderMesh mesh);
     void AdvanceWorldBackgroundUpload();
     bool IsWorldBackgroundUploadReady() const;
@@ -87,7 +92,7 @@ public:
     void DrawRain(DayLighting::Weather weather,float seconds);
     Background::RendererStats WorldBackgroundStats() const { return m_WorldBackground?m_WorldBackground->Stats():Background::RendererStats{}; }
     void SetWorldLight(const DayLighting::State& state);
-    void ResetWorldLight() {m_WorldTint={1,1,1};m_WorldShadows=false;m_DetailedGroundShadows=false;}
+    void ResetWorldLight() {m_WorldTint={1,1,1};m_Seasons={};m_WorldShadows=false;m_DetailedGroundShadows=false;}
     void SetDetailedGroundShadows(bool enabled) {m_DetailedGroundShadows=enabled;}
 	void SetObjectScale(float pivotX, float pivotY, float scale);
 	void ResetObjectScale();
@@ -145,6 +150,7 @@ public:
         return m_RoomActive;
     }
     void SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks);
+    void ForgetRoomMarks() { m_RoomKey=-1; }
     void EndRoom() { m_RoomActive=false; }
     void DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey=false);
     void DrawSupply(int item,float x,float ground,float elevation=0.f,unsigned pick=0);
@@ -232,13 +238,14 @@ private:
     unsigned m_RoomSeed=0;
     int m_RoomKey=-1,m_RoomModel=-1;
     bool m_RoomActive=false;
+    float m_SiteWear=0,m_Occupied=0,m_Powered=0;
     float m_RoomExtent=1;
     struct LivingProgram {
         GLint room=-1,pick=-1,guard=-1,joints=-1,held=-1;
         GLuint id=0;
         GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
         GLint useDoorMotion=-1;
-        GLint sunStrength=-1,sunColor=-1,ambient=-1;
+        GLint sunStrength=-1,sunColor=-1,ambient=-1,life=-1;
         GLint hasGroundColor=-1;
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
@@ -285,6 +292,7 @@ private:
     float m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
     CameraProjection::Point m_WorldTint={1,1,1},m_WorldSun={.1f,.2f,1};
     float m_Rain=0.f;
+    CameraProjection::Point m_Seasons{};
     CameraProjection::Point m_WaterAmbient={.30f,.34f,.39f},m_WaterSunColor={1.f,.96f,.87f};
     float m_WorldSunStrength=1;
     bool m_WorldShadows=false;
@@ -347,7 +355,7 @@ private:
 	GLuint m_PostProcessShader = 0;
 	struct SceneUniforms {
 		GLint terrainCamera=-1, terrainHalfHeight=-1, terrainProjection=-1, useIsolatedGround=-1;
-		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1, rain=-1;
+		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1, rain=-1, seasons=-1;
 		GLint viewport=-1, surfaceTime=-1, landCoverMapping=-1, hasLandLight=-1, landLightMapping=-1;
 		GLint playerNextFrame=-1, playerFrameBlend=-1;
 		GLint actorDepth=-1, actorProjection=-1;

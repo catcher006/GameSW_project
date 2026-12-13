@@ -49,7 +49,7 @@ public:
     void SetScene(const Space& space,const Appearance& appearance);
     void SetAppearance(const Appearance& appearance);
     // Also accepts diagnostic geometry; production callers normally use SetScene.
-    void SetMesh(RenderMesh mesh);
+    void SetMesh(RenderMesh mesh,RenderMesh* previous=nullptr);
     static void ValidateMesh(const RenderMesh& mesh);
     // The CPU worker validates the staged mesh before handing it to OpenGL.
     void StageMesh(RenderMesh mesh);

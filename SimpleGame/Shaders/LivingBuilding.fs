@@ -44,6 +44,7 @@ float wearNoise(vec2 p) {
 uniform float u_SunStrength;
 uniform vec3 u_SunColor;
 uniform vec3 u_Ambient;
+uniform vec3 u_SiteLife;
 uniform bool u_SurfaceEffects;
 uniform float u_Time;
 uniform sampler2DShadow u_SunShadow;
@@ -298,6 +299,17 @@ void main() {
         float fill=1.-smoothstep(.06,.55,u_SunStrength);
         float up=.52+.48*max(geometricNormal.z,0.);
         linearColor+=albedo*fill*up*vec3(.18,.152,.134);
+    }
+    if(glass) {
+        float night=1.-smoothstep(.04,.52,u_SunStrength);
+        float shade=.78+.22*sin(dot(floor(v_LocalPosition.xy*.57),vec2(2.2,4.1)));
+        linearColor+=night*u_SiteLife.y*shade*vec3(.52,.265,.091);
+        linearColor+=u_SiteLife.z*(.82+.08*sin(u_Time*4.))*vec3(.12,.28,.33);
+    } else if(!water && u_SiteLife.x>0.) {
+        float stripe=dot(v_LocalPosition.xy,vec2(3.5,3.1));
+        float streak=.58+.21*sin(stripe)+.17*sin(3.1*stripe+u_SiteLife.x*8.);
+        float damp=clamp(1.-v_LocalPosition.z*.68,0.,1.);
+        linearColor*=1.-u_SiteLife.x*streak*(.09+.34*damp)*vec3(.73,.91,1.);
     }
     // Shoulder compression preserves bright metallic highlights without
     // changing the display-encoded framebuffer used by the world renderer.

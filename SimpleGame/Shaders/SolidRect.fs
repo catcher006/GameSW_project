@@ -20,6 +20,7 @@ uniform float u_WorldSunStrength;
 uniform vec3 u_WaterAmbient;
 uniform vec3 u_WaterSunColor;
 uniform float u_Rain;
+uniform vec3 u_Seasons; // summer foliage, autumn litter, winter frost
 uniform vec2 u_Viewport;
 in vec2 v_Uv;
 in vec2 v_ReflectionSpan;
@@ -338,6 +339,10 @@ vec4 landSurface(vec2 world) {
     float shade=.94+(.15*hills.x+.075*banks.x+.045*grain)*natural+
         relief*u_WorldSunStrength*(.16+.30*natural);
     vec3 color=riverBank(world,metres,dmx,dmy,base*(shade/max(weightSum,.01)),shade);
+    // Reuse the relief and coverage samples. Keep paved routes readable under frost.
+    color*=vec3(1.)+natural*(u_Seasons.x*vec3(-.18,.10,-.10)+u_Seasons.y*vec3(.22,-.08,-.29));
+    float frost=u_Seasons.z*smoothstep(-.32,.22,strata+.16*earth)*(.17+.53*natural);
+    color=mix(color,color*.52+vec3(.37,.42,.46),frost);
     if(u_HasLandLight) {
         vec2 lightUv=(metres-u_LandLightMapping.xy)*u_LandLightMapping.zw;
         vec2 margin=min(lightUv,1.0-lightUv);
@@ -551,8 +556,15 @@ void main()
             vec3 fabric=a>0.0001?premultiplied/a:vec3(0.0);
             vec3 fill=mix(fabric,sqrt(max(fabric,vec3(0.0))),.32);
             FragColor=vec4(fill*max(v_Color.rgb,vec3(.45)),a*v_Color.a);
-        } else
+        } else {
             FragColor=(v_TextureLayer>=512?texture(u_AddressAssets,vec3(v_Uv,float(v_TextureLayer-512))):v_TextureLayer>=u_SpriteLayerOffset?texture(u_SpriteAssets,vec3(v_Uv,float(v_TextureLayer-u_SpriteLayerOffset))):texture(u_PhotoAssets,vec3(v_Uv,float(u_PhotoSlots[clamp(v_TextureLayer,0,52)]))))*v_Color;
+            if(v_TextureLayer>=u_SpriteLayerOffset && v_TextureLayer<512) {
+                vec3 c=FragColor.rgb;
+                float leaf=smoothstep(.014,.109,c.g-max(c.r,c.b));
+                c+=leaf*(u_Seasons.x*vec3(-.035,.023,-.024)+u_Seasons.y*vec3(.25,-.043,-.068));
+                FragColor.rgb=mix(c,vec3(.66,.70,.72),u_Seasons.z*leaf*.55);
+            }
+        }
         if(v_TerrainMask!=0) {
             vec2 uv=fract(v_Uv*2.0);
             float distanceToEdge=1.0;
