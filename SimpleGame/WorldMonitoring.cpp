@@ -242,7 +242,6 @@ std::string PrototypeWorld::Monitor::Snapshot::ToJson(bool split) const {
         }
     }
     out << "],\"npcs\":[";
-    static const char* names[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
     static const char* roles[]={"보급 담당","식량 담당","기술 연구자"};
     for(size_t i=0;i<m_Residents.size();++i) {
         if(i) out << ','; const auto& n=m_Residents[i];
@@ -252,7 +251,7 @@ std::string PrototypeWorld::Monitor::Snapshot::ToJson(bool split) const {
             const bool facility=n.workDestination<facilityCount;
             destinationId=(facility?"facility-":"building-")+std::to_string(facility?n.workDestination:n.workDestination-facilityCount);
         }
-        out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(n.id)) << ",\"name\":" << MonitorQuote(names[n.id%12])
+        out << "{\"id\":" << MonitorQuote("npc-"+std::to_string(n.id)) << ",\"name\":" << MonitorQuote(PrototypeWorld::ResidentGivenName(n.id))
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(n.village))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(MonitoringDistrictAt(m_Cities,m_Layout,n.worldX,n.worldY,n.village))) << ",\"role\":" << MonitorQuote(roles[n.role])
             << ",\"state\":" << MonitorQuote(n.machineRecovery>0.f?"피격 후 휴식":n.walking?"이동 중":"작업 대기")
@@ -281,7 +280,7 @@ std::string PrototypeWorld::Monitor::Snapshot::ToJson(bool split) const {
         if(i) out << ',';
         out << "{\"id\":" << MonitorQuote("machine-"+std::to_string(i))
             << ",\"role\":" << MonitorQuote(g.patrol?"순찰 경비":"시설 경비")
-            << ",\"state\":" << MonitorQuote(g.patrol && g.state==GuardState::Idle?"순찰":states[int(g.state)])
+            << ",\"state\":" << MonitorQuote(g.disabled?(g.salvaged?"회수 완료":"가동 정지"):g.patrol && g.state==GuardState::Idle?"순찰":states[int(g.state)])
             << ",\"targetId\":" << (targetId.empty()?"null":MonitorQuote(targetId))
             << ",\"districtId\":" << MonitorQuote("district-"+std::to_string(g.district))
             << ",\"cityId\":" << MonitorQuote("city-"+std::to_string(MonitoringCityForDistrict(m_Cities,g.district)))

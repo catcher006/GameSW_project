@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -45,15 +46,20 @@ public:
 	void SetMoveKey(int direction, bool pressed);
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
 	void Interact(bool conversationOnly=false,bool includeNearbyLoot=true);
-    void InteractAt(float screenX,float screenY);
+    void InteractAt(float screenX,float screenY,bool aid=false);
+    void OfferFirstAid(int resident=-1);
 	struct InteractionFocus { float x=0,y=0,width=0; };
     std::wstring GetInteractionPrompt(InteractionFocus* focus=nullptr) const;
     const std::wstring& RenderedPrompt() const { return m_RenderedPrompt; }
 	void HelpResident(bool parts=false);
     void EatCrop(int food=5);
-    void ToggleSleep();
+    void ToggleFlashlight();
+    void ToggleSleep(int furnitureIndex=-1);
     void OpenHomeLayout();
     bool SelectHomeSite(int index,bool clear=false);
+    void StartAtHome();
+    void PlanSleep(int option);
+    bool AdvanceFrame(float seconds);
     bool IsSleeping() const { return m_Sleeping; }
     bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
@@ -61,9 +67,10 @@ public:
 	void ShareKnowledge();
 	void PioneerKnowledge();
 	void ShowVillage();
+    void DealWithResident(bool apologize,bool offerWater);
 	void BroadcastSignal();
 	void InspectFacility();
-	void GatherResource();
+	void GatherResource(int requestedSupply=-1);
 	void ShowResources();
 	void StoreResources();
 	void CraftGatheringTool();
@@ -72,7 +79,11 @@ public:
     void DrillBedrock();
     GameSound::Mask TakeSoundEvents() { return m_Sounds.drain(); }
     GameSound::Scene SoundScene() const {
-        return {DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)).lamps,m_Interior.model>=0,false};
+        const bool inside=m_Interior.model>=0;
+        const int city=inside?WorkshopCityAt(HomeAddress(m_Interior)):-1;
+        const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
+        return {DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)).lamps,inside,false,
+            weather.rain,city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered};
     }
     void ServiceWaterPump();
     std::array<std::wstring,3> PumpGuide() const;
@@ -81,13 +92,14 @@ public:
     void SelectProductionCrate();
     void TeachCropCrate();
     void UseCropCrate();
-    bool SaveGame(const std::wstring& path);
+    bool SaveGame(const std::wstring& path,bool automatic=false);
     static std::unique_ptr<PrototypeWorld> LoadGame(const std::wstring& path,Renderer* renderer,int width,int height);
     void ReportLoadFailure();
 
 	void StudyFacility();
 	void ReceiveMorse();
 	void ShowJournal();
+    void ShowRequestJournal();
 	void ShowLocation();
 	void NextDialoguePage();
     bool HasDialoguePages() const { return m_ConversingResident>=0 || m_DialoguePages.size()>1; }
@@ -95,14 +107,36 @@ public:
 	std::array<int,6> GetHudValues() const;
 	const std::wstring& GetEquipmentText() const;
     void QuickCollect(bool includeNearbyLoot=true);
+    void CollectFocusedLoot();
     struct BagEntry { int item,count,stored; std::wstring action; };
     bool BagOpen() const { return m_BagOpen; }
     bool BackpackEquipped() const { return m_BackpackState==BackpackState::Worn; }
     bool BackpackBusy() const;
     void ToggleBackpack();
     const std::vector<BagEntry>& BagItems() const { return m_BagItems; }
+    void CycleBagFilter();
+    const wchar_t* BagFilterName() const;
+    bool FilteringBag() const {return m_BagFilter!=0;}
     int BagPage() const { return m_BagPage; }
     void UseBagSlot(int slot);
+    void DropBagSlot(int slot);
+    void HoldBagSlot(int slot);
+    static int HouseholdRecipeCount();
+    void OpenCrafting();
+    void SelectRecipe(int index,bool favorite=false);
+    bool CraftingOpen() const { return m_CraftingOpen; }
+    struct RecipeEntry {
+        int item=-1;
+        bool ready=false,favorite=false;
+        std::wstring caption;
+    };
+    const std::array<RecipeEntry,3>& RecipeRows() const { return m_RecipeRows; }
+    int CraftPage() const { return m_CraftPage; }
+    int FavoriteCraftItem() const;
+    void CycleCrafting();
+    void CancelCrafting();
+    bool LightOn() const { return m_FlashlightOn; }
+    int Outfit() const { return m_Outfit; }
     unsigned BagRevision() const { return m_BagRevision; }
     const std::wstring& BagResult() const { return m_BagResult; }
     int FeedbackItem() const { return m_FeedbackItem; }
@@ -114,7 +148,8 @@ public:
 	bool IsInspectionPanel() const { return m_InspectionPanel; }
 
 private:
-	template<class Archive> bool ArchiveProgress(Archive& archive);
+	bool ValidPersonalState() const;
+    template<class Archive> bool ArchiveProgress(Archive& archive);
     template<class Archive> bool ArchiveInventoryRange(Archive& archive,int first,int last);
     template<class Archive> bool ArchiveFarming(Archive& archive);
     template<class Archive> bool ArchivePowerSystems(Archive& archive);
@@ -122,6 +157,10 @@ private:
     template<class Archive> bool ArchiveSuccession(Archive& archive);
     template<class Archive> bool ArchiveHomeVisits(Archive& archive);
     template<class Archive> bool ArchiveHomeLayout(Archive& archive);
+    template<class Archive> bool ArchiveHousehold(Archive& archive);
+    template<class Archive> bool ArchiveGear(Archive& archive);
+    template<class Archive> bool ArchiveJobs(Archive& archive);
+    template<class Archive> bool ArchiveSocial(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
 	enum class ItemType
@@ -142,6 +181,34 @@ private:
     enum class CropStage { Empty, Sprouting, Growing };
     enum class CropAction { Plant, Wait, Water, Harvest };
     struct CropPlot { CropStage stage=CropStage::Empty; float readyAt=0.f; };
+    enum class SocialEvent {
+        None, Greeting, Reunion, SmallTalk, Interrupted, Refused, Surplus, Food, Water, Material,
+        Trade, Teaching, Trespass, Repaid, Apology, SharedMeal, Witness, Request, Promise, Fulfilled,
+        Broken, Cooperative, Treated, Count
+    };
+    struct Encounter {
+        SocialEvent event=SocialEvent::None;
+        int item=-1, change=0;
+        float at=-1.f;
+    };
+    struct SocialMemory {
+        // The original relationship field holds personal liking. These values have
+        // independent effects: skill earns respect but cannot erase a breach of trust.
+        int trust=0,closeness=0,respect=0,caution=0,gratitude=0,grievance=0,dependence=0,reputation=0,mood=0;
+        float agedAt=0.f,lastTalk=-1.f,lastReward=-1.f,lastTrade=-1.f,lastRefusal=-1.f,lastApology=-1.f;
+        int lastItem=-1,lastGiftCount=0;
+        float lastGift=-1.f;
+        int requestedItem=-1;
+        float promisedUntil=-1.f;
+        int cropDebt=0;
+        std::array<Encounter,5> history{};
+    };
+    struct PeerMemory {
+        int liking=0;
+        SocialMemory social;
+    };
+    // Sparse, directed memories. A former player remains a separate person on succession.
+    std::map<std::pair<int,int>,PeerMemory> m_PeerMemories;
 	struct ResidentNpc
 	{
 		float worldX;
@@ -150,14 +217,17 @@ private:
 		int village=0;
 		int role=0;
 		int relationship=0;
+        SocialMemory social;
 		int personalKnowledge=0;
 		int workDone=0;
         float machineRecovery=0.f, gaitPhase=0.f, stepDistance=0.f;
         float threatWait=0.f;
         int retreatGuard=-1;
         int facing=0;
-        bool walking=false;
+        bool walking=false, running=false;
         int carriedCrops=0, workDestination=-1;
+        int jobSite=-1, jobTask=0;
+        float jobProgress=0.f, nextShift=0.f;
         std::array<int,17> belongings{};
         std::array<int,17> homeSupplies{};
         float hydration=100.f, health=100.f;
@@ -175,7 +245,7 @@ private:
         float fatigue=0.f, restThreshold=70.f;
         int generosity=50;
         ResidentRest rest=ResidentRest::Awake;
-        float nextFoodRequestAt=0.f;
+        float nextFoodRequestAt=0.f, nextMaterialRequestAt=0.f;
         std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
         bool crateOrderPending=false;
@@ -214,6 +284,8 @@ private:
         int district;
         int residents=0;
         HarvestStock stock;
+        WalkTile serviceAnchor{}; // Original catchment for fixed save-slot ordering.
+        bool placed=false;
     };
     struct BuildingParcel {
         int x,y,facingX,facingY,roadDistance,appearance,zone,damage; // appearance is a WorldContent facility type ID
@@ -243,16 +315,31 @@ private:
         int scatter=-1;
         float scatterX=0,scatterY=0;
     };
-    mutable int m_DecorKey=-1;
+    mutable int m_DecorKey=-1,m_ProductionDesk=-1;
+    bool HasBenchOutput(int item) const;
+    bool CanCollectBenchOutput(int item) const;
+    void CollectBenchOutput(int item);
     mutable std::vector<RoomDecor> m_Decor;
     const std::vector<RoomDecor>& RoomDecorations() const;
-    mutable int m_SupplyCacheKey=-1;
+    int RoomKey() const;
+    void PrepareRoom() const;
+    bool CanReachFurniture(int index,float range) const;
+    int NearbyRestFurniture() const;
+    bool FindBedApproach(CameraProjection::Point& localFeet) const;
+    void InteractFurniture(int index);
+    static const char* ResidentGivenName(int index);
+    std::wstring HouseDoorPrompt(const InteriorTarget& target,bool open) const;
     mutable std::vector<RoomSupply> m_SupplyCache;
     std::unordered_map<int,unsigned> m_TakenSupplies;
     int SupplyKey() const;
     const std::vector<RoomSupply>& RoomSupplies() const;
     unsigned TakenSupplies() const;
-    int NearbySupply() const;
+    int NearbySupply(int requested=-1) const;
+    bool CanClickSupply(int index) const;
+    bool CanClickResident(int index) const;
+    bool CanClickWater() const;
+    void TalkToResident(int npc);
+    void UseDoor(const InteriorTarget& target);
     std::string SupplyStatus() const;
     void CollectSupply(int index);
     InteriorTarget m_Interior;
@@ -260,7 +347,7 @@ private:
     int m_PlayerFloor=0;
     float m_PlayerElevation=0.f;
     bool m_PlayerUsesBuildingSurface=false;
-    InteriorTarget FindInteriorEntrance(bool includeApproach=false) const;
+    InteriorTarget FindInteriorEntrance(bool includeApproach=false,int requested=-1) const;
     static CameraProjection::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
     float DoorProgress(bool facility,int index) const;
     bool IsInteriorDoorOpen(bool facility,int index) const;
@@ -272,7 +359,10 @@ private:
     bool BackpackSurfaceMatches(const MovementLocation& location,const MovementLocation& surface) const;
     bool TraceBackpackPath(float x,float y,MovementLocation& result) const;
     bool FindBackpackPlacement();
+    bool FindGroundPlacement(MovementLocation& destination,int& orientation,bool individual) const;
     bool BackpackWithinReach() const;
+    bool CanUseBackpack() const;
+    bool RequireBackpack();
     bool TryPickUpBackpack();
     bool BackpackOnGround() const;
     float UpdateBackpack(float deltaTime);
@@ -343,10 +433,30 @@ private:
     void TakeHarvest(HarvestStock& site,const ResourceRule& rule,int amount);
 	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
-	using PlayerInventory=std::array<int,ItemArt::EmptyCell+1>;
+	using PlayerInventory=std::array<int,ItemArt::Count>;
 	PlayerInventory m_Resources{};
     using PersonalLockers=std::unordered_map<int,PlayerInventory>;
+    static constexpr int kPickLife=24,kDrillLife=16,kDropLimit=512;
+    int m_ToolUses=kPickLife,m_DrillUses=kDrillLife;
+    using LampStorage=std::unordered_map<int,std::vector<float>>;
+    std::vector<float> m_SpareLamps;
+    LampStorage m_LockerLamps;
+    std::vector<float> RemoveLamps(int count);
+    void ReceiveLamps(std::vector<float>& source,int count);
+    struct DroppedObject {
+        MovementLocation location{};
+        int id=0,item=-1;
+        float charge=0.f;
+    };
+    std::vector<DroppedObject> m_Dropped;
+    int m_NextDrop=1;
+    bool CanCollectDrop(const DroppedObject& object) const;
+    bool CollectDrop(int id=-1);
+    float LoadFactor(float* kg=nullptr,float* litres=nullptr) const;
     struct Remains {
+        std::vector<float> lamps;
+        LampStorage lockerLamps;
+        int toolUses=kPickLife,drillUses=kDrillLife;
         int resident=-1;
         MovementLocation body{}, bag{};
         bool hadBackpack=false, gatheringTool=false, drill=false;
@@ -414,6 +524,9 @@ private:
     };
     Monitor m_Monitor;
 	float m_GatherReadyAt = 0.f;
+    int m_Gesture=0;
+    float m_GestureEnd=0.f;
+    void Gesture(int kind) {m_Gesture=kind;m_GestureEnd=m_WorldSeconds+.72f;}
     // Facility indices retain their save IDs. Ordinary addresses follow the facility range.
     struct WorkSite {
         int x,y,type,district;
@@ -450,6 +563,27 @@ private:
     static const char* HomeUseName(HomeUse use);
     std::string HomeSpotDirections(HomeUse use) const;
     int InventoryLockerSite() const;
+    static int SocialBound(int value,int low=-100);
+    static void Remember(SocialMemory& s,SocialEvent event,int item,float time,int change);
+    static const char* SocialItemName(int item);
+    static const char* SocialEventText(SocialEvent event);
+    static bool TrustedForPrivacy(const ResidentNpc& npc);
+    int ResidentNeed(int resident,int item) const;
+    int CurrentRequest(int resident) const;
+    std::string SocialSummary(int resident,bool details) const;
+    void UpdateSocial(int resident);
+    void RememberPlayer(int resident,SocialEvent event,int item,int change);
+    void ObserveSocialAction(int resident,int impact);
+    void RecordConversation(int resident);
+    int TransferToResident(int resident,int item);
+    void RecordTeaching(int resident,bool job);
+    void RecordTrade(int resident,int item);
+    void ChangeSocialIdentity(int successor);
+    void ShareAidMemory(int requester,int donor,int item);
+    bool TryShareWorkMaterial(int requester,int item);
+    void ConsiderStorageProject(int index);
+    std::string ResidentTaskNote(int index) const;
+    std::string RequestSourceHint(int item);
     bool CanTalkToResident(int resident) const;
     int FindResidentForAction() const;
     void FaceResidentTowardPlayer(ResidentNpc& resident);
@@ -463,6 +597,13 @@ private:
         std::vector<WalkTile> route;
         int wantedItem=-1;
     };
+    void PlaceStarterObjects();
+    bool StarterItemsVisible() const;
+    bool StarterObjectsClear(float x,float y,float halfWidth,float halfDepth) const;
+    bool InStarterReach(float x,float y) const;
+    float m_StarterElevation=0.f;
+    CameraProjection::Point m_CachePosition{};
+    bool m_StarterPlaced=false;
     int m_StarterHome=-1, m_GuestHome=-1;
     bool m_GuestEntered=false, m_GuestBed=false, m_TrespassReported=false;
     HomePolicy m_HomePolicy=HomePolicy::ByPermission;
@@ -478,10 +619,17 @@ private:
     WalkTile WorkAccess(int address);
     ResourceRule WaterOutletRule(const NeighborhoodWater& outlet) const;
     int TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity);
-    int ReachableOutlet() const;
-    bool TryFillWaterFromOutlet();
+    void PlaceOutletFixtures();
+    bool OutdoorOutletSpot(WalkTile p) const;
+    int ReachableOutlet(int exact=-1) const;
+    bool TryFillWaterFromOutlet(int exact=-1);
     std::vector<NeighborhoodWater> m_NeighborhoodWater;
-    void UpdateResidentRoutine(size_t index);
+    static constexpr float kBenchDuration=2.f;
+    enum JobTask { LeavingShop, MakeCrate, MakeShaft, MakeDrill, RefineOre };
+    void UpdateResidentRoutine(size_t index,float dt);
+    bool WorkshopSafe(int site);
+    bool AtProductionBench(ResidentNpc& npc,int site,int task,float dt);
+    bool LeaveWorkshop(ResidentNpc& npc);
     void EatResidentMeal(ResidentNpc& npc);
     bool UpdateResidentRest(ResidentNpc& npc);
     InteriorTarget HomeEntrance(int address) const;
@@ -512,6 +660,7 @@ private:
     int ResidentSupplyAvailable(int address,int item);
     bool StoreResidentSurplus(ResidentNpc& npc,bool poweredOrder);
     std::array<std::vector<int>,17> m_ResidentSupplySites;
+    static CameraProjection::Point WorkshopBench(int model);
     bool AtWorkStation(ResidentNpc& npc,int destination);
     enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
     enum class OreOrder { None, Pending, Ready };
@@ -534,14 +683,14 @@ private:
     void RefineOreDirectly(CityWorkshop& shop);
     void OrderOreRefining(CityWorkshop& shop,int speaker=-1);
     void CollectRefinedOre(CityWorkshop& shop);
-    void UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop);
+    void UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop,float dt);
     void SettleOreOrder(CityWorkshop& shop,PlayerInventory& destination);
     bool ActivateWorkshop(CityWorkshop& shop,bool usePlayerShaft);
     void FinishWorkshopDrill(CityWorkshop& shop,bool player);
     int RemainingPowerCharges(const Facility& site) const;
     std::string PowerStationNote(const Facility& site) const;
     bool UsePowerStation(bool allowRepair=true);
-    void UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop);
+    void UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop,float dt);
     std::string PoweredWorkshopNote(int city) const;
     void FinishResidentWork(ResidentNpc& npc);
     mutable std::unordered_map<uint64_t,int> m_OutdoorStepCosts;
@@ -551,18 +700,25 @@ private:
         const DistrictGuard* avoid=nullptr) const;
     std::vector<WalkTile> ResidentWorkPath(const ResidentNpc& npc,WalkTile start,WalkTile goal) const;
     void InitializeVillageWalk();
+    void PlaceWaterStation();
     bool NearWaterPoint() const;
     int m_LocalWorkshop=-1,m_LocalField=-1,m_LocalWorker=-1;
     enum class GuardState { Idle, Warning, Pursuit, Windup, Recovering };
     static constexpr int PlayerTarget=-1, NoTarget=-2;
     static constexpr float kGuardWarningSeconds=1.5f, kGuardPursuitLimit=1.9f;
+    bool CanSalvage(int index) const;
+    void SalvageGuard(int index);
+    bool ApplyBandage(bool improvised);
     struct DistrictGuard {
         int district=-1,target=NoTarget;
         GuardState state=GuardState::Idle;
         float timer=0.f,offset=0.f;
         WalkTile home{},approach{};
         bool patrol=false, outbound=true, facingRight=true;
+        bool Surveyor() const {return patrol && ((unsigned(home[0])*2654435761u+unsigned(home[1])*65537u)&65536u);}
         float treadPhase=0.f;
+        float health=100.f, collapseRemaining=0.f, impactRemaining=0.f;
+        bool disabled=false, salvaged=false;
         ActorId actor=0;
         std::array<float,2> Position() const;
     };
@@ -573,6 +729,7 @@ private:
     void ChooseResidentRetreat(ResidentNpc& npc,const DistrictGuard& guard);
     void PlaceSupplyGuards();
     void ExpandDistrictPopulation();
+    void ClearHomePatrols();
     size_t m_OriginalResidents=0;
     // Residents appear in each overlapping guard search strip, in original resident order.
     std::array<std::vector<int>,kWorldSide/32+1> m_GuardCandidates;
@@ -583,6 +740,7 @@ private:
     std::wstring m_RenderedPrompt;
     void UpdateSupplyGuard(DistrictGuard& guard,float dt);
     WalkTile m_WaterPoint{};
+    int m_CisternSite=-1;
     int m_WaterServings=8;
     bool m_WaterInspected=false;
     enum class PumpState { Broken, Diagnosed, Repaired, Operational };
@@ -681,6 +839,7 @@ private:
 	int m_RadioCount = 0;
 	int m_MorseCount = 0;
 	int m_JournalIndex = 0;
+    size_t m_RequestCursor=0;
 	float m_BagSiteCheckTimer = 0.f;
 	std::string m_LocationText;
 	bool CanWalk(float x,float y,const InteriorTarget* doorway=nullptr) const;
@@ -738,6 +897,7 @@ private:
     bool m_BackgroundReferenceLook=false;
     bool m_GroundLightingEnabled=true;
     int m_BackgroundCenterX=999999,m_BackgroundCenterY=999999,m_BackgroundRadius=0;
+    int m_BackgroundWidth=0,m_BackgroundHeight=0;
     unsigned m_BackgroundStageHash=0;
     Background::RenderMesh m_BackgroundMesh;
     std::vector<Background::GroundOccluder> m_BackgroundOccluders;
@@ -781,6 +941,11 @@ private:
 	float m_Thirst = 74.f;
     float m_Satiety=75.f,m_Fatigue=10.f;
     bool m_Sleeping=false;
+    float m_WakeAt=0.f,m_SleepStart=0.f,m_SleepStartFatigue=0.f;
+    bool m_SleepOnSofa=false;
+    int m_RestIndex=-1;
+    bool m_Wrapped=false;
+    int m_InjurySite=0; // 0 none, 1 arm, 2 leg, 3 torso
     bool m_Bleeding=false;
     float m_WoundRestRemaining=0.f;
 	float m_Contamination = 8.f;
@@ -810,6 +975,22 @@ private:
 	float m_DialogueRemaining = 0.f;
 	bool m_InspectionPanel = false;
     bool m_BagOpen=false;
+    float m_FlashlightCharge=0.f;
+    bool m_FlashlightOn=false;
+    int m_Outfit=-1,m_HandTool=-1;
+    bool m_Boots=false;
+    float m_CookUntil=0.f;
+    int m_Recipe=-1;
+    int m_FavoriteRecipe=-1;
+    bool m_CraftingOpen=false;
+    int m_CraftPage=0;
+    std::array<RecipeEntry,3> m_RecipeRows{};
+    void StepHousehold(float dt);
+    bool CanShareFurniture(int address) const;
+    void WashAtBasin(int address);
+    float m_Stress=0.f,m_RecreationReady=0.f;
+    void TryHouseholdItem(int item);
+    std::wstring RecipeError(int index) const;
     enum class BackpackState { Worn, PuttingDown, Grounded, Approaching, PickingUp };
     BackpackState m_BackpackState=BackpackState::Worn;
     MovementLocation m_BackpackGround{};
@@ -817,19 +998,24 @@ private:
     float m_BackpackAction=0.f,m_BackpackSettle=0.f,m_BackpackStartTurn=0.f;
     float m_BackpackApproachSpeed=0.f,m_BackpackStartSpeed=0.f,m_BackpackStartIdlePhase=0.f;
     std::wstring m_BagResult;
+    enum BagGroup { AllItems, FoodGroup, CareGroup, ClothesGroup, GearGroup, MaterialGroup, GroupCount };
+    int m_BagFilter=AllItems;
+    static int ItemGroup(int item);
+    void OpenWardrobe();
+    void RefreshBag(int group);
     int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
     unsigned m_BagRevision=0;
     std::vector<BagEntry> m_BagItems;
 	std::vector<ResidentNpc> m_Residents;
 	std::array<LootItem, 8> m_Loot =
 	{{
-		{ ItemType::Water, 2.0f, -1.0f, false },
-		{ ItemType::Food, 3.5f, 1.0f, false },
-		{ ItemType::MedKit, 5.5f, -1.5f, false },
-		{ ItemType::ExperienceChip, 7.0f, 0.5f, false },
-		{ ItemType::WeaponUpgrade, 9.0f, -1.0f, false },
-		{ ItemType::Water, 10.5f, 1.5f, false },
-		{ ItemType::Food, 12.0f, -0.5f, false },
-		{ ItemType::MedKit, 14.0f, 1.0f, false },
+		{ ItemType::Water, 0.f, 0.f, false },
+		{ ItemType::Food, 0.f, 0.f, false },
+		{ ItemType::MedKit, 0.f, 0.f, false },
+		{ ItemType::ExperienceChip, 0.f, 0.f, false },
+		{ ItemType::WeaponUpgrade, 0.f, 0.f, false },
+		{ ItemType::Water, 0.f, 0.f, false },
+		{ ItemType::Food, 0.f, 0.f, false },
+		{ ItemType::MedKit, 0.f, 0.f, false },
 	}};
 };

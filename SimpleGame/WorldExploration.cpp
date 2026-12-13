@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include <tuple>
+#include <set>
 #include "PrototypeWorld.h"
 #include "FacilityArtRules.h"
 #include "BuildingModel.h"
@@ -1771,10 +1772,11 @@ void PrototypeWorld::InspectFacility()
         const auto resource=ResourceStatus(parcel.stock,ResourceFor(parcel.appearance));
         const int owner=HomeResident(CurrentWorkSite());
         const int workshopCity=WorkshopCityAt(CurrentWorkSite());
-        const std::string actions=workshopCity>=0?PoweredWorkshopNote(workshopCity):owner>=0?"거주 중 · 주민과 대화해 물건 인계":parcel.appearance==TypeId(FacilityType::FabricationRepairWorkshop)?
+        const bool mine=IsPlayersHome(CurrentWorkSite());
+        const std::string actions=mine?"내 집 · 침대 곁에서 Shift+R 휴식 · V 보관 · H 위치":workshopCity>=0?PoweredWorkshopNote(workshopCity):owner>=0?std::string(ResidentGivenName(owner))+"의 집 · 주민과 대화해 물건 인계":parcel.appearance==TypeId(FacilityType::FabricationRepairWorkshop)?
             "L 상자 제작 · Shift+L 내 작업장 지정 · Shift+J 작물 보관 · V 자재":"G 채집 · H 주소";
         OpenInspectionText("[건물] "+std::string(info.name)+"\n[유형] "+info.name+"\n[위치] "+BuildingAddress(parcel)+
-            resource.substr(0,resource.find(" · "))+(RoomSupplies().empty()?"":"\n"+SupplyStatus())+"\n[지식] "+kDomains[info.domain]+" · "+kLevels[m_Knowledge[info.domain]]+
+            (mine || owner>=0?"\n[소유] 개인 주택":resource.substr(0,resource.find(" · ")))+(RoomSupplies().empty()?"":"\n"+SupplyStatus())+"\n[지식] "+kDomains[info.domain]+" · "+kLevels[m_Knowledge[info.domain]]+
             "\n[자료] "+(parcel.studied?"학습 완료":"미학습 · K 학습")+"\n[행동] "+actions);
         return;
     }
@@ -1872,6 +1874,102 @@ std::string PrototypeWorld::WorkshopResearchNote(int city) const
     return note;
 }
 
+std::string PrototypeWorld::RequestSourceHint(int item)
+{
+    if(m_Resources[item]>0) return "[배낭] "+std::string(SocialItemName(item))+" "+std::to_string(m_Resources[item])+
+        (CanUseBackpack()?"개 보유":"개 · 내려둔 배낭부터 회수하세요");
+    const auto describe=[&](int site) {
+        const auto gate=GetWorkSite(site).access;
+        return WorkSiteAddress(site)+" · "+DirectionTo(float(gate[0]),float(gate[1]))+" "+
+            std::to_string(int(std::round(WorldContent::TilesToMetres(std::hypot(m_PlayerX-gate[0],m_PlayerY-gate[1])))))+"m";
+    };
+    float nearest=(std::numeric_limits<float>::max)();
+    int best=-1;
+    auto consider=[&](int site) {
+        const auto gate=GetWorkSite(site).access;
+        const auto distance=std::hypot(m_PlayerX-gate[0],m_PlayerY-gate[1]);
+        if(distance<nearest) {nearest=distance;best=site;}
+    };
+    for(const auto& locker:m_PlayerLockers)
+        if(locker.first>=0 && locker.first<int(m_Facilities.size()+m_Buildings.size()) && locker.second[item]>0)
+            consider(locker.first);
+    if(best>=0) return "[내 보관함] "+describe(best)+" · V 회수";
+    if(item==ItemArt::Water && m_WaterInspected && m_WaterServings>0)
+        return "[급수] 청록색 수도전 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
+            " · 빈 병을 가지고 탱크 옆에서 Ctrl+B";
+    // The journal filters the player's own observations and reports. It must not
+    // inspect a building, reveal unknown addresses or renew shared stock on read.
+    for(int address=0;address<int(m_Facilities.size()+m_Buildings.size());++address) {
+        if(address<int(m_Facilities.size())) {
+            const auto& f=m_Facilities[address];
+            if(!(f.inspected || f.reported || f.exteriorObserved || f.signRead)) continue;
+        } else {
+            const auto& b=m_Buildings[address-m_Facilities.size()];
+            if(!(b.inspected || b.studied) || IsPlayersHome(address) || HomeResident(address)>=0) continue;
+        }
+        const auto site=GetWorkSite(address);
+        const auto rule=ResourceFor(site.type);
+        if(rule.item!=item || rule.amount<=0) continue;
+        auto stock=site.stock;
+        if(AvailableHarvest(stock,rule)>0) consider(address);
+    }
+    if(best>=0) {
+        const auto site=GetWorkSite(best);
+        const auto rule=ResourceFor(site.type);
+        return "[채집 후보] "+describe(best)+(site.inspected?" · G 채집":" · Q 조사 후 G 채집")+
+            (rule.tool && (!m_HasGatheringTool || !m_ToolUses)?" · 채굴 도구 필요":"");
+    }
+    const char* lead=item==ItemArt::Water?"급수전이나 통합수자원시설":item==ItemArt::Crop?"작물재배시설":
+        item==ItemArt::MachinePart?"금속제련·합금공장":item==ItemArt::Scrap?"자원재생공장":"목재 가공 시설";
+    return "[탐색] "+std::string(lead)+" · 알려진 재고 없음 · Q로 현장 확인";
+}
+
+void PrototypeWorld::ShowRequestJournal()
+{
+    struct Request { int resident,item,urgency; float deadline; };
+    std::vector<Request> entries;
+    for(int i=0;i<int(m_Residents.size());++i) {
+        const auto& npc=m_Residents[i];
+        if(!npc.IsAutonomous()) continue;
+        const auto& social=npc.social;
+        if(social.promisedUntil>=0.f)
+            entries.push_back({i,social.requestedItem,100,social.promisedUntil});
+        else if(social.cropDebt>0)
+            entries.push_back({i,ItemArt::Crop,50,-1.f});
+        else if(social.lastTalk>=0.f || social.lastGift>=0.f || social.lastTrade>=0.f) {
+            const int item=CurrentRequest(i);
+            if(item>=0) entries.push_back({i,item,ResidentNeed(i,item),-1.f});
+        }
+    }
+    if(entries.empty()) {
+        SetDialogue("[주민 수첩] 지금은 알고 지내는 주민 중 도움을 기다리는 사람이 없습니다.\nE 대화 · I 주민 상태 · J 장소 기록");
+        return;
+    }
+    std::stable_sort(entries.begin(),entries.end(),[](const Request& a,const Request& b) {
+        return a.urgency>b.urgency || (a.urgency==b.urgency && a.deadline<b.deadline);
+    });
+    const size_t cursor=m_RequestCursor++%entries.size();
+    const auto& request=entries[cursor];
+    const auto& npc=m_Residents[request.resident];
+    const bool promised=request.deadline>=0.f;
+    const bool debt=!promised && npc.social.cropDebt>0;
+    std::string text="[주민 수첩 "+std::to_string(cursor+1)+"/"+std::to_string(entries.size())+"] "+
+        ResidentGivenName(request.resident)+" · "+SocialItemName(request.item)+" "+
+        std::to_string(debt?npc.social.cropDebt:1)+"개";
+    if(promised) text+=" · 약속 "+std::to_string((std::max)(0,int(std::ceil((request.deadline-m_WorldSeconds)/
+        DayLighting::SecondsPerHour))))+"시간 이내";
+    else text+=debt?" · 돌려줄 작물":" · 도움 가능";
+    text+="\n"+ResidentTaskNote(request.resident)+" · "+DirectionTo(npc.worldX,npc.worldY)+" "+
+        std::to_string(int(std::round(WorldContent::TilesToMetres(std::hypot(npc.worldX-m_PlayerX,npc.worldY-m_PlayerY)))))+"m";
+    if(npc.interior.model>=0)
+        text+=" · "+WorkSiteAddress(npc.interior.facility?npc.interior.index:int(m_Facilities.size())+npc.interior.index);
+    text+="\n"+RequestSourceHint(request.item);
+    text+=debt?"\n근처에서 Ctrl+Y 반환":promised?"\n근처에서 Shift+I 전달":"\n근처에서 Shift+I 약속";
+    if(!debt && !BarterRefusal(request.resident,request.item)) text+=" · Shift+Enter 교환 가능";
+    text+=" · Alt+J 다음";
+    SetDialogue(text);
+}
+
 void PrototypeWorld::ShowJournal()
 {
 	std::vector<int> visited;
@@ -1882,12 +1980,12 @@ void PrototypeWorld::ShowJournal()
     for(const auto& shop:m_CityWorkshops)
         if(shop.heard && shop.site>=int(m_Facilities.size()) && !m_Buildings[shop.site-m_Facilities.size()].inspected &&
            !m_Buildings[shop.site-m_Facilities.size()].studied) visited.push_back(shop.site);
-    if(visited.empty()) { SetDialogue("[조사 기록] 아직 조사나 제보 기록이 없다. Q 시설 조사 / E 대화 / R 라디오"); return; }
+    if(visited.empty()) { SetDialogue("[조사 기록] 아직 조사나 제보 기록이 없다. Q 시설 조사 / E 대화 / R 라디오 / Alt+J 주민 수첩"); return; }
 	const int index=visited[m_JournalIndex++%visited.size()];
     if(index>=int(m_Facilities.size())) {
         const auto& parcel=m_Buildings[index-m_Facilities.size()];
         SetDialogue("[조사 기록] "+std::string(kSites[parcel.appearance].name)+"\n"+BuildingAddress(parcel)+
-            (parcel.studied?" · 자료 학습 완료":" · 자료 미학습")+"\nJ 다음 장소"+WorkshopResearchNote(PlayerCity()));
+            (parcel.studied?" · 자료 학습 완료":" · 자료 미학습")+"\nJ 다음 장소 · Alt+J 주민 수첩"+WorkshopResearchNote(PlayerCity()));
         return;
     }
     const Facility& site=m_Facilities[index];
@@ -1895,11 +1993,12 @@ void PrototypeWorld::ShowJournal()
         "\n"+FacilityTypeName(site)+"\n"+FacilityAddress(site)+" · "+DirectionTo(float(site.x),float(site.y))+
         (site.inspected && site.type==TypeId(FacilityType::MineralExtractionSorting)?
             (site.bedrockMined?"\n암반 광맥 · 채굴 완료":"\n암반 광맥 · 착암기로 채굴 가능"):"")+
-        "\nJ 다음 장소 · Q 현장 조사"+WorkshopResearchNote(PlayerCity()));
+        "\nJ 다음 장소 · Q 현장 조사 · Alt+J 주민 수첩"+WorkshopResearchNote(PlayerCity()));
 }
 
 void PrototypeWorld::NextDialoguePage()
 {
+    if(m_CraftingOpen) {CycleCrafting();return;}
     if(m_BagOpen) {
         m_BagPage=(m_BagPage+1)%(std::max)(1,(int(m_BagItems.size())+3)/4);
         ShowResources();return;
@@ -1972,7 +2071,32 @@ void PrototypeWorld::ShowLocation()
 {
     RefreshLocation();
     std::string text=m_LocationText;
-    if(PlayerHome()>=0) text+="\n[내 거처] "+WorkSiteAddress(PlayerHome());
+    std::string condition=" · 위생 "+std::to_string(int(100.f-m_Contamination))+" · 스트레스 "+std::to_string(int(m_Stress));
+    if(m_Contamination>=55.f) condition+=" · 세면 권장";
+    if(m_Stress>=60.f) condition+=" · 휴식 권장";
+    const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
+    if(m_Interior.model<0 && weather.wetness>.15f)
+        condition+=m_Boots?" · 장화로 젖은 길 피로 완화":" · 젖은 길에서 기력 추가 소모";
+    if(weather.rain>=.5f) condition+=" · 밭에 빗물 사용 가능";
+    const auto titleEnd=text.find('\n');
+    text.insert(titleEnd==std::string::npos?text.size():titleEnd,condition);
+    const int home=PlayerHome();
+    if(home>=0) {
+        const auto gate=WorkAccess(home);
+        const float x=float(gate[0]),y=float(gate[1]);
+        const float distance=WorldContent::TilesToMetres(std::hypot(x-m_PlayerX,y-m_PlayerY));
+        text+="\n[내 거처] "+WorkSiteAddress(home);
+        if(IsPlayersHome(HomeAddress(m_Interior))) text+=" · 현재 위치";
+        else text+="\n[귀가] 입구 "+DirectionTo(x,y,.20f)+" · 약 "+
+            std::to_string(int(std::lround(distance)))+"m";
+    }
+    const auto door=FindInteriorEntrance();
+    const int address=HomeAddress(m_Interior.model>=0?m_Interior:door);
+    const int owner=HomeResident(address);
+    if(owner>=0 && !IsPlayersHome(address)) {
+        text+="\n[거주자] "+std::string(ResidentGivenName(owner))+
+            (HomeAddress(m_Residents[owner].interior)==address?" · 재택":" · 외출 중");
+    }
     if(IsPlayersHome(HomeAddress(m_Interior))) {
         text+="\nCtrl+Enter 자리 지정";
         for(int i=0;i<int(HomeUse::Count);++i) {
@@ -1983,12 +2107,52 @@ void PrototypeWorld::ShowLocation()
     SetDialogue(text);
 }
 
+const char* PrototypeWorld::ResidentGivenName(int index)
+{
+    if(index<0) return "첫 생존자";
+    // Preserve the original first twelve display names and the saved resident
+    // order. Repeated given names receive different family names, including
+    // after the monitor filters out residents who died or became the player.
+    static const auto roster=[] {
+        const char* given[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
+        const char* families[]={"김","최","이","윤","한","정","박","오","신","문","전","강",
+            "장","황","양","홍","유","배","서","백","권","안","조","임"};
+        constexpr size_t names=sizeof(given)/sizeof(*given),surnames=sizeof(families)/sizeof(*families);
+        std::array<std::string,names*(surnames+1)> result;
+        for(size_t i=0;i<result.size();++i) {
+            const auto group=i/names;
+            if(group) result[i]=families[(i%names*5+group-1)%surnames];
+            result[i]+=given[i%names];
+        }
+        return result;
+    }();
+    return roster[size_t(index)%roster.size()].c_str();
+}
+
+std::wstring PrototypeWorld::HouseDoorPrompt(const InteriorTarget& target,bool open) const
+{
+    const int site=HomeAddress(target);
+    if(site<0) return L"";
+    const int type=target.facility?m_Facilities[target.index].type:m_Buildings[target.index].appearance;
+    if(type!=TypeId(FacilityType::DetachedResidence) && type!=TypeId(FacilityType::SharedResidence)) return L"";
+    const auto action=open?L"E 문 닫기":L"E 문 열기";
+    if(IsPlayersHome(site)) return std::wstring(L"내 집 · ")+action+L" · Shift+E 방문 설정";
+    const int owner=HomeResident(site);
+    if(owner<0) return std::wstring(L"빈집 · ")+action;
+    wchar_t name[32]={};
+    MultiByteToWideChar(CP_UTF8,0,ResidentGivenName(owner),-1,name,32);
+    const bool away=HomeAddress(m_Residents[owner].interior)!=site;
+    const bool knock=m_Interior.model<0 && m_GuestHome!=site;
+    return std::wstring(name)+(away?L"의 집 · 외출 중 · ":L"의 집 · ")+(knock?L"E 노크":action);
+}
+
 void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 {
 	const ResidentNpc& person=m_Residents[npc];
 	static const char* roles[]={"보급 담당","식량 담당","기술 연구자"};
-	const char* bond=person.relationship>=50?"신뢰":(person.relationship>=18?"친밀":(person.relationship>=-12?"중립":(person.relationship>=-45?"경계":"적대")));
-	static const char* names[]={"서린","도윤","하진","민서","유라","태오","지안","시온","나래","윤호","소담","해준"};
+    const char* bond=person.relationship<=-25?"적대":
+        (person.relationship<0 || person.social.trust<0 || person.social.grievance>=12)?"경계":
+        person.relationship>=50 && person.social.trust>=6?"신뢰":person.relationship>=18?"친밀":"중립";
 	static const char* reports[]={
 		"내가 직접 입구까지 갔어. 주소판은 남아 있었지만 안으로 들어가지는 못했어.",
 		"회수꾼에게 전해 들었어. 오래된 이야기라 지금도 같은 상태인지는 몰라.",
@@ -2010,7 +2174,9 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	std::vector<int> local;
 	for(size_t i=0;i<m_Facilities.size();++i) if(m_Facilities[i].district==district) local.push_back(int(i));
     const auto& cityWorkshop=m_CityWorkshops[person.village];
-    const bool canTakeOreOrder=cityWorkshop.worker==npc && cityWorkshop.stage>=WorkshopStage::Powered;
+    const bool canTakeOreOrder=cityWorkshop.worker==npc && cityWorkshop.stage>=WorkshopStage::Powered &&
+        cityWorkshop.oreOrder==OreOrder::None && person.personalKnowledge>0 && person.relationship>=0 &&
+        person.social.trust>=-5;
     const std::string actions=std::string("\nO 상자 제작법 · U 동력 전수 · Enter 교환")+
         (canTakeOreOrder?" · Shift+T 광석 가공 의뢰":"");
 	if(local.empty()) {SetDialogue("[주민] 이 마을의 기록을 아직 모으고 있습니다."+actions,npc);return;}
@@ -2021,9 +2187,9 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
         if(m_PumpState==PumpState::Operational)
             waterHint=m_WaterServings?"펌프가 돌아가서 이제 우리도 지나가다 물을 마셔.":"탱크가 비었어. 비축조에 물이 남았는지 봐 줘.";
         else if(!m_WaterInspected)
-            waterHint="청록색 물탱크가 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+"에 있어. 거기서 E를 눌러 물을 마셔.";
+            waterHint="청록색 수도전이 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+"에 있어. 거기서 E를 눌러 물을 마셔.";
         else if(!m_Facilities[m_LocalWorkshop].studied && m_PumpState==PumpState::Broken)
-            waterHint="주황색 표지를 따라가 봐. 공방 입구에서 Q로 조사하고 K로 펌프 정비 기록을 읽을 수 있어.";
+            waterHint="정비공방이 "+DirectionTo(float(m_WorkshopPath.back()[0]),float(m_WorkshopPath.back()[1]))+"에 있어. 입구에서 Q로 조사하고 K로 펌프 정비 기록을 읽을 수 있어.";
         else if(m_PumpState==PumpState::Repaired)
             waterHint="손잡이가 단단히 고정됐어. 탱크에 빈자리가 있으면 Enter로 한번 돌려 봐.";
         else if(m_Resources[ItemArt::Wood]<2)
@@ -2039,11 +2205,30 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
         if(known.size()>=20) known.erase(known.begin());
         known.push_back(news);
         if(workshop.site<int(m_Facilities.size())) m_Facilities[workshop.site].reported=true;
-        SetDialogue(waterHint+"[공방 주민 전언] "+news+" · J 단서 기록"+actions,npc);
+        SetDialogue(waterHint+"[공방 주민 전언] "+news+" · J 단서 기록\n"+SocialSummary(npc,false)+actions,npc);
         return;
     }
-    Facility& site=m_Facilities[local[(npc*3+turn/8)%local.size()]];
-    const char* report=reports[turn%8];
+    // Rotate both the subject and wording. A district with eight or sixteen
+    // facilities must not repeat the same eight site/report pairs forever.
+    const auto sequence=size_t(turn);
+    int destination=local[(size_t(npc)*3+sequence/8+sequence%8)%local.size()];
+    std::string report=reports[size_t(turn)%8];
+    const int wanted=person.social.promisedUntil>=0.f?person.social.requestedItem:CurrentRequest(npc);
+    if(wanted>=0) {
+        float best=(std::numeric_limits<float>::max)();
+        for(int id:local) {
+            const auto& source=m_Facilities[id];
+            const auto rule=ResourceFor(source.type);
+            auto stock=source.stock;
+            if(rule.item!=wanted || AvailableHarvest(stock,rule)<=0) continue;
+            const auto distance=std::hypot(person.worldX-source.x,person.worldY-source.y);
+            if(distance>=best) continue;
+            best=distance;
+            destination=id;
+            report=std::string(SocialItemName(wanted))+" 한 개가 필요해. 여기서 구할 수 있을 거야. Q로 먼저 살펴봐.";
+        }
+    }
+    Facility& site=m_Facilities[destination];
     const std::string news=FacilityAddress(site)+" · "+report;
 	auto& known=m_Residents[npc].knownNews;
 	if(std::find(known.begin(),known.end(),news)==known.end()) {
@@ -2052,11 +2237,11 @@ void PrototypeWorld::PrintGeneratedNpcDialogue(int npc)
 	}
 	RecordMonitorEvent(person.village,"news","주민 전언: "+news,MonitoringDistrictAt(person.worldX,person.worldY,person.village));
 	site.reported=true;
-	SetDialogue(waterHint+"["+std::string(names[npc%12])+" · "+roles[person.role]+" · "+bond+"] 목표: "+
-		(person.role==0?"보급 확보":person.role==1?"식량 유지":"기술 연구")+"\n"+
+    SetDialogue(waterHint+"["+std::string(ResidentGivenName(npc))+" · "+roles[person.role]+" · "+bond+"] "+
+        ResidentTaskNote(npc)+"\n"+
 		FacilityAddress(site)+" · "+DirectionTo(static_cast<float>(site.x),static_cast<float>(site.y))+"\n"+
 		std::string(report)+"\n[간판/전언] "+FacilitySignText(site)+" · [유형] "+FacilityTypeName(site)+
-		"\n[관계] "+std::to_string(person.relationship)+" · [개인 지식] "+std::to_string(person.personalKnowledge)+actions,npc);
+		"\n"+SocialSummary(npc,false)+"\n[개인 지식] "+std::to_string(person.personalKnowledge)+actions,npc);
 }
 
 void PrototypeWorld::BroadcastSignal()
@@ -2104,7 +2289,8 @@ void PrototypeWorld::DrawFacility(int index,float sx,float sy)
     const int model=ModularBuildings::ForFacility(site.type);
     m_Renderer->DrawBuildingModel(model,sx,sy,0,-1,
         {WorldContent::TilesToMetres(m_PlayerX-site.x),WorldContent::TilesToMetres(m_PlayerY-site.y),
-         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,true));
+         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,true),
+        m_Renderer->RegisterPick(Renderer::PickKind::Door,index,FindInteriorEntrance(false,index).model>=0));
     if(site.crateCount>0) {
         const auto access=WorldContent::FacilityAccessOffset(site.type);
         float x,y;
@@ -2196,6 +2382,11 @@ bool PrototypeWorld::TendPlayerCrop()
     const auto action=NextCropAction(plot);
     const auto rule=ResourceFor(site.type);
     if(action==CropAction::Wait) {SetDialogue("[개인 재배] "+CropPlotStatus(plot));return true;}
+    if(action==CropAction::Water && DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds).rain>=.5f) {
+        WaterCropPlot(plot,rule);
+        SetDialogue("[빗물 관수] 빗물을 밭으로 흘려보냈습니다. 식수는 그대로입니다. "+CropPlotStatus(plot));
+        return true;
+    }
     if(action==CropAction::Harvest) {
         if(120-ResourceLoad()<rule.amount+1) {
             SetDialogue("[수확] 작물과 종자를 함께 담을 배낭 공간이 필요합니다.");
@@ -2209,7 +2400,7 @@ bool PrototypeWorld::TendPlayerCrop()
         return true;
     }
     if(action==CropAction::Plant && !m_Resources[ItemArt::Seed]) {
-        if(site.seedCacheTaken) {SetDialogue("[파종] 배낭에 종자가 없습니다.");return true;}
+        if(site.seedCacheTaken) {SetDialogue("[파종] 종자가 없습니다. 작물 한 개에서 Ctrl+B로 종자를 골라낼 수 있습니다.");return true;}
         if(ResourceLoad()>=120) {SetDialogue("[종자 회수] 배낭이 가득 찼습니다.");return true;}
         site.seedCacheTaken=true;
         ++m_Resources[ItemArt::Seed];
@@ -2225,6 +2416,7 @@ bool PrototypeWorld::TendPlayerCrop()
     if(!m_Resources[water]) {SetDialogue("[개인 재배] 원수 또는 식수 1회분이 필요합니다.");return true;}
     if(action==CropAction::Plant) --m_Resources[ItemArt::Seed];
     --m_Resources[water];
+    if(water==ItemArt::Water) ++m_Resources[ItemArt::EmptyBottle];
     WaterCropPlot(plot,rule);
     SetDialogue((action==CropAction::Plant?"[파종] 종자 1개를 심고 물을 주었습니다. ":"[물 주기] 물 1회분을 사용했습니다. ")+
         CropPlotStatus(plot));
@@ -2232,111 +2424,71 @@ bool PrototypeWorld::TendPlayerCrop()
 }
 
 namespace {
-using SupplySet=std::array<int,4>;
-// Repeated entries make the primary product more common than incidental supplies.
+// The first slot is characteristic of the site. The others are drawn without
+// replacement; the renewable harvest model has a separate, stable slot (1).
+using SupplySet=std::array<int,6>;
 SupplySet RoomStock(int type) {
     using namespace ItemArt;
+    // Same order as FacilityCatalog. A room samples this list without replacement.
     static constexpr SupplySet stock[]={
-        {{Crop,Fiber,Wood,Water}}, {{Fiber,Crop,Water,Record}},
-        {{Ration,Water,Fiber,Crop}}, {{Crop,Fish,Water,Fiber}},
-        {{Wood,BuildingMaterial,Scrap,Ration}}, {{MedicalSupplies,Herb,MedicalSupplies,Medkit}},
-        {{Record,Record,Electronics,Fiber}}, {{Crop,Herb,Crop,Fiber}},
-        {{Ration,Crop,Fiber,Water}}, {{Ration,Fish,Crop,Ration}},
-        {{RawWater,Fiber,Water,RawWater}}, {{Fiber,Fiber,MachinePart,Fiber}},
-        {{Fuel,MachinePart,Scrap,Record}}, {{Water,Ration,MedicalSupplies,Fiber}},
-        {{Record,Record,Fiber,Electronics}}, {{Record,Electronics,Record,Cell}},
-        {{Record,Record,Record,Electronics}}, {{Record,Cell,Electronics,MedicalSupplies}},
-        {{MedicalSupplies,Water,MachinePart,Fiber}}, {{Ration,Water,Fiber,MachinePart}},
-        {{MachinePart,Scrap,Wood,MachinePart}}, {{Stone,Ore,Stone,Scrap}},
-        {{Scrap,Fiber,Scrap,Electronics}}, {{Ore,Scrap,MachinePart,Ore}},
-        {{Clay,BuildingMaterial,Ore,Stone}}, {{BuildingMaterial,Wood,Stone,BuildingMaterial}},
-        {{MachinePart,Electronics,MachinePart,Scrap}}, {{MachinePart,BuildingMaterial,Scrap,Fuel}},
-        {{Electronics,Cell,Electronics,MachinePart}}, {{Electronics,Record,Cell,Electronics}},
-        {{MedicalSupplies,Herb,Herb,Record}}, {{Electronics,Record,Electronics,Cell}},
-        {{MachinePart,Record,Scrap,Electronics}}, {{Ore,Clay,Record,BuildingMaterial}},
-        {{Herb,Record,RawWater,Crop}}, {{Cell,Fuel,MachinePart,Electronics}},
-        {{RawWater,Water,MachinePart,RawWater}}, {{Electronics,Record,Cell,Electronics}},
-        {{Electronics,Cell,Record,Electronics}}, {{Record,Electronics,Cell,Fiber}}
+        {{Ration,CleanCloth,Jacket,Pot,EmptyBottle,Battery}}, // DetachedResidence
+        {{Fiber,Thread,Needle,Boots,Flashlight,Carrot}}, // SharedResidence
+        {{Ration,Water,Battery,Flashlight,CleanCloth,Pot}}, // DailySupplyShop
+        {{Crop,Potato,Carrot,Water,Grain,Pot}}, // TradeMarket
+        {{Wood,BuildingMaterial,Scrap,Ration,Fiber,Water}}, // CommonStorage
+        {{Medkit,Herb,Bandage,CleanCloth,Needle,Water}}, // HealthCenter
+        {{Electronics,Record,Fiber,Cell,Water,Ration}}, // EducationArchive
+        {{Herb,Grain,Potato,Carrot,Fiber,RawWater}}, // CropProduction
+        {{Ration,Crop,Grain,Water,Potato,Carrot}}, // LivestockFood
+        {{Ration,Flour,Bread,Pot,Fish,Grain}}, // FoodProcessing
+        {{Water,CleanCloth,EmptyBottle,Workwear,Boots,RawWater}}, // PublicWash
+        {{Record,Needle,Thread,CleanCloth,Workwear,Jacket}}, // TextileWorkshop
+        {{MachinePart,Fuel,Scrap,Record,Water,Cell}}, // TransitTerminal
+        {{Water,Ration,MedicalSupplies,Fiber,Record,Cell}}, // PublicShelter
+        {{Electronics,Record,Fiber,Water,Ration,Cell}}, // CityAdministrationHall
+        {{Cell,Electronics,Record,Fiber,Water,Ration}}, // CentralGovernmentOffice
+        {{Electronics,Record,Cell,Water,Fiber,Wood}}, // NationalArchive
+        {{Record,Cell,Electronics,MedicalSupplies,Water,Ration}}, // PoliceStation
+        {{MedicalSupplies,Bandage,Flashlight,Battery,Boots,Water}}, // FireRescueStation
+        {{Ration,Water,Fiber,MachinePart,Record,Cell}}, // PeacetimeGarrison
+        {{MachinePart,Scrap,Wire,Electronics,Workwear,Cell}}, // FabricationRepairWorkshop
+        {{Stone,Ore,BuildingMaterial,Scrap,Fuel,MachinePart}}, // MineralExtractionSorting
+        {{Fiber,Wood,Scrap,Electronics,Stone,BuildingMaterial}}, // WasteResourceRecovery
+        {{Ore,Scrap,MachinePart,Stone,Fuel,Record}}, // MetalRefiningAlloyPlant
+        {{BuildingMaterial,Clay,Ore,Stone,Record,MachinePart}}, // AdvancedMaterialsPlant
+        {{BuildingMaterial,Wood,Stone,Clay,MachinePart,Scrap}}, // ConstructionComponentsFactory
+        {{MachinePart,Electronics,BuildingMaterial,Scrap,Record,Cell}}, // PrecisionPartsWorks
+        {{MachinePart,BuildingMaterial,Scrap,Fuel,Cell,Electronics}}, // CivilAssemblyWorks
+        {{Cell,Electronics,Wire,Glass,Flashlight,Battery}}, // ElectronicsOpticalWorks
+        {{Electronics,Record,Cell,MachinePart,Scrap,BuildingMaterial}}, // MicrofabricationFactory
+        {{Herb,Fiber,Water,Medkit,Record,Electronics}}, // BiomaterialsPharmaFactory
+        {{Record,Electronics,Cell,MachinePart,Fiber,Scrap}}, // InformationElectronicsInstitute
+        {{MachinePart,Record,Scrap,Electronics,BuildingMaterial,Cell}}, // MechanicalAppliedPhysicsInstitute
+        {{Ore,Clay,Record,BuildingMaterial,MachinePart,Stone}}, // MaterialsNanotechnologyInstitute
+        {{Record,Herb,RawWater,Crop,Fiber,Water}}, // LifeEnvironmentInstitute
+        {{Fuel,Cell,Wire,Electronics,Battery,SpentBattery}}, // IntegratedPowerFacility
+        {{Water,RawWater,EmptyBottle,Glass,Boots,Scrap}}, // IntegratedWaterFacility
+        {{Record,Electronics,Cell,MachinePart,Scrap,Fiber}}, // TelecomExchangeControlStation
+        {{Cell,Electronics,Record,Scrap,MachinePart,BuildingMaterial}}, // ComputeDataCenter
+        {{Record,Electronics,Cell,Fiber,Scrap,MachinePart}}, // PublicBroadcastWarningStation
     };
     static_assert(sizeof(stock)/sizeof(*stock)==int(WorldContent::FacilityType::Count),"Supply coverage");
     return stock[type];
 }
+
+int SupplySurface(int type,int item) {
+    using T=WorldContent::FacilityType;
+    using namespace SupplyMesh;
+    if(item==ItemArt::Medkit || item==ItemArt::MedicalSupplies || T(type)==T::HealthCenter ||
+       T(type)==T::BiomaterialsPharmaFactory) return Clinic;
+    if(item==ItemArt::Record) return Desk;
+    if(T(type)==T::DetachedResidence || T(type)==T::SharedResidence) return Desk;
+    if(T(type)>=T::FabricationRepairWorkshop || T(type)==T::TextileWorkshop) return Workbench;
+    if(T(type)==T::DailySupplyShop || T(type)==T::TradeMarket ||
+       (T(type)>=T::CommonStorage && T(type)<=T::FoodProcessing && T(type)!=T::EducationArchive)) return Counter;
+    return Desk;
 }
 
-int PrototypeWorld::SupplyKey() const
-{
-    const int site=HomeAddress(m_Interior);
-    if(site<0 || m_PlayerFloor<0 || m_PlayerFloor>16 || IsPlayersHome(site) || HomeResident(site)>=0) return -1;
-    return site*17+m_PlayerFloor;
-}
-
-const std::vector<PrototypeWorld::RoomSupply>& PrototypeWorld::RoomSupplies() const
-{
-    const int key=SupplyKey();
-    if(key==m_SupplyCacheKey) return m_SupplyCache;
-    m_SupplyCacheKey=key;
-    auto& result=m_SupplyCache;
-    result.clear();
-    if(key<0) return result;
-    const auto* layout=BuildingInterior::Get(m_Interior.model);
-    const auto* model=ModularBuildings::Get(m_Interior.model);
-    if(!layout || !model) return result;
-    const int type=m_Interior.facility?m_Facilities[m_Interior.index].type:m_Buildings[m_Interior.index].appearance;
-    const auto stock=RoomStock(type);
-    const auto rule=ResourceFor(type);
-    unsigned seed=m_WorldSeed^(unsigned(key+1)*2654435761u);
-    auto fraction=[&] {seed=1664525u*seed+1013904223u;return float(seed>>8)/16777216.f;};
-    // Spread pickups across separate slabs before filling the larger rooms.
-    for(int pass=0;pass<12;++pass) for(const auto& part:model->parts) {
-        if(part.role!=ModularBuildings::Floor || part.visualOnly || part.roofAttached || part.name.find("walkway_")==0 ||
-            (std::max)(0,part.floor)!=m_PlayerFloor) continue;
-        const auto a=part.bounds.minimum,b=part.bounds.maximum;
-        if(b.x-a.x<.8f || b.y-a.y<.8f) continue;
-        for(int attempt=0;attempt<24;++attempt) {
-            float x=a.x+.4f+fraction()*(b.x-a.x-.8f);
-            float y=a.y+.4f+fraction()*(b.y-a.y-.8f);
-            if(result.size()%3==1 && attempt<6) {
-                if(attempt%2) x=attempt%4==1?a.x+.72f:b.x-.72f;
-                else y=attempt%4==0?a.y+.72f:b.y-.72f;
-            }
-            CameraProjection::Point p{x,y,b.z};
-            if(!layout->IsFlatInteriorSpot(p,m_PlayerFloor)) continue;
-            bool clear=true;
-            for(const auto& other:result)
-                if(std::hypot(x-other.feet.x,y-other.feet.y)<1.65f) clear=false;
-            if(!clear) continue;
-            const auto offset=ModularBuildings::Rotate(p,m_Interior.facingX,m_Interior.facingY);
-            const int slot=result.empty()?0:int(fraction()*4);
-            result.push_back({p,m_Interior.x+WorldContent::MetresToTiles(offset.x),
-                m_Interior.y+WorldContent::MetresToTiles(offset.y),stock[slot]});
-            // Leave the entrance lane, stairs and narrow rooms free of furniture.
-            if(result.size()%3!=2 && std::abs(x-layout->entry.x)>1.6f) {
-                bool spacious=true;
-                for(float dx:{-1.1f,0.f,1.1f}) for(float dy:{-.95f,0.f,.95f})
-                    if(!layout->IsFlatInteriorSpot({x+dx,y+dy,p.z},m_PlayerFloor)) spacious=false;
-                if(spacious) {
-                    using T=WorldContent::FacilityType;
-                    const T purpose=T(type);
-                    result.back().fixture=purpose==T::HealthCenter || purpose==T::BiomaterialsPharmaFactory?
-                        SupplyMesh::Clinic:purpose==T::DailySupplyShop || purpose==T::TradeMarket ||
-                        (purpose>=T::CommonStorage && purpose<=T::FoodProcessing && purpose!=T::EducationArchive)?
-                        SupplyMesh::Counter:purpose>=T::FabricationRepairWorkshop || purpose==T::TextileWorkshop?
-                        SupplyMesh::Workbench:SupplyMesh::Desk;
-                }
-            }
-            // Reserve one ground-floor model for the existing renewable stock.
-            if(result.size()==2 && m_PlayerFloor==0 && rule.item>=0 && rule.stock>0) {
-                result.back().item=rule.item;
-                result.back().harvest=true;
-            }
-            if(result.size()==12) return result;
-            break;
-        }
-    }
-    return result;
-}
-
-namespace {
 std::array<int,6> DecorPalette(int type)
 {
     using T=WorldContent::FacilityType;
@@ -2352,9 +2504,13 @@ std::array<int,6> DecorPalette(int type)
         return {{Books,Books,ReadingTable,Terminal,Books,ReadingTable}};
     case T::PublicShelter: case T::PeacetimeGarrison:
         return {{Bed,Bed,Freight,Seats,Shelves,Bed}};
-    case T::TransitTerminal: case T::PublicWash:
+    case T::PublicWash:
+        return {{WashBasin,LockerBank,WashBasin,Seats,LockerBank,WashBasin}};
+    case T::FoodProcessing:
+        return {{Kitchen,Freight,Shelves,Kitchen,Freight,Kitchen}};
+    case T::TransitTerminal:
         return {{Seats,Seats,Planter,Register,Planter,Seats}};
-    case T::CommonStorage: case T::FoodProcessing: case T::CropProduction: case T::LivestockFood:
+    case T::CommonStorage: case T::CropProduction: case T::LivestockFood:
         return {{Freight,Shelves,Freight,Freight,Register,Shelves}};
     case T::CityAdministrationHall: case T::CentralGovernmentOffice: case T::PoliceStation:
     case T::InformationElectronicsInstitute: case T::TelecomExchangeControlStation:
@@ -2366,19 +2522,57 @@ std::array<int,6> DecorPalette(int type)
 }
 }
 
+int PrototypeWorld::RoomKey() const
+{
+    const int site=HomeAddress(m_Interior);
+    if(site<0 || m_PlayerFloor<0 || m_PlayerFloor>16) return -1;
+    return site*17+m_PlayerFloor;
+}
+
+int PrototypeWorld::SupplyKey() const
+{
+    const int key=RoomKey();
+    if(key<0 || IsPlayersHome(key/17) || HomeResident(key/17)>=0) return -1;
+    return key;
+}
+
+const std::vector<PrototypeWorld::RoomSupply>& PrototypeWorld::RoomSupplies() const
+{
+    PrepareRoom();
+    return m_SupplyCache;
+}
+
 const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() const
 {
-    const int key=SupplyKey();
-    if(key==m_DecorKey) return m_Decor;
-    m_DecorKey=key;
+    PrepareRoom();
+    return m_Decor;
+}
+
+void PrototypeWorld::PrepareRoom() const
+{
+    const int key=RoomKey();
+    // A private address still has furniture even though its possessions cannot be looted.
+    const bool occupied=key>=0 && SupplyKey()<0;
+    const int cacheKey=occupied?key+0x10000000:key;
+    if(cacheKey==m_DecorKey) return;
+    m_DecorKey=cacheKey;
+    m_ProductionDesk=-1;
     m_Decor.clear();
-    if(key<0) return m_Decor;
+    auto& supplies=m_SupplyCache;
+    supplies.clear();
+    if(key<0) return;
     const auto* layout=BuildingInterior::Get(m_Interior.model);
     const auto* model=ModularBuildings::Get(m_Interior.model);
-    if(!layout || !model) return m_Decor;
-    const auto& supplies=RoomSupplies();
-    const auto palette=DecorPalette(m_Interior.facility?m_Facilities[m_Interior.index].type:m_Buildings[m_Interior.index].appearance);
-    // Keep the furniture independent of the player's pickup mask and random sequence.
+    if(!layout || !model) return;
+    using T=WorldContent::FacilityType;
+    const int type=m_Interior.facility?m_Facilities[m_Interior.index].type:m_Buildings[m_Interior.index].appearance;
+    const bool home=T(type)==T::DetachedResidence || T(type)==T::SharedResidence;
+    const auto palette=DecorPalette(type);
+    unsigned seed=WorldContent::UrbanHash(m_WorldSeed^unsigned(key+1)*2654435761u);
+    auto draw=[&](unsigned bound) {
+        seed=1664525u*seed+1013904223u;
+        return (seed>>8)%bound;
+    };
     const bool turned=m_Interior.facingX!=0;
     const float stepX=turned?1.95f:2.96f,stepY=turned?2.96f:1.95f;
     using namespace SupplyMesh;
@@ -2388,6 +2582,13 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
     // Occupancy is computed from the complete set of supplies, even after pickup.
     const auto fits=[&](CameraProjection::Point p,float wx,float wy,float w,float d) {
         const float hx=turned?d:w,hy=turned?w:d;
+        if(!StarterObjectsClear(p.x,p.y,hx,hy)) return false;
+        if(T(type)==T::DetachedResidence) {
+            // Keep the stairs, their landing and the path to the front door open.
+            if(std::abs(p.x-.60f)<hx+.75f) return false;
+            if(m_PlayerFloor==0 && p.x+hx>0 && p.x-hx<layout->entry.x &&
+               std::abs(p.y+2.02f)<hy+.62f) return false;
+        }
         if(std::abs(p.x-layout->entry.x)<hx+.66f && std::abs(p.y-layout->entry.y)<4.f) return false;
         for(const auto& s:supplies) {
             const float dx=std::abs(s.feet.x-p.x),dy=std::abs(s.feet.y-p.y);
@@ -2401,12 +2602,128 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
             if(!layout->IsFlatInteriorSpot({p.x+i*(hx+.31f)*.5f,p.y+j*(hy+.31f)*.5f,p.z},m_PlayerFloor)) return false;
         return true;
     };
+    auto worldPoint=[&](CameraProjection::Point p) {
+        const auto offset=ModularBuildings::Rotate(p,m_Interior.facingX,m_Interior.facingY);
+        return CameraProjection::Point{m_Interior.x+WorldContent::MetresToTiles(offset.x),
+            m_Interior.y+WorldContent::MetresToTiles(offset.y),p.z};
+    };
+    auto slab=[&](const ModularBuildings::Part& part) {
+        return part.role==ModularBuildings::Floor && !part.visualOnly && !part.roofAttached &&
+            part.name.find("walkway_")!=0 && (std::max)(0,part.floor)==m_PlayerFloor;
+    };
+    if(StarterItemsVisible()) {
+        for(int i=0;i<4;++i) {
+            const auto& left=m_Loot[i*2];
+            const auto& right=m_Loot[i*2+1];
+            m_Decor.push_back({(left.worldX+right.worldX)*.5f,left.worldY,m_StarterElevation,.81f,.365f,Pantry+i});
+        }
+    }
+    if(!m_PlayerFloor && (T(type)==T::FabricationRepairWorkshop || WorkshopCityAt(key/17)>=0)) {
+        const auto p=WorkshopBench(m_Interior.model);
+        const auto at=worldPoint(p);
+        if(layout->IsFlatInteriorSpot(p,0)) {
+            if(WorkshopCityAt(key/17)>=0) m_ProductionDesk=int(m_Decor.size());
+            m_Decor.push_back({at.x,at.y,p.z,.97f,.44f,ToolDesk});
+        }
+    }
+    if(m_PlayerFloor==0 && m_CisternSite>=0 && HomeAddress(m_Interior)==m_CisternSite) {
+        bool installed=false;
+        for(const auto& part:model->parts) {
+            if(!slab(part)) continue;
+            const auto a=part.bounds.minimum,b=part.bounds.maximum;
+            for(float y=b.y-1.2f;y>a.y+1.f && !installed;y-=.5f)
+            for(float x=a.x+1.f;x<b.x-1.f && !installed;x+=.5f) {
+                const CameraProjection::Point p{x,y,b.z};
+                const auto at=worldPoint(p);
+                if(!fits(p,at.x,at.y,.62f,.86f)) continue;
+                m_Decor.push_back({at.x,at.y,p.z,.62f,.86f,Cistern});
+                installed=true;
+            }
+            if(installed) break;
+        }
+    }
+    // The house perimeter is fitted before loot. Prioritize a bed even when the
+    // address has no owner, and leave room beside it to stand and interact.
+    if(home) {
+        const auto style=draw(Styles);
+        for(int asset:{HomeBed,Kitchen,Wardrobe,WashBasin,Sofa,ReadingTable}) {
+            if(m_PlayerFloor>0 && (asset==Kitchen || asset==WashBasin)) continue;
+            const int id=asset+int((style+draw(2))%Styles)*StyleSize;
+            const auto& bounds=SupplyMesh::asset(id).bounds;
+            const float w=(std::max)(-bounds.minimum.x,bounds.maximum.x);
+            const float d=(std::max)(-bounds.minimum.y,bounds.maximum.y);
+            const float hx=turned?d:w,hy=turned?w:d;
+            const bool farSide=asset==HomeBed || asset==Wardrobe;
+            const bool right=asset==Kitchen || asset==Sofa;
+            bool placed=false;
+            for(const auto& part:model->parts) {
+                if(!slab(part)) continue;
+                const auto a=part.bounds.minimum,b=part.bounds.maximum;
+                if(b.x-a.x<.9f || b.y-a.y<.9f) continue;
+                const float marginX=(std::min)(hx+.80f,(b.x-a.x)*.5f);
+                const float marginY=(std::min)(hy+.80f,(b.y-a.y)*.5f);
+                for(float dy=marginY;!placed && dy<=b.y-a.y-marginY+.001f;dy+=.48f)
+                for(float dx=marginX;!placed && dx<=b.x-a.x-marginX+.001f;dx+=.48f) {
+                    const CameraProjection::Point p{right?b.x-dx:a.x+dx,farSide?b.y-dy:a.y+dy,b.z};
+                    const auto at=worldPoint(p);
+                    if(!fits(p,at.x,at.y,w,d)) continue;
+                    m_Decor.push_back({at.x,at.y,p.z,w,d,id});
+                    placed=true;
+                }
+                if(placed) break;
+            }
+        }
+    }
+    if(!occupied) {
+        const auto rule=ResourceFor(type);
+        const bool harvest=m_PlayerFloor==0 && rule.item>=0 && rule.stock>0;
+        auto stock=RoomStock(type);
+        // Vacant households need not all have the same first pantry item.
+        if(home) std::swap(stock[0],stock[draw(unsigned(stock.size()))]);
+        // Keep a signature find and shuffle the other distinct products.
+        for(unsigned i=unsigned(stock.size()-1);i>1;--i) std::swap(stock[i],stock[1+draw(i)]);
+        size_t next=0;
+        auto nextItem=[&]() {
+            if(harvest && supplies.size()==1) return rule.item;
+            while(next<stock.size() && harvest && stock[next]==rule.item) ++next;
+            return next==stock.size()?-1:stock[next++];
+        };
+        const unsigned target=home?2+draw(2):3+draw(4);
+        // Select only reachable display surfaces. A smaller room can contain fewer
+        // finds. Empty tables still stand after an item has been collected.
+        int item=nextItem();
+        for(int pass=0;pass<3 && item>=0;++pass) for(const auto& part:model->parts) {
+            if(item<0 || !slab(part)) continue;
+            const auto a=part.bounds.minimum,b=part.bounds.maximum;
+            if(b.x-a.x<.9f || b.y-a.y<.9f) continue;
+            const bool loose=pass==2 && supplies.size()<(harvest?2u:1u);
+            if(pass==2 && !loose) break;
+            const float w=loose?.42f:.63f,d=loose?.30f:.40f;
+            const float hx=turned?d:w,hy=turned?w:d;
+            for(int attempt=0;attempt<44 && item>=0;attempt++) {
+                const float u=.04f+.92f*(draw(1000)*.001f),v=.04f+.92f*(draw(1000)*.001f);
+                float x=a.x+u*(b.x-a.x),y=a.y+v*(b.y-a.y);
+                if(pass==0 && attempt<24) {
+                    if(attempt%2) x=attempt%4==1?a.x+hx+.83f:b.x-hx-.83f;
+                    else y=attempt%4==0?a.y+hy+.83f:b.y-hy-.83f;
+                }
+                if(b.x-a.x>12.f && std::abs(x-layout->entry.x)<hx+.67f) continue;
+                if(b.y-a.y>14.f && std::abs(y-(a.y+b.y)*.5f)<hy+.70f) continue;
+                const CameraProjection::Point p{x,y,b.z};
+                const auto at=worldPoint(p);
+                if(!layout->IsFlatInteriorSpot(p,m_PlayerFloor) || !fits(p,at.x,at.y,w,d)) continue;
+                supplies.push_back({p,at.x,at.y,item,harvest && supplies.size()==1,
+                    loose?-1:SupplySurface(type,item)});
+                item=supplies.size()>=target?-1:nextItem();
+                if(pass==0) break;
+            }
+        }
+    }
     for(int pass=0;pass<3;++pass) {
         const bool compact=pass==2;
         const float w=compact?.37f:1.04f,d=compact?.39f:.50f;
         for(const auto& part:model->parts) {
-            if(part.role!=ModularBuildings::Floor || part.visualOnly || part.roofAttached || part.name.find("walkway_")==0 ||
-                (std::max)(0,part.floor)!=m_PlayerFloor) continue;
+            if(!slab(part)) continue;
             const auto a=part.bounds.minimum,b=part.bounds.maximum;
             if(b.x-a.x<1.4f || b.y-a.y<1.4f) continue;
             const int cols=(std::max)(1,int((b.x-a.x)/(pass?.58f:stepX)));
@@ -2431,7 +2748,11 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
                 const float wy=m_Interior.y+WorldContent::MetresToTiles(offset.y);
                 if(!fits(p,wx,wy,w,d)) continue;
                 const int lane=turned?col:row;
-                int asset=palette[(lane+phase)%palette.size()];
+                const unsigned bay=unsigned((turned?row:col)/3);
+                const unsigned variation=WorldContent::UrbanHash(phase+bay*71u+lane*13u);
+                if(!home && ((b.x-a.x)*(b.y-a.y)>300.f) &&
+                   (variation%6==0 || (compact && variation%3!=0))) continue;
+                int asset=palette[(lane+phase+bay)%palette.size()];
                 const float u=(x-a.x)/(b.x-a.x),v=(y-a.y)/(b.y-a.y);
                 // Group the public area by the entrance, with beds or stacks farther in.
                 if(accent==WardCart) {
@@ -2443,7 +2764,14 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
                 } else if(palette[0]==Register) {
                     asset=v<.25f?Register:u<.8f?Shelves:Freight;
                 }
-                if(m_Decor.empty()) asset=palette[0];
+                if(home) {
+                    // One furnished household, not a repeating showroom.
+                    const int detail[]={Books,Terminal,Planter,SideTable,FileDrawers};
+                    asset=detail[(m_Decor.size()+phase)%5];
+                    if(m_Decor.size()>=8 && !compact) continue;
+                    if(m_Decor.size()>=16) break;
+                }
+                if(m_Decor.empty() && !home) asset=palette[0];
                 if(compact) {
                     const unsigned variant=(col*7u+row*11u+phase)%9;
                     asset=variant<2?Planter:accent;
@@ -2453,6 +2781,12 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
                         else if(accent==SideTable) asset=FileDrawers;
                     }
                 }
+                if(home && compact && std::hypot(x-layout->entry.x,y-layout->entry.y)<2.8f) asset=ShoeRack;
+                if(home && asset==SideTable) {
+                    int lamps=0;
+                    for(const auto& f:m_Decor) if(kind(f.asset)==SideTable) ++lamps;
+                    if(lamps>=2) asset=(row+col)%2?FileDrawers:Planter;
+                }
                 const unsigned wear=WorldContent::UrbanHash(m_WorldSeed^unsigned(key)*2654435761u^
                     unsigned(cell+1)*15731u^unsigned(pass)*1013u);
                 asset+=int(wear%Styles)*StyleSize;
@@ -2461,7 +2795,7 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
                 const float depth=(std::max)(d,(std::max)(-bounds.minimum.y,bounds.maximum.y));
                 if((width>w || depth>d) && !fits(p,wx,wy,width,depth)) continue;
                 m_Decor.push_back({wx,wy,b.z,width,depth,asset});
-                if((wear>>8)%4==0) {
+                if(!occupied && (wear>>8)%4==0) {
                     auto& group=m_Decor.back();
                     const float dx=((wear>>15)%101*.01f-.5f)*width;
                     const float dy=(wear&128?1.f:-1.f)*(depth+.43f);
@@ -2476,7 +2810,164 @@ const std::vector<PrototypeWorld::RoomDecor>& PrototypeWorld::RoomDecorations() 
             }
         }
     }
-    return m_Decor;
+}
+
+bool PrototypeWorld::CanReachFurniture(int index,float range) const
+{
+    const auto& decor=RoomDecorations();
+    if(index<0 || index>=int(decor.size()) || m_Interior.model<0) return false;
+    const auto& item=decor[index];
+    if(std::abs(m_PlayerElevation-item.z)>.30f) return false;
+    const float dx=WorldContent::TilesToMetres(m_PlayerX-item.x);
+    const float dy=WorldContent::TilesToMetres(m_PlayerY-item.y);
+    const float ex=(std::max)(-item.w,(std::min)(item.w,dx));
+    const float ey=(std::max)(-item.d,(std::min)(item.d,dy));
+    if(std::hypot(dx-ex,dy-ey)>range) return false;
+    const auto* layout=BuildingInterior::Get(m_Interior.model);
+    if(!layout) return false;
+    const auto door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const auto from=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
+    const auto to=InteriorLocalPosition(m_Interior,item.x+WorldContent::MetresToTiles(ex),
+        item.y+WorldContent::MetresToTiles(ey),item.z);
+    for(int n=0;n<=16;++n) {
+        const float t=n/16.f;
+        if(layout->BlocksConversation({from.x+t*(to.x-from.x),from.y+t*(to.y-from.y),
+            from.z+t*(to.z-from.z)},door)) return false;
+    }
+    return true;
+}
+
+int PrototypeWorld::NearbyRestFurniture() const
+{
+    if(m_Interior.model<0) return -1;
+    const auto& decor=RoomDecorations();
+    float best=1.51f;
+    int nearest=-1;
+    for(int i=0;i<int(decor.size());++i) {
+        const auto& d=decor[i];
+        if(!SupplyMesh::isRest(d.asset)) continue;
+        const float dx=(std::max)(0.f,std::abs(WorldContent::TilesToMetres(m_PlayerX-d.x))-d.w);
+        const float dy=(std::max)(0.f,std::abs(WorldContent::TilesToMetres(m_PlayerY-d.y))-d.d);
+        const float dist=std::hypot(dx,dy);
+        if(dist<best && CanReachFurniture(i,1.5f)) {
+            nearest=i;
+            best=dist;
+        }
+    }
+    return nearest;
+}
+
+bool PrototypeWorld::FindBedApproach(CameraProjection::Point& localFeet) const
+{
+    if(m_Interior.model<0) return false;
+    const auto* layout=BuildingInterior::Get(m_Interior.model);
+    if(!layout) return false;
+    const auto& decor=RoomDecorations();
+    for(const auto& bed:decor) {
+        const int asset=SupplyMesh::kind(bed.asset);
+        if(asset!=SupplyMesh::HomeBed && asset!=SupplyMesh::Bed) continue;
+        for(int side:{0,1,2,3}) for(float along:{0.f,.55f,-.55f}) {
+            const float sign=side%2?1.f:-1.f;
+            const float x=bed.x+WorldContent::MetresToTiles(side<2?along*bed.w:sign*(bed.w+.40f));
+            const float y=bed.y+WorldContent::MetresToTiles(side<2?sign*(bed.d+.40f):along*bed.d);
+            const auto local=InteriorLocalPosition(m_Interior,x,y,bed.z);
+            if(!layout->IsFlatInteriorSpot(local,m_PlayerFloor)) continue;
+            bool clear=true;
+            for(const auto& d:decor)
+                if(std::abs(WorldContent::TilesToMetres(x-d.x))<d.w+.22f &&
+                   std::abs(WorldContent::TilesToMetres(y-d.y))<d.d+.22f) clear=false;
+            for(const auto& s:RoomSupplies())
+                if(s.fixture>=0 && std::abs(WorldContent::TilesToMetres(x-s.x))<.85f &&
+                   std::abs(WorldContent::TilesToMetres(y-s.y))<.62f) clear=false;
+            if(!clear) continue;
+            localFeet=local;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PrototypeWorld::CanShareFurniture(int address) const
+{
+    if(address<0) return false;
+    const int owner=HomeResident(address);
+    if(owner<0 || IsPlayersHome(address)) return true;
+    const auto& host=m_Residents[owner];
+    return m_GuestEntered && m_GuestHome==address && HomeAddress(host.interior)==address &&
+        CanHost(host) && host.relationship>=0 && TrustedForPrivacy(host);
+}
+
+void PrototypeWorld::WashAtBasin(int address)
+{
+    if(m_Contamination<1.f) {SetDialogue("[세면] 이미 깨끗합니다.");return;}
+    if(m_Bleeding) {SetDialogue("[세면] 먼저 지혈하세요.");return;}
+    auto site=GetWorkSite(address);
+    const auto rule=ResourceFor(site.type);
+    const bool publicWater=site.type==TypeId(FacilityType::PublicWash) &&
+        rule.item==ItemArt::RawWater && AvailableHarvest(site.stock,rule)>0;
+    if(!publicWater && !RequireBackpack()) return;
+    if(publicWater) TakeHarvest(site.stock,rule,1);
+    else if(m_Resources[ItemArt::Water]>0) {
+        --m_Resources[ItemArt::Water];
+        ++m_Resources[ItemArt::EmptyBottle];
+    } else {SetDialogue("[세면] 정수된 물 1개가 필요합니다. 공공위생시설에서는 남은 물을 쓸 수 있습니다.");return;}
+    const float cleaned=fminf(m_Contamination,publicWater?55.f:38.f);
+    m_Contamination-=cleaned;
+    m_Stress=fmaxf(0.f,m_Stress-cleaned*.2f);
+    SetDialogue(std::string("[세면] ")+(publicWater?"공공위생시설 물":"정수된 물")+" 1회 사용 · 위생 "+
+        std::to_string(int(100.f-m_Contamination))+" · 스트레스 "+std::to_string(int(m_Stress)));
+}
+
+void PrototypeWorld::InteractFurniture(int index)
+{
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy() || m_BagOpen) return;
+    const auto& decor=RoomDecorations();
+    if(index<0 || index>=int(decor.size())) return;
+    const int kind=SupplyMesh::kind(decor[index].asset);
+    const bool work=kind==SupplyMesh::ToolDesk || kind==SupplyMesh::ToolRack;
+    if(!CanReachFurniture(index,work?1.8f:1.5f)) {
+        SetDialogue("[실내] 가구 앞까지 다가가세요.");
+        return;
+    }
+    if(kind==SupplyMesh::Cistern) {
+        if(NearWaterPoint()) {m_WaterInspected=true;Pickup();}
+        return;
+    }
+    if(SupplyMesh::isRest(kind)) { ToggleSleep(index); return; }
+    const int address=HomeAddress(m_Interior);
+    if(!CanShareFurniture(address)) {
+        SetDialogue("[개인 주거] 주인의 허락이 필요합니다.");
+        return;
+    }
+    if(kind==SupplyMesh::Wardrobe || kind==SupplyMesh::LockerBank ||
+       kind==SupplyMesh::FileDrawers || kind==SupplyMesh::Cartons) {
+        const int owner=HomeResident(address);
+        if(owner>=0 && !IsPlayersHome(address)) RequestGuestStorage(owner);
+        else if(IsPlayersHome(address) && kind==SupplyMesh::Wardrobe) OpenWardrobe();
+        else if(InventoryLockerSite()==address && (IsPlayersHome(address) ||
+            GetWorkSite(address).type==TypeId(FacilityType::CommonStorage) ||
+            GetWorkSite(address).type==TypeId(FacilityType::FabricationRepairWorkshop) ||
+            WorkshopCityAt(address)>=0)) ShowResources();
+        else if(IsPlayersHome(address)) SetDialogue("[보관] "+HomeSpotDirections(HomeUse::Storage));
+        else SetDialogue("[수납] 사용할 수 있는 개인 보관함이 아닙니다.");
+    } else if(kind==SupplyMesh::WashBasin) WashAtBasin(address);
+    else if(work || kind==SupplyMesh::Kitchen) {
+        m_CraftPage=work?1:4;
+        OpenCrafting();
+    } else if(kind==SupplyMesh::ShoeRack) OpenWardrobe();
+    else if(kind==SupplyMesh::Seats || kind==SupplyMesh::Books || kind==SupplyMesh::ReadingTable) {
+        const bool reading=kind!=SupplyMesh::Seats;
+        if(m_Stress<1.f || m_WorldSeconds<m_RecreationReady) {
+            if(reading && HomeResident(address)<0 && !IsPlayersHome(address)) InspectFacility();
+            else SetDialogue("지금은 충분히 쉬었습니다.");
+            return;
+        }
+        m_Stress=fmaxf(0.f,m_Stress-(reading?12.f:8.f));
+        m_RecreationReady=m_WorldSeconds+DayLighting::SecondsPerHour;
+        SetDialogue(std::string(reading?"[독서] 책을 읽으며 마음을 가라앉혔습니다.":"[휴식] 잠시 앉아 숨을 돌렸습니다.")+
+            " 스트레스 "+std::to_string(int(m_Stress)));
+    } else if(kind==SupplyMesh::Terminal) InspectFacility();
+    else SetDialogue("[실내] 살펴볼 물품이 없습니다.");
 }
 
 unsigned PrototypeWorld::TakenSupplies() const
@@ -2493,7 +2984,17 @@ unsigned PrototypeWorld::TakenSupplies() const
     return mask;
 }
 
-int PrototypeWorld::NearbySupply() const
+bool PrototypeWorld::CanClickSupply(int index) const
+{
+    const auto& items=RoomSupplies();
+    if(index<0 || index>=int(items.size()) || !CanUseBackpack()) return false;
+    const auto& item=items[index];
+    const float reach=item.fixture>=0?1.5f:1.3f;
+    return WorldContent::TilesToMetres(std::hypot(item.x-m_PlayerX,item.y-m_PlayerY))<=reach &&
+        NearbySupply(index)==index;
+}
+
+int PrototypeWorld::NearbySupply(int requested) const
 {
     const auto& items=RoomSupplies();
     if(items.empty()) return -1;
@@ -2501,10 +3002,10 @@ int PrototypeWorld::NearbySupply() const
     const auto from=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
     const auto* layout=BuildingInterior::Get(m_Interior.model);
     const float door=DoorProgress(m_Interior.facility,m_Interior.index);
-    float best=1.45f;
+    float best=requested<0?1.45f:1.501f;
     int nearest=-1;
     for(int i=0;i<int(items.size());++i) {
-        if(taken&(1u<<i)) continue;
+        if((requested>=0 && i!=requested) || (taken&(1u<<i))) continue;
         const auto to=items[i].feet;
         const float dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z;
         const float distance=std::hypot(dx,dy);
@@ -2531,24 +3032,28 @@ std::string PrototypeWorld::SupplyStatus() const
 
 void PrototypeWorld::CollectSupply(int index)
 {
-    if(index<0 || index!=NearbySupply() || IsIncapacitated() || BackpackBusy() || m_Sleeping) return;
+    if(!RequireBackpack()) return;
+    if(index<0 || index!=NearbySupply(index) || IsIncapacitated() || BackpackBusy() || m_Sleeping) return;
     if(ResourceLoad()>=120) {SetDialogue("[배낭] 공간이 부족합니다. V로 물건을 보관하세요.");return;}
     if(RoomSupplies()[index].harvest) {
         if(!GetWorkSite(HomeAddress(m_Interior)).inspected) InspectFacility();
-        GatherResource();
+        GatherResource(index);
         return;
     }
     const int item=RoomSupplies()[index].item;
     ++m_Resources[item];
     m_TakenSupplies[SupplyKey()]|=1u<<index;
     m_Sounds.emit(GameSound::Cue::Pickup);
-    const char* name=item<ItemArt::Water?kResourceNames[item]:
-        item==ItemArt::Water?"정수된 물":item==ItemArt::Ration?"보존 식량":"의료 키트";
-    SetDialogue(std::string("[물품 회수] ")+name+" +1\n"+SupplyStatus());
+    const auto status=SupplyStatus();
+    wchar_t remaining[120]{};
+    MultiByteToWideChar(CP_UTF8,0,status.c_str(),-1,remaining,120);
+    SetDialogue(std::wstring(L"[물품 회수] ")+ItemArt::Name(item)+L" +1\n"+remaining);
+    m_FeedbackItem=item;
 }
 
-void PrototypeWorld::GatherResource()
+void PrototypeWorld::GatherResource(int requestedSupply)
 {
+    if(!RequireBackpack()) return;
     const int index=FindNearbyFacility();
     auto* parcel=m_Interior.model>=0 && !m_Interior.facility?&m_Buildings[m_Interior.index]:nullptr;
     if(!parcel && index<0) { SetDialogue("[채집] 건물에 들어가거나 시설 입구로 이동하세요. Q 조사 / B 배낭"); return; }
@@ -2556,7 +3061,7 @@ void PrototypeWorld::GatherResource()
         SetDialogue("[개인 주거] 이곳에는 주민이 살고 있습니다. 물건은 직접 만나 인계받으세요."); return;
     }
     if(m_Interior.model>=0 && !RoomSupplies().empty()) {
-        const int nearest=NearbySupply();
+        const int nearest=NearbySupply(requestedSupply);
         if(nearest<0) {SetDialogue(SupplyStatus());return;}
         if(!RoomSupplies()[nearest].harvest) {CollectSupply(nearest);return;}
     }
@@ -2564,6 +3069,7 @@ void PrototypeWorld::GatherResource()
     const auto rule=ResourceFor(parcel?parcel->appearance:m_Facilities[index].type);
     if(rule.item<0) { SetDialogue("[채집] 여기에는 회수 가능한 기본 자원이 없습니다. 채집장·적치장·텃밭을 찾아보세요."); return; }
     if(!(parcel?parcel->inspected:m_Facilities[index].inspected)) { SetDialogue("[채집] 먼저 Q로 입구와 자원의 상태를 조사하세요."); return; }
+    if(rule.tool && m_HasGatheringTool && !m_ToolUses) {SetDialogue("채굴 도구가 마모되었습니다. 작업대에서 고철 1개로 수리하세요. (B → 도구)");return;}
     if(rule.tool && !m_HasGatheringTool) { SetDialogue("[채굴] 기본 채굴 도구가 필요합니다. 목재 6개와 석재 6개를 모아 개인 작업대 또는 목공 작업장에서 T로 제작하세요."); return; }
     if(m_WorldSeconds<m_GatherReadyAt) return;
     const int available=AvailableHarvest(stock,rule);
@@ -2574,6 +3080,11 @@ void PrototypeWorld::GatherResource()
     if(m_Stamina<effort) { SetDialogue("[채집] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
     m_Resources[rule.item]+=amount;
     TakeHarvest(stock,rule,amount);
+    Gesture(rule.tool?3:4);
+    if(rule.tool) {
+        --m_ToolUses;
+        m_Contamination=fminf(100.f,m_Contamination+(m_Outfit==ItemArt::Workwear?1.f:2.f));
+    }
     m_Stamina-=effort;
     m_GatherReadyAt=m_WorldSeconds+1.f;
     SetDialogue("[채집 완료] "+std::string(kResourceNames[rule.item])+" +"+std::to_string(amount)+
@@ -2587,8 +3098,422 @@ int PrototypeWorld::WorkshopDistrict() const
     return m_LocalWorkshop>=0?m_Facilities[m_LocalWorkshop].district:m_Cities[m_StartCity].firstDistrict;
 }
 
+namespace {
+enum class CraftSite { Hand, Stove, Bench, WaterPoint };
+struct HouseholdRecipe {
+    int result, first, quantity, second=-1, third=-1, tool=-1;
+    CraftSite site=CraftSite::Hand;
+    int seconds=2;
+};
+constexpr HouseholdRecipe recipes[]={
+    {ItemArt::ClothWrap,ItemArt::CleanCloth,1},
+    {ItemArt::Bandage,ItemArt::CleanCloth,1,ItemArt::Thread,-1,ItemArt::Needle},
+    {ItemArt::Thread,ItemArt::Fiber,2},
+    {ItemArt::CleanCloth,ItemArt::Fiber,2,ItemArt::Water},
+    {ItemArt::Needle,ItemArt::Scrap,1,-1,-1,-1,CraftSite::Bench},
+    {ItemArt::Wire,ItemArt::Scrap,1,ItemArt::Electronics,-1,-1,CraftSite::Bench},
+    {ItemArt::Battery,ItemArt::Cell,1,ItemArt::Wire,-1,-1,CraftSite::Bench},
+    {ItemArt::Flashlight,ItemArt::Electronics,1,ItemArt::Wire,ItemArt::Glass,-1,CraftSite::Bench,4},
+    {ItemArt::Battery,ItemArt::SpentBattery,1,ItemArt::Cell,-1,-1,CraftSite::Bench},
+    {ItemArt::Jacket,ItemArt::CleanCloth,2,ItemArt::Thread,-1,ItemArt::Needle},
+    {ItemArt::Workwear,ItemArt::CleanCloth,2,ItemArt::Thread,ItemArt::Fiber,ItemArt::Needle},
+    {ItemArt::Boots,ItemArt::CleanCloth,1,ItemArt::Thread,ItemArt::Fiber,ItemArt::Needle},
+    {ItemArt::Flour,ItemArt::Grain,1,-1,-1,-1,CraftSite::Stove},
+    {ItemArt::Dough,ItemArt::Flour,1,ItemArt::Water},
+    {ItemArt::Bread,ItemArt::Dough,1,-1,-1,-1,CraftSite::Stove,5},
+    {ItemArt::Pot,ItemArt::Scrap,2,-1,-1,-1,CraftSite::Bench},
+    {ItemArt::Soup,ItemArt::Potato,1,ItemArt::Carrot,ItemArt::Water,ItemArt::Pot,CraftSite::Stove,4},
+    {ItemArt::Soup,ItemArt::Crop,1,ItemArt::Fish,ItemArt::Water,ItemArt::Pot,CraftSite::Stove,4},
+    {ItemArt::Water,ItemArt::EmptyBottle,1,-1,-1,-1,CraftSite::WaterPoint},
+    {ItemArt::Glass,ItemArt::EmptyBottle,1,-1,-1,-1,CraftSite::Bench},
+    {ItemArt::CleanCloth,ItemArt::Jacket,1,ItemArt::Water},
+    // Crop stacks represent harvested produce. Sorting uses up the whole
+    // unit, so it cannot also be eaten, traded or handed over to a resident.
+    {ItemArt::Seed,ItemArt::Crop,1},
+    {ItemArt::Grain,ItemArt::Crop,1},
+    {ItemArt::Soup,ItemArt::Crop,2,ItemArt::Water,-1,ItemArt::Pot,CraftSite::Stove,4},
+};
+const wchar_t* StationName(CraftSite site) {
+    switch(site) {
+    case CraftSite::Bench: return L"작업대";
+    case CraftSite::Stove: return L"주방";
+    case CraftSite::WaterPoint: return L"공동 급수대";
+    default: return L"손";
+    }
+}
+}
+
+int PrototypeWorld::HouseholdRecipeCount() { return int(sizeof(recipes)/sizeof(*recipes)); }
+
+std::wstring PrototypeWorld::RecipeError(int index) const
+{
+    const auto& r=recipes[index];
+    if(r.site==CraftSite::WaterPoint && (!NearWaterPoint() || !m_WaterServings))
+        return L"물이 남아 있는 공동 급수대로 이동하세요.";
+    if(r.site==CraftSite::Stove || r.site==CraftSite::Bench) {
+        const int address=HomeAddress(m_Interior);
+        if(address>=0 && !CanShareFurniture(address)) return L"주인의 허락이 필요합니다.";
+        const bool cooking=r.site==CraftSite::Stove;
+        bool allowed=!cooking && IsPlayersHome(address) && CanUseHomeSpot(HomeUse::Work);
+        const auto& decor=RoomDecorations();
+        for(int i=0;!allowed && i<int(decor.size());++i) {
+            const int kind=SupplyMesh::kind(decor[i].asset);
+            if(cooking?kind==SupplyMesh::Kitchen:(kind==SupplyMesh::ToolDesk || kind==SupplyMesh::ToolRack))
+                allowed=CanReachFurniture(i,1.8f);
+        }
+        if(!allowed) return cooking?L"주택 주방 앞으로 이동하세요.":L"공방 작업대 또는 내 집 작업 자리로 이동하세요.";
+    }
+    for(int item:{r.first,r.second,r.third,r.tool}) if(item>=0) {
+        const int amount=item==r.first?r.quantity:1;
+        if(m_Resources[item]<amount)
+            return std::wstring(ItemArt::Name(item))+L" "+std::to_wstring(amount-m_Resources[item])+L"개 부족";
+    }
+    return {};
+}
+int PrototypeWorld::FavoriteCraftItem() const
+{
+    return m_FavoriteRecipe<0 || m_FavoriteRecipe>=HouseholdRecipeCount()?-1:recipes[m_FavoriteRecipe].result;
+}
+
+void PrototypeWorld::OpenCrafting()
+{
+    if(!RequireBackpack()) return;
+    if(IsIncapacitated() || BackpackBusy() || m_Sleeping) return;
+    if(m_Recipe>=0) {
+        const int seconds=int(ceilf(fmaxf(0.f,m_CookUntil-m_WorldSeconds)));
+        SetDialogue(std::wstring(L"[제작 중] ")+ItemArt::Name(recipes[m_Recipe].result)+L" · "+std::to_wstring(seconds)+L"초 · 이동 또는 Esc로 취소");
+        return;
+    }
+    m_RecipeRows={};
+    std::wstring panel=L"제작 "+std::to_wstring(m_CraftPage+1)+L"/"+std::to_wstring((HouseholdRecipeCount()+2)/3)+
+        L" · 1~3 제작 · Space 다음 · Shift+번호★ · 4★";
+    for(int slot=0;slot<3;++slot) {
+        const int index=m_CraftPage*3+slot;
+        if(index>=HouseholdRecipeCount()) break;
+        const auto& r=recipes[index];
+        const size_t start=panel.size()+1;
+        panel+=L"\n"+std::to_wstring(slot+1)+(m_FavoriteRecipe==index?L"★ ":L" ")+ItemArt::Name(r.result)+L" ["+StationName(r.site)+L"]";
+        for(int item:{r.first,r.second,r.third,r.tool}) if(item>=0) {
+            const int needed=item==r.first?r.quantity:1;
+            panel+=m_Resources[item]<needed?L" !":L" ";
+            panel+=ItemArt::Name(item);
+            if(item==r.tool) panel+=L"◇";
+            else panel+=std::to_wstring((std::min)(m_Resources[item],needed))+L"/"+std::to_wstring(needed);
+        }
+        m_RecipeRows[slot]={r.result,RecipeError(index).empty(),m_FavoriteRecipe==index,panel.substr(start)};
+    }
+    SetDialogue(panel);
+    m_CraftingOpen=true;
+}
+void PrototypeWorld::CycleCrafting()
+{
+    m_CraftPage=(m_CraftPage+1)%((HouseholdRecipeCount()+2)/3);
+    OpenCrafting();
+}
+void PrototypeWorld::SelectRecipe(int index,bool favorite)
+{
+    if(!m_CraftingOpen || m_Recipe>=0 || index<0 || index>3 || IsIncapacitated() || BackpackBusy() || m_Sleeping) return;
+    index=index==3?m_FavoriteRecipe:m_CraftPage*3+index;
+    if(index<0 || index>=HouseholdRecipeCount()) return;
+    if(favorite) {m_FavoriteRecipe=m_FavoriteRecipe==index?-1:index;OpenCrafting();return;}
+    auto error=RecipeError(index);
+    if(!error.empty()) {SetDialogue(L"[제작] "+error);return;}
+    m_Recipe=index;
+    m_CookUntil=m_WorldSeconds+recipes[index].seconds;
+    OpenCrafting();
+}
+void PrototypeWorld::CancelCrafting()
+{
+    if(m_Recipe<0) return;
+    m_Recipe=-1;m_CookUntil=0.f;
+    SetDialogue("[제작 취소] 재료는 그대로 남았습니다.");
+}
+void PrototypeWorld::StepHousehold(float dt)
+{
+    using namespace ItemArt;
+    if(IsIncapacitated()) { m_Recipe=-1;m_CookUntil=0.f;m_Outfit=-1;m_Boots=false;m_HandTool=-1; }
+    if(!IsIncapacitated() && dt>0.f) {
+        // Existing contamination is the inverse of cleanliness. These are
+        // per-game-day rates so time advancement is consistent with sleep.
+        const float day=dt/DayLighting::SecondsPerDay;
+        const float rain=m_Interior.model<0?DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds).rain:0.f;
+        const float grime=m_PlayerMoving?(m_Outfit==Workwear?18.f:30.f)+(m_Boots?2.f:14.f)*rain:8.f;
+        m_Contamination=fminf(100.f,m_Contamination+day*grime);
+        float strain=m_Sleeping?(m_SleepOnSofa?-60.f:-90.f):0.f;
+        if(m_Sleeping && m_Stress>0.f && HasHomeSpot(HomeUse::Rest) && CanUseHomeSpot(HomeUse::Rest)) strain-=20.f;
+        if(!m_Sleeping) {
+            if(m_Contamination>=55.f) strain+=25.f;
+            if(m_Outfit!=ItemArt::Jacket) strain+=12.f*rain;
+            if(m_Satiety<kLowNeed || m_Thirst<kLowNeed) strain+=25.f;
+            if(m_Bleeding || m_WoundRestRemaining>0) strain+=16.f;
+        }
+        const float before=m_Stress;
+        m_Stress=fminf(100.f,fmaxf(0.f,m_Stress+day*strain));
+        if(before<60.f && m_Stress>=60.f && m_DialogueRemaining<=0.f && !m_Sleeping)
+            SetDialogue("[스트레스] 기력 회복이 느려집니다. 독서나 충분한 수면으로 쉬세요. H 생활 상태");
+    }
+    if(m_Outfit>=0 && !m_Resources[m_Outfit]) m_Outfit=-1;
+    if(!m_Resources[ItemArt::Boots]) m_Boots=false;
+    if(!m_Resources[Flashlight] || m_Sleeping || IsIncapacitated() || !BackpackEquipped()) m_FlashlightOn=false;
+    if(m_FlashlightOn) {
+        m_FlashlightCharge=fmaxf(0.f,m_FlashlightCharge-dt*.5f);
+        if(m_FlashlightCharge<=0.f) {
+            m_FlashlightOn=false;
+            const bool spare=std::any_of(m_SpareLamps.begin(),m_SpareLamps.end(),[](float value){return value>0.f;});
+            SetDialogue(spare?"[손전등] 방전되었습니다. 배낭에서 예비 손전등을 켜세요.":
+                "[손전등] 방전되었습니다. 배낭에서 건전지를 교체하세요.");
+        }
+    }
+    if(m_Recipe<0) return;
+    if(m_MoveLeft || m_MoveRight || m_MoveUp || m_MoveDown) {CancelCrafting();return;}
+    if(m_Sleeping || !CanUseBackpack()) {m_Recipe=-1;m_CookUntil=0.f;return;}
+    if(m_WorldSeconds<m_CookUntil) return;
+    const int index=m_Recipe;
+    m_Recipe=-1;m_CookUntil=0.f;
+    const auto error=RecipeError(index);
+    if(!error.empty()) {SetDialogue(L"[제작 취소] "+error);return;}
+    const auto& r=recipes[index];
+    m_Resources[r.first]-=r.quantity;
+    if(r.second>=0) --m_Resources[r.second];
+    if(r.third>=0) --m_Resources[r.third];
+    if(r.site==CraftSite::WaterPoint) --m_WaterServings;
+    if(r.second==ItemArt::Water || r.third==ItemArt::Water) ++m_Resources[EmptyBottle];
+    if(r.result==Battery) ++m_Resources[EmptyCell];
+    ++m_Resources[r.result];
+    if(m_Outfit>=0 && !m_Resources[m_Outfit]) m_Outfit=-1;
+    if(!m_Resources[ItemArt::Boots]) m_Boots=false;
+    m_Sounds.emit(GameSound::Cue::Craft);
+    SetDialogue(std::wstring(L"[제작 완료] ")+Name(r.result)+L" +1");
+    m_FeedbackItem=r.result;
+}
+void PrototypeWorld::ToggleFlashlight()
+{
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
+    if(!m_Resources[ItemArt::Flashlight]) {
+        SetDialogue("[조명] 손전등이 없습니다. 생활물자 공급점이나 소방서에서 찾아보세요.");
+        return;
+    }
+    TryHouseholdItem(ItemArt::Flashlight);
+}
+
+void PrototypeWorld::TryHouseholdItem(int item)
+{
+    using namespace ItemArt;
+    if(m_Resources[item]<=0) return;
+    switch(item) {
+    case ClothWrap: case Bandage:
+        if(ApplyBandage(item==ClothWrap)) --m_Resources[item];
+        break;
+    case Boots:
+        m_Boots=!m_Boots;
+        SetDialogue(std::wstring(m_Boots?L"[착용] ":L"[벗기] ")+Name(item));
+        break;
+    case Jacket: case Workwear:
+        m_Outfit=m_Outfit==item?-1:item;
+        SetDialogue(std::wstring(m_Outfit<0?L"[벗기] ":L"[착용] ")+Name(item));
+        break;
+    case Flashlight: case Battery:
+        if(!m_Resources[Flashlight]) {SetDialogue("손전등이 필요합니다.");return;}
+        if(!BackpackEquipped()) {SetDialogue("손전등을 사용하려면 배낭을 먼저 메세요.");return;}
+        if(item==Flashlight && m_FlashlightCharge<=0.f) {
+            const auto spare=std::max_element(m_SpareLamps.begin(),m_SpareLamps.end());
+            if(spare!=m_SpareLamps.end() && *spare>0.f) {
+                std::swap(m_FlashlightCharge,*spare);
+                m_FlashlightOn=false;
+            }
+        }
+        if(item==Battery || m_FlashlightCharge<=0.f) {
+            if(m_FlashlightCharge>0.f) {SetDialogue("아직 건전지가 남았습니다.");return;}
+            if(!m_Resources[Battery]) {SetDialogue("새 건전지가 필요합니다.");return;}
+            --m_Resources[Battery];++m_Resources[SpentBattery];
+            m_FlashlightCharge=100.f;m_FlashlightOn=false;
+        }
+        m_FlashlightOn=!m_FlashlightOn;
+        SetDialogue(std::wstring(m_FlashlightOn?L"[손전등 켜기] ":L"[손전등 끄기] ")+std::to_wstring(int(ceilf(m_FlashlightCharge)))+L"%");
+        break;
+    case Bread: case Soup: case Potato: case Carrot:
+        if(m_Satiety>=100.f && (item!=Soup || m_Thirst>=100.f)) {SetDialogue("배가 부릅니다.");return;}
+        --m_Resources[item];
+        m_Satiety=fminf(100.f,m_Satiety+(item==Soup?45.f:item==Bread?32.f:9.f));
+        if(item==Soup) m_Thirst=fminf(100.f,m_Thirst+20.f);
+        SetDialogue(std::wstring(L"[식사] ")+Name(item));
+        break;
+    default:
+        m_CraftPage=0;
+        for(int i=0;i<HouseholdRecipeCount();++i) {
+            const auto& r=recipes[i];
+            if(r.first==item || r.second==item || r.third==item || r.tool==item) {m_CraftPage=i/3;break;}
+        }
+        OpenCrafting();return;
+    }
+    m_FeedbackItem=item;
+}
+
+// Primary charge belongs to the first carried light. Pending charges form a
+// stack in reverse transfer order. Untracked lamps from older saves start empty.
+std::vector<float> PrototypeWorld::RemoveLamps(int count)
+{
+    std::vector<float> moved;
+    int available=m_Resources[ItemArt::Flashlight];
+    while(count-->0 && available>0) {
+        moved.push_back(m_FlashlightCharge);
+        --available;
+        m_FlashlightCharge=0.f;
+        if(!m_SpareLamps.empty()) {
+            m_FlashlightCharge=m_SpareLamps.back();
+            m_SpareLamps.pop_back();
+        }
+    }
+    m_FlashlightOn=false;
+    std::reverse(moved.begin(),moved.end());
+    return moved;
+}
+void PrototypeWorld::ReceiveLamps(std::vector<float>& source,int count)
+{
+    int owned=m_Resources[ItemArt::Flashlight];
+    while(count-->0) {
+        const float charge=source.empty()?0.f:source.back();
+        if(!source.empty()) source.pop_back();
+        if(!owned++) m_FlashlightCharge=charge;
+        else m_SpareLamps.push_back(charge);
+    }
+}
+float PrototypeWorld::LoadFactor(float* kg,float* litres) const
+{
+    float mass=0.f,volume=0.f;
+    for(int i=0;i<ItemArt::Count;++i) if(m_Resources[i]) {
+        float weight=.25f,space=.4f;
+        switch(i) {
+        case ItemArt::Ore: case ItemArt::Stone: case ItemArt::MachinePart: weight=1.4f;space=.7f;break;
+        case ItemArt::Wood: case ItemArt::BuildingMaterial: weight=.8f;space=2.f;break;
+        case ItemArt::Water: case ItemArt::RawWater: case ItemArt::Fuel: weight=1.f;space=1.f;break;
+        case ItemArt::EmptyBottle: weight=.05f;space=1.f;break;
+        case ItemArt::Thread: case ItemArt::Needle: case ItemArt::Seed: case ItemArt::Herb: weight=.02f;space=.04f;break;
+        case ItemArt::Jacket: case ItemArt::Workwear: case ItemArt::Boots: weight=1.f;space=3.f;break;
+        case ItemArt::Pot: case ItemArt::Shaft: weight=1.7f;space=2.f;break;
+        }
+        mass+=weight*m_Resources[i];volume+=space*m_Resources[i];
+    }
+    if(kg) *kg=mass;
+    if(litres) *litres=volume;
+    return (std::max)(mass/35.f,volume/55.f);
+}
+
+void PrototypeWorld::HoldBagSlot(int slot)
+{
+    const int row=m_BagPage*4+slot;
+    if(!m_BagOpen || !RequireBackpack() || IsIncapacitated() || m_Sleeping || BackpackBusy() ||
+       slot<0 || slot>=4 || row<0 || row>=int(m_BagItems.size())) return;
+    const int item=m_BagItems[row].item;
+    if(item==ItemArt::Flashlight && m_Resources[item]) {TryHouseholdItem(item);return;}
+    if((item!=ItemArt::Pick || !m_HasGatheringTool) && (item!=ItemArt::Drill || !HasDrill())) {
+        SetDialogue("[손에 들기] 왼손은 손전등, 오른손은 채집 도구나 착암기를 들 수 있습니다.");
+        return;
+    }
+    m_HandTool=m_HandTool==item?-1:item;
+    SetDialogue(std::wstring(m_HandTool<0?L"[도구 넣기] ":L"[오른손] ")+ItemArt::Name(item));
+}
+void PrototypeWorld::DropBagSlot(int slot)
+{
+    if(!RequireBackpack()) return;
+    const int row=m_BagPage*4+slot;
+    if(!m_BagOpen || IsIncapacitated() || m_Sleeping || BackpackBusy() || slot<0 || slot>=4 ||
+       row<0 || row>=int(m_BagItems.size())) return;
+    const int item=m_BagItems[row].item;
+    if(!m_Resources[item] || (item>ItemArt::Chip && item<ItemArt::Shaft)) return;
+    if(m_Dropped.size()>=kDropLimit || m_NextDrop==(std::numeric_limits<int>::max)()) {
+        SetDialogue("내려놓은 물건을 먼저 회수하세요.");return;
+    }
+    DroppedObject drop;
+    int facing=0;
+    if(!FindGroundPlacement(drop.location,facing,true)) {
+        SetDialogue("물건을 내려놓을 평평한 자리가 없습니다.");return;
+    }
+    drop.id=m_NextDrop++;drop.item=item;
+    if(item==ItemArt::Flashlight) drop.charge=RemoveLamps(1).front();
+    m_Dropped.push_back(drop);
+    --m_Resources[item];
+    if(m_Outfit==item && !m_Resources[item]) m_Outfit=-1;
+    if(item==ItemArt::Boots && !m_Resources[item]) m_Boots=false;
+    ShowResources();
+    m_BagResult=std::wstring(ItemArt::Name(item))+L" 내려놓음 · 근처에서 F로 회수";
+}
+bool PrototypeWorld::CanCollectDrop(const DroppedObject& drop) const
+{
+    const auto& loc=drop.location;
+    const float dx=loc.x-m_PlayerX,dy=loc.y-m_PlayerY,reach=WorldContent::MetresToTiles(1.5f);
+    if(dx*dx+dy*dy>reach*reach || IsIncapacitated() || m_Sleeping || !CanUseBackpack() || ResourceLoad()>=120)
+        return false;
+    const MovementLocation player={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,m_PlayerUsesBuildingSurface,m_Interior};
+    MovementLocation reached{};
+    return BackpackSurfaceMatches(player,loc) && TraceBackpackPath(loc.x,loc.y,reached);
+}
+bool PrototypeWorld::CollectDrop(int id)
+{
+    for(auto it=m_Dropped.begin();it!=m_Dropped.end();++it) {
+        if((id!=-1 && it->id!=id) || !CanCollectDrop(*it)) continue;
+        const int item=it->item;
+        if(item==ItemArt::Flashlight) {
+            std::vector<float> lamp{it->charge};
+            ReceiveLamps(lamp,1);
+        }
+        ++m_Resources[item];
+        m_Dropped.erase(it);
+        m_Sounds.emit(GameSound::Cue::Pickup);
+        SetDialogue(std::wstring(L"[회수] ")+ItemArt::Name(item)+L" +1");
+        m_FeedbackItem=item;
+        return true;
+    }
+    return false;
+}
+
+int PrototypeWorld::ItemGroup(int item)
+{
+    using namespace ItemArt;
+    switch(item) {
+    case Water: case Ration: case Fish: case Crop: case Grain: case Flour: case Dough:
+    case Bread: case Potato: case Carrot: case Soup: return FoodGroup;
+    case Herb: case MedicalSupplies: case Medkit: case Bandage: case ClothWrap: case CleanCloth: return CareGroup;
+    case Boots: case Jacket: case Workwear: return ClothesGroup;
+    case Pick: case Drill: case Flashlight: case Battery: case SpentBattery: case Knife: case Pistol:
+    case Ammo: case Pot: case Needle: return GearGroup;
+    default: return MaterialGroup;
+    }
+}
+
+const wchar_t* PrototypeWorld::BagFilterName() const
+{
+    static constexpr const wchar_t* names[]={L"전체",L"식량",L"의료",L"의류",L"장비",L"재료"};
+    static_assert(sizeof(names)/sizeof(*names)==GroupCount,"Bag filter labels");
+    return names[m_BagFilter];
+}
+
+void PrototypeWorld::CycleBagFilter()
+{
+    if(!m_BagOpen || BackpackBusy()) return;
+    m_BagPage=0;
+    m_BagFilter=(m_BagFilter+1)%GroupCount;
+    ShowResources();
+}
+
+void PrototypeWorld::OpenWardrobe()
+{
+    if(!RequireBackpack()) return;
+    m_BagPage=0;
+    RefreshBag(ClothesGroup);
+    m_BagResult=L"의류를 선택해 입거나 벗으세요. 장화와 상의는 함께 착용할 수 있습니다.";
+}
+
 void PrototypeWorld::ShowResources()
 {
+    if(!RequireBackpack()) return;
+    RefreshBag(m_BagOpen?m_BagFilter:AllItems);
+}
+
+void PrototypeWorld::RefreshBag(int group)
+{
+    m_BagFilter=group;
+    m_CraftingOpen=false;
     if(!m_BagOpen) m_Sounds.emit(GameSound::Cue::Bag);
     m_ConversingResident=-1;
     m_PendingBarter={};
@@ -2603,15 +3528,22 @@ void PrototypeWorld::ShowResources()
     for(int i=0;i<int(m_Resources.size());++i) {
         const int stored=locker==m_PlayerLockers.end()?0:locker->second[i];
         if(!m_Resources[i] && !stored) continue;
-        const wchar_t* action=L"공방·창고에 보관";
+        const wchar_t* action=i>=ItemArt::CleanCloth?L"제작 (Ctrl+B)":L"공방·창고에 보관";
         if(!m_Resources[i]) action=L"보관함에서 꺼내기";
         else switch(i) {
         case ItemArt::Crop: case ItemArt::Fish: case ItemArt::Ration: action=L"먹기";break;
         case ItemArt::Water: action=L"마시기";break;
+        case ItemArt::ClothWrap: case ItemArt::Bandage: action=L"붕대 감기";break;
+        case ItemArt::Battery: action=L"건전지 교체";break;
+        case ItemArt::Flashlight: action=m_FlashlightOn?L"끄기":L"켜기";break;
+        case ItemArt::Boots: action=m_Boots?L"벗기":L"신기";break;
+        case ItemArt::Jacket: case ItemArt::Workwear: action=m_Outfit==i?L"벗기":L"입기";break;
+        case ItemArt::Bread: case ItemArt::Soup: case ItemArt::Potato: case ItemArt::Carrot: action=L"먹기";break;
         case ItemArt::Medkit: action=L"치료";break;
         case ItemArt::Upgrade: action=L"강화";break;
         case ItemArt::Chip: action=L"분석";break;
         case ItemArt::Shaft: action=L"동력 공방에서 장착";break;
+        case ItemArt::Seed: action=L"재배 시설 입구 Enter";break;
         case ItemArt::EmptyCell: action=L"전력시설에서 충전";break;
         case ItemArt::Herb: action=L"치료";break;
         case ItemArt::MedicalSupplies: action=m_Bleeding?L"지혈":L"치료";break;
@@ -2622,28 +3554,38 @@ void PrototypeWorld::ShowResources()
         case ItemArt::Scrap: case ItemArt::MachinePart: action=L"주민에게 건네기";break;
         }
         m_BagItems.push_back({i,m_Resources[i],stored,action});
+        if(i==ItemArt::Flashlight && m_Resources[i]) m_BagItems.back().action+=L" "+std::to_wstring(int(ceilf(m_FlashlightCharge)))+L"%";
     }
     if(m_Weapons.hasKnife) m_BagItems.push_back({ItemArt::Knife,1,0,L"근접 공격"});
     if(m_Weapons.hasGun) {
         m_BagItems.push_back({ItemArt::Pistol,m_Weapons.ammo,0,L"사격"});
         m_BagItems.push_back({ItemArt::Ammo,m_Weapons.reserve,0,L"장전"});
     }
-    if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,L"현장 채집"});
-    if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,L"암반 채굴"});
+    if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,std::wstring(m_HandTool==ItemArt::Pick?L"오른손 · 내구 ":L"채집 · 내구 ")+std::to_wstring(m_ToolUses)});
+    if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,std::wstring(m_HandTool==ItemArt::Drill?L"오른손 · 내구 ":L"착암 · 내구 ")+std::to_wstring(m_DrillUses)});
+    if(m_BagFilter!=AllItems) {
+        m_BagItems.erase(std::remove_if(m_BagItems.begin(),m_BagItems.end(),[&](const BagEntry& row) {
+            return ItemGroup(row.item)!=m_BagFilter;
+        }),m_BagItems.end());
+    }
     const int pages=(std::max)(1,(int(m_BagItems.size())+3)/4);
     m_BagPage=(std::min)(m_BagOpen?m_BagPage:0,pages-1);
     ++m_BagRevision;
     m_BagResult.clear();
     m_BagOpen=true;m_InspectionPanel=false;m_FeedbackItem=-1;
     m_DialogueRemaining=1.f;
-    m_DialogueText=L"소지품  "+std::to_wstring(ResourceLoad())+L"/120     "+std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
+    float kg,litres;
+    const bool heavy=LoadFactor(&kg,&litres)>1.f;
+    m_DialogueText=std::wstring(heavy?L"과적 ":L"")+std::to_wstring(ResourceLoad())+L"/120 "+
+        std::to_wstring(int(ceilf(kg)))+L"kg "+std::to_wstring(int(ceilf(litres)))+L"L  "+
+        std::to_wstring(m_BagPage+1)+L"/"+std::to_wstring(pages);
 }
 
 void PrototypeWorld::UseLootSupply(int item)
 {
     if((item==ItemArt::Water && m_Thirst>=99.f) ||
        (item==ItemArt::Ration && m_Satiety>=99.f && m_Stamina>=100.f) ||
-       (item==ItemArt::Medkit && m_Health>=100.f && (m_Bleeding || m_WoundRestRemaining<=0.f))) {
+       (item==ItemArt::Medkit && m_Health>=100.f && !m_Bleeding && m_WoundRestRemaining<=0.f)) {
         m_FeedbackItem=-1;
         m_BagResult.clear();
         ++m_BagRevision;
@@ -2654,6 +3596,7 @@ void PrototypeWorld::UseLootSupply(int item)
     --m_Resources[item];
     switch(item) {
     case ItemArt::Water:
+        ++m_Resources[ItemArt::EmptyBottle];
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         AddSurvivalExperience(18.f);
         break;
@@ -2664,7 +3607,8 @@ void PrototypeWorld::UseLootSupply(int item)
         break;
     case ItemArt::Medkit:
         m_Health=fminf(100.f,m_Health+42.f);
-        if(!m_Bleeding) m_WoundRestRemaining=0.f;
+        Gesture(5);
+        m_Bleeding=false;m_Wrapped=false;m_WoundRestRemaining=0.f;m_InjurySite=0;
         AddSurvivalExperience(12.f);
         break;
     case ItemArt::Upgrade:
@@ -2695,19 +3639,31 @@ void PrototypeWorld::UseLootSupply(int item)
 
 void PrototypeWorld::UseBagSlot(int slot)
 {
+    if(!RequireBackpack()) return;
     if(IsIncapacitated() || !m_BagOpen || BackpackBusy() || m_Sleeping || slot<0 || slot>=4 || m_BagPage*4+slot>=int(m_BagItems.size())) return;
     if(InventoryLockerSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
-    const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Shaft || i==ItemArt::Seed || i==ItemArt::EmptyCell;
+    const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Shaft || i==ItemArt::Seed || (i>=ItemArt::EmptyCell && i<ItemArt::Count);
     if(inInventory && !entry.count) {
         auto locker=m_PlayerLockers.find(m_BagSite);
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
         const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
         if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
+        if(i==ItemArt::Flashlight) ReceiveLamps(m_LockerLamps[m_BagSite],amount);
         m_Resources[i]+=amount;locker->second[i]-=amount;ShowResources();return;
     }
     if(inInventory && !m_Resources[i]) {ShowResources();return;}
+    if(i>=ItemArt::CleanCloth && i<ItemArt::Count) {
+        const bool wardrobe=m_BagFilter==ClothesGroup;
+        TryHouseholdItem(i);
+        if(wardrobe) {
+            const auto feedback=m_DialogueText;
+            OpenWardrobe();
+            if(m_BagOpen) {m_BagResult=feedback;m_FeedbackItem=i;}
+        }
+        return;
+    }
     switch(i) {
     case ItemArt::Crop: case ItemArt::Fish: EatCrop(i);return;
     case ItemArt::Water: case ItemArt::Ration: case ItemArt::Medkit: case ItemArt::Upgrade: case ItemArt::Chip:
@@ -2715,7 +3671,7 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::MedicalSupplies:
         if(m_Bleeding) {
             --m_Resources[i];
-            m_Bleeding=false;
+            m_Bleeding=false;m_Wrapped=true;
             SetDialogue("[지혈] 의료 소모품 1개를 사용했습니다. 실내에서 쉬면 상처가 회복됩니다.");
             m_FeedbackItem=i;
             return;
@@ -2747,18 +3703,29 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::Wood: CraftCropCrate();return;
     case ItemArt::Stone: CraftGatheringTool();return;
     case ItemArt::Scrap: case ItemArt::MachinePart: {
-        const int who=FindNearbyResident();
+        const int who=FindResidentForAction();
         if(who<0) {SetDialogue("부품을 받을 주민에게 가까이 가세요.");return;}
-        auto& npc=m_Residents[who];--m_Resources[i];++npc.belongings[i];
-        npc.relationship=(std::min)(100,npc.relationship+2);
-        RecordMonitorEvent(npc.village,"supplies","주민에게 부품을 직접 건넸습니다.");
-        SetDialogue(std::string(kResourceNames[i])+" 1개를 건넸습니다.");m_FeedbackItem=i;return;
+        if(!TransferToResident(who,i)) {SetDialogue("[인계] 지금은 부품을 더 받을 수 없습니다.");return;}
+        SetDialogue(std::string(kResourceNames[i])+" 1개를 건넸습니다.\n"+SocialSummary(who,false));
+        m_FeedbackItem=i;return;
     }
     case ItemArt::Knife: MeleeAttack();return;
     case ItemArt::Pistol: RangedAttack();return;
     case ItemArt::Ammo: Reload();return;
-    case ItemArt::Pick: GatherResource();return;
-    case ItemArt::Drill: DrillBedrock();return;
+    case ItemArt::Pick: case ItemArt::Drill: {
+        const bool drill=i==ItemArt::Drill;
+        auto& life=drill?m_DrillUses:m_ToolUses;
+        if(life>0) {if(drill) DrillBedrock();else GatherResource();return;}
+        const int part=drill?ItemArt::MachinePart:ItemArt::Scrap;
+        if(InteractionSiteType()!=TypeId(FacilityType::FabricationRepairWorkshop) &&
+           !(IsPlayersHome(HomeAddress(m_Interior)) && CanUseHomeSpot(HomeUse::Work))) {
+            SetDialogue("공방 또는 거처 작업 자리에서 수리할 수 있습니다.");return;
+        }
+        if(!m_Resources[part]) {SetDialogue(std::wstring(ItemArt::Name(part))+L" 1개가 필요합니다.");return;}
+        --m_Resources[part];
+        life=drill?kDrillLife:kPickLife;
+        SetDialogue("도구를 수리했습니다.");return;
+    }
     case ItemArt::Ore: {
         const int city=WorkshopCityAt(CurrentWorkSite());
         if(city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered) {
@@ -2783,6 +3750,7 @@ void PrototypeWorld::UseBagSlot(int slot)
 
 void PrototypeWorld::StoreResources()
 {
+    if(!RequireBackpack()) return;
     const int owner=HomeResident(HomeAddress(m_Interior));
     if(owner>=0 && owner!=m_ControlledResident) {RequestGuestStorage(owner);return;}
     const int type=InteractionSiteType(),site=InventoryLockerSite();
@@ -2797,6 +3765,15 @@ void PrototypeWorld::StoreResources()
     const bool deposit=ResourceLoad()>0;
     for(int item=0;item<int(m_Resources.size());++item) {
         const int amount=deposit?m_Resources[item]:(std::min)(store[item],120-ResourceLoad());
+        if(item==ItemArt::Flashlight && amount>0) {
+            auto& lamps=m_LockerLamps[site];
+            if(deposit) {
+                auto stack=RemoveLamps(amount);
+                lamps.insert(lamps.end(),stack.begin(),stack.end());
+            } else ReceiveLamps(lamps,amount);
+        }
+        if(deposit && m_Outfit==item) m_Outfit=-1;
+        if(deposit && item==ItemArt::Boots) m_Boots=false;
         m_Resources[item]+=deposit?-amount:amount;
         store[item]+=deposit?amount:-amount;
     }
@@ -2804,6 +3781,7 @@ void PrototypeWorld::StoreResources()
 }
 void PrototypeWorld::CraftGatheringTool()
 {
+    if(!RequireBackpack()) return;
     if(IsPlayersHome(HomeAddress(m_Interior))) {
         if(!CanUseHomeSpot(HomeUse::Work)) {
             SetDialogue(HasHomeSpot(HomeUse::Work)?"[도구 제작] 지정한 작업 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Work):
@@ -2847,6 +3825,118 @@ int PrototypeWorld::WorkshopCityAt(int site) const
 bool PrototypeWorld::HasDrill() const
 {
     return m_HasDrill;
+}
+
+CameraProjection::Point PrototypeWorld::WorkshopBench(int model)
+{
+    // The doorstep and the production floor can have different elevations.
+    // Use the same supported location for AI, visuals and item picking.
+    static thread_local std::array<CameraProjection::Point,ModularBuildings::ModelCount> desks{};
+    static thread_local std::array<bool,ModularBuildings::ModelCount> ready{};
+    if(model<0 || model>=ModularBuildings::ModelCount) return {};
+    if(ready[model]) return desks[model];
+    const auto door=ModularBuildings::MainEntry(model).position;
+    const auto* layout=BuildingInterior::Get(model);
+    const float sign=door.x>0.f?-1.f:1.f;
+    if(layout) for(float depth:{2.2f,2.6f,1.8f,3.1f,3.6f,4.2f,5.f,5.7f})
+        for(float offset:{1.8f,2.15f,2.5f,2.85f,3.2f}) {
+            CameraProjection::Point p={door.x+sign*offset,door.y+depth,door.z};
+            float z=0;int floor=0;
+            if(!layout->TryMove(p.x,p.y,p.z,z,0.f,&floor) || floor!=0) continue;
+            p.z=z;
+            if(!layout->IsFlatInteriorSpot(p,0)) continue;
+            if(!layout->TryMove(p.x-sign*1.15f,p.y,p.z,z,0.f,&floor) ||
+               floor!=0 || std::abs(p.z-z)>.18f) continue;
+            ready[model]=true;
+            return desks[model]=p;
+        }
+    return {door.x+sign*1.8f,door.y+2.2f,door.z};
+}
+
+bool PrototypeWorld::WorkshopSafe(int site)
+{
+    const auto access=WorkAccess(site);
+    for(const auto& guard:m_Guards) {
+        if(guard.disabled) continue;
+        const auto p=guard.Position();
+        if(std::abs(p[0]-access[0])<=kGuardPursuitLimit &&
+           std::hypot(p[0]-access[0],p[1]-access[1])<=kGuardPursuitLimit) return false;
+    }
+    return true;
+}
+
+bool PrototypeWorld::AtProductionBench(ResidentNpc& npc,int site,int task,float dt)
+{
+    if(site<0 || npc.threatWait>0.f || npc.machineRecovery>0.f || m_WorldSeconds<npc.nextShift) return false;
+    const auto target=HomeEntrance(site);
+    if(target.model<0 || !ModularBuildings::HasOperableMainDoor(target.model)) return false;
+    if(npc.jobSite<0) {
+        if((npc.workRoute.empty() || npc.workDestination!=site) && !WorkshopSafe(site)) {
+            npc.nextShift=m_WorldSeconds+6.f;
+            npc.goalX=npc.worldX; npc.goalY=npc.worldY;
+            npc.workRoute.clear();
+            return false;
+        }
+        if(!AtWorkStation(npc,site)) return false;
+        if(!WorkshopSafe(site)) {
+            npc.workRoute.clear();
+            npc.nextShift=m_WorldSeconds+6.f;
+            return false;
+        }
+        if(std::any_of(m_Residents.begin(),m_Residents.end(),[&](const ResidentNpc& other) {
+            return other.IsAutonomous() && other.jobSite==site;
+        })) {
+            npc.rethinkAt=m_WorldSeconds+1.f;
+            return false;
+        }
+        npc.jobSite=site;
+        npc.jobTask=task;
+        npc.jobProgress=0.f;
+        npc.workRoute.clear();
+        npc.rethinkAt=m_WorldSeconds;
+    }
+    if(npc.jobTask!=task || npc.jobSite!=site || npc.floor!=0) return false;
+    const auto& door=ModularBuildings::MainEntry(target.model);
+    const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
+    if(npc.interior.model<0 || local.y<door.position.y+.85f) {
+        WalkResidentThroughDoor(npc,target,true);
+        return false;
+    }
+    if(npc.interior.index!=target.index || npc.interior.facility!=target.facility) return false;
+    auto bench=WorkshopBench(target.model);
+    bench.x+=door.position.x>0.f?1.15f:-1.15f;
+    const auto point=ModularBuildings::Rotate(bench,target.facingX,target.facingY);
+    npc.goalX=target.x+WorldContent::MetresToTiles(point.x);
+    npc.goalY=target.y+WorldContent::MetresToTiles(point.y);
+    if(std::hypot(local.x-bench.x,local.y-bench.y)>.09f) return false;
+    npc.jobProgress+=dt;
+    if(npc.jobProgress<kBenchDuration) return false;
+    npc.jobProgress=0.f;
+    npc.jobTask=LeavingShop;
+    return true;
+}
+
+bool PrototypeWorld::LeaveWorkshop(ResidentNpc& npc)
+{
+    const auto target=HomeEntrance(npc.jobSite);
+    npc.jobTask=LeavingShop; npc.jobProgress=0.f;
+    if(target.model>=0) {
+        // The threshold can be level with the ground while still inside the
+        // frontage. Finish the exit before choosing the next street waypoint.
+        const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
+        const auto door=ModularBuildings::MainEntry(target.model).position;
+        const bool clearingDoor=std::abs(local.x-door.x)<1.4f &&
+            local.y>door.y-2.4f && local.y<=door.y+.1f;
+        if(npc.interior.model>=0 || npc.usesBuildingSurface || clearingDoor) {
+            WalkResidentThroughDoor(npc,target,false);
+            return true;
+        }
+    }
+    npc.jobSite=-1;
+    npc.workDestination=-1;
+    npc.workRoute.clear();
+    npc.rethinkAt=m_WorldSeconds;
+    return false;
 }
 
 void PrototypeWorld::AssignCityWorkshops()
@@ -2907,7 +3997,7 @@ std::string PrototypeWorld::PoweredWorkshopNote(int city) const
 bool PrototypeWorld::CanOperateWorkSite(int site)
 {
     if(m_PlayerFloor!=0) return false;
-    if(m_Interior.model>=0) return true;
+    if(m_Interior.model>=0) return site==HomeAddress(m_Interior);
     if(m_PlayerUsesBuildingSurface) return false;
 
     const auto access=WorkAccess(site);
@@ -3017,6 +4107,7 @@ bool PrototypeWorld::UsePlayerWorkshop()
 
 void PrototypeWorld::OperatePoweredWorkshop()
 {
+    if(!RequireBackpack()) return;
     const int city=WorkshopCityAt(CurrentWorkSite());
     if(city<0 && m_ConversingResident>=0) {
         const int resident=FindResidentForAction();
@@ -3086,7 +4177,7 @@ void PrototypeWorld::OrderOreRefining(CityWorkshop& shop,int speaker)
     if(shop.worker<0 || !m_Residents[shop.worker].IsAutonomous() || m_Residents[shop.worker].personalKnowledge<=0) {
         SetDialogue("[가공 의뢰] 동력 원리를 배운 현지 공방 담당자가 필요합니다.",speaker);return;
     }
-    if(m_Residents[shop.worker].relationship<0) {
+    if(m_Residents[shop.worker].relationship<0 || m_Residents[shop.worker].social.trust< -5) {
         SetDialogue("[가공 의뢰] 공방 담당자가 의뢰를 맡지 않겠다고 합니다.",speaker);return;
     }
     if(m_Resources[ItemArt::Ore]<kOreBatchSize || m_Resources[ItemArt::Cell]<=0) {
@@ -3099,6 +4190,36 @@ void PrototypeWorld::OrderOreRefining(CityWorkshop& shop,int speaker)
     SetDialogue("[가공 의뢰] 광석과 충전 셀을 맡겼습니다. 주민이 공방에서 가공을 마치면 Enter로 받으세요.",speaker);
 }
 
+// Ready orders already own their output. Rendering them never creates a
+// second inventory item or a second save record.
+bool PrototypeWorld::HasBenchOutput(int item) const
+{
+    const int city=WorkshopCityAt(HomeAddress(m_Interior));
+    if(city<0 || m_PlayerFloor!=0) return false;
+    const auto& shop=m_CityWorkshops[city];
+    return (item==ItemArt::Shaft && shop.stage==WorkshopStage::ShaftReady) ||
+           (item==ItemArt::Drill && shop.stage==WorkshopStage::DrillReady) ||
+           (item==ItemArt::MachinePart && shop.oreOrder==OreOrder::Ready);
+}
+
+bool PrototypeWorld::CanCollectBenchOutput(int item) const
+{
+    if(!HasBenchOutput(item) || IsIncapacitated() || m_Sleeping || BackpackBusy()) return false;
+    PrepareRoom();
+    return m_ProductionDesk>=0 && CanReachFurniture(m_ProductionDesk,1.5f);
+}
+
+void PrototypeWorld::CollectBenchOutput(int item)
+{
+    if(!HasBenchOutput(item)) return;
+    if(!CanCollectBenchOutput(item)) {SetDialogue("[공방] 완성품이 놓인 작업대 앞으로 이동하세요.");return;}
+    if(!RequireBackpack()) return;
+    auto& shop=m_CityWorkshops[WorkshopCityAt(HomeAddress(m_Interior))];
+    if(item==ItemArt::MachinePart) CollectRefinedOre(shop);
+    else if(item==ItemArt::Drill) OperatePoweredWorkshop();
+    else SetDialogue("[공방] 조립한 구동축입니다. 전자부품 1개와 충전 셀 1개를 준비하고 Enter로 가동하세요.");
+}
+
 void PrototypeWorld::CollectRefinedOre(CityWorkshop& shop)
 {
     if(120-ResourceLoad()<2) {
@@ -3109,10 +4230,16 @@ void PrototypeWorld::CollectRefinedOre(CityWorkshop& shop)
     m_FeedbackItem=ItemArt::MachinePart;
 }
 
-void PrototypeWorld::UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop)
+void PrototypeWorld::UpdateOreOrder(ResidentNpc& npc,CityWorkshop& shop,float dt)
 {
-    if(shop.stage<WorkshopStage::Powered || !AtWorkStation(npc,shop.site)) return;
+    if(shop.stage<WorkshopStage::Powered || !AtProductionBench(npc,shop.site,RefineOre,dt)) return;
     shop.oreOrder=OreOrder::Ready;
+    auto& social=npc.social;
+    if(social.lastReward<0.f || m_WorldSeconds-social.lastReward>=DayLighting::SecondsPerDay) {
+        social.lastReward=m_WorldSeconds;
+        social.respect=SocialBound(social.respect+1,0);
+        RememberPlayer(shop.worker,SocialEvent::Cooperative,ItemArt::MachinePart,0);
+    }
     RecordMonitorEvent(npc.village,"ore_refined","공방 주민이 의뢰받은 광석을 기계부품으로 가공했습니다.",GetWorkSite(shop.site).district);
     FinishResidentWork(npc);
 }
@@ -3130,12 +4257,12 @@ void PrototypeWorld::SettleOreOrder(CityWorkshop& shop,PlayerInventory& destinat
     shop.oreOrder=OreOrder::None;
 }
 
-void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop)
+void PrototypeWorld::UpdatePoweredWork(ResidentNpc& npc,CityWorkshop& shop,float dt)
 {
     const bool shaft=shop.stage==WorkshopStage::ShaftOrdered;
     if((!shaft && shop.stage!=WorkshopStage::Powered) || npc.personalKnowledge<=0 ||
        npc.belongings[Scrap]<kWorkshopMaterialCost || npc.belongings[MachineParts]<kWorkshopMaterialCost ||
-       !AtWorkStation(npc,shop.site)) return;
+       !AtProductionBench(npc,shop.site,shaft?MakeShaft:MakeDrill,dt)) return;
     npc.belongings[Scrap]-=kWorkshopMaterialCost;
     npc.belongings[MachineParts]-=kWorkshopMaterialCost;
     if(shaft) shop.stage=WorkshopStage::ShaftReady;
@@ -3210,6 +4337,7 @@ bool PrototypeWorld::UsePowerStation(bool allowRepair)
 
 void PrototypeWorld::DrillBedrock()
 {
+    if(!RequireBackpack()) return;
     const int index=FindNearbyFacility();
     if(index<0 || m_Facilities[index].type!=TypeId(FacilityType::MineralExtractionSorting)) {
         SetDialogue("[암반 채굴] 채굴·광물선별장 입구에서 암반을 찾으세요."); return;
@@ -3217,6 +4345,7 @@ void PrototypeWorld::DrillBedrock()
     auto& site=m_Facilities[index];
     if(!site.inspected) { SetDialogue("[암반 채굴] Q로 광맥을 조사하세요."); return; }
     if(site.bedrockMined) { SetDialogue("[암반 채굴] 이 암반 광맥의 광석은 모두 회수했습니다."); return; }
+    if(HasDrill() && !m_DrillUses) {SetDialogue("착암기가 마모되었습니다. 작업대에서 기계부품 1개로 수리하세요. (B → 착암기)");return;}
     if(!HasDrill()) {
         SetDialogue("[암반 채굴] 휴대용 착암기가 필요합니다. 표층 광석은 기본 채굴 도구로 G 채집."); return;
     }
@@ -3227,6 +4356,9 @@ void PrototypeWorld::DrillBedrock()
     if(m_Stamina<effort) { SetDialogue("[암반 채굴] 기력이 부족합니다. 잠시 쉬고 다시 시도하세요."); return; }
     m_Resources[Ore]+=amount;
     site.bedrockMined=true;
+    Gesture(6);
+    --m_DrillUses;
+    m_Contamination=fminf(100.f,m_Contamination+(m_Outfit==ItemArt::Workwear?2.f:4.f));
     m_Stamina-=effort;
     m_GatherReadyAt=m_WorldSeconds+1.f;
     SetDialogue("[암반 채굴] 착암기로 단단한 암반을 뚫어 광석 "+std::to_string(amount)+"개를 회수했습니다.");
@@ -3247,16 +4379,101 @@ std::array<std::wstring,3> PrototypeWorld::PumpGuide() const
     const bool waterFirst=!m_WaterInspected || (needDrink && !studied && !diagnosed);
     const bool needShop=!live && !fixed && !waterFirst && ((!diagnosed && !studied) || wood<2);
     const auto supplies=L"탱크 "+std::to_wstring(m_WaterServings)+L"/8   ·   비축 "+std::to_wstring(m_PumpReserve)+L"/8";
-    // Urgent needs interrupt the hint only. Repair progress stays in the world.
-    if(m_Thirst<kLowNeed && (m_Resources[ItemArt::Water]>0 || m_WaterServings>0)) {
-        const bool carried=m_Resources[ItemArt::Water]>0;
-        return {L"수분 부족",carried?L"B  배낭에서 정수된 물 마시기":L"청록색 물탱크에서 E로 마시기",supplies};
+    // Keep the current goal in the world when an urgent need takes precedence.
+    if(m_Sleeping) {
+        const int minutes=int(DayLighting::WorldHour(m_WorldSeconds)*60.f);
+        const int elapsed=int((m_WorldSeconds-m_SleepStart)*60.f/DayLighting::SecondsPerHour);
+        return {std::wstring(m_SleepOnSofa?L"소파에서 휴식":L"침대에서 수면"),
+            std::to_wstring(minutes/60)+L":"+(minutes%60<10?L"0":L"")+std::to_wstring(minutes%60)+L"  ·  피로 "+std::to_wstring(int(m_Fatigue)),
+            std::to_wstring(elapsed/60)+L"시간 "+std::to_wstring(elapsed%60)+L"분 경과  ·  Shift+R 기상"};
+    }
+    if(m_Bleeding) {
+        if(!CanUseBackpack()) return {L"출혈 중",L"배낭 옆에서 F로 회수",L"안전한 곳으로 이동하세요"};
+        if(m_Resources[ItemArt::Bandage] || m_Resources[ItemArt::ClothWrap] || m_Resources[ItemArt::MedicalSupplies] || m_Resources[ItemArt::Medkit])
+            return {L"출혈 중",L"B  붕대 또는 구급품 사용",L"지혈 후 침대에서 회복하세요"};
+        if(m_Resources[ItemArt::CleanCloth])
+            return {L"출혈 중",L"Ctrl+B  임시 붕대 만들기",L"깨끗한 옷감 사용  ·  B  처치"};
+        return {L"출혈 중",L"의료시설에서 붕대 찾기",L"깨끗한 옷감으로 임시 붕대 제작"};
+    }
+    if(m_Recipe>=0 && m_Recipe<HouseholdRecipeCount()) {
+        const int left=int(ceilf(fmaxf(0.f,m_CookUntil-m_WorldSeconds)));
+        return {L"제작 중",std::wstring(ItemArt::Name(recipes[m_Recipe].result))+L"  ·  "+std::to_wstring(left)+L"초",L"이동 또는 Esc로 취소"};
+    }
+    const auto direction=[](float dx,float dy) {
+        const float distance=std::hypot(dx,dy);
+        const float sx=dx-dy,sy=dx+dy;
+        const wchar_t* arrow=std::abs(sx)<std::abs(sy)*.42f?(sy>0?L"↑":L"↓"):
+            std::abs(sy)<std::abs(sx)*.42f?(sx>0?L"→":L"←"):
+            sy>0?(sx>0?L"↗":L"↖"):(sx>0?L"↘":L"↙");
+        return std::wstring(arrow)+L" "+std::to_wstring(int(std::ceil(WorldContent::TilesToMetres(distance))))+L" m";
+    };
+    if(m_Thirst<kLowNeed) {
+        if(m_WaterServings>0 && NearWaterPoint())
+            return {L"수분 부족",L"E  급수 설비에서 바로 마시기",supplies};
+        if(CanUseBackpack() && m_Resources[ItemArt::Water]>0)
+            return {L"수분 부족",L"B  배낭에서 정수된 물 마시기",L"남은 식수 "+std::to_wstring(m_Resources[ItemArt::Water])+L"회분"};
+        if(StarterItemsVisible() && CanUseBackpack() && !m_Loot[0].collected)
+            return {L"수분 부족",L"선반에서 물병 줍기",L"B  배낭에서 마시기"};
+        const auto distanceTo=[&](WalkTile p) {return std::hypot(p[0]-m_PlayerX,p[1]-m_PlayerY);};
+        const WalkTile* target=m_WaterServings>0?&m_WaterPoint:nullptr;
+        float best=target?distanceTo(*target):1e6f;
+        if(CanUseBackpack() && ResourceLoad()<120) for(const auto& outlet:m_NeighborhoodWater) {
+            if(!outlet.placed || (outlet.stock.resourceTaken>=WaterOutletRule(outlet).stock &&
+               outlet.stock.resourceReadyAt>m_WorldSeconds)) continue;
+            const float d=distanceTo(outlet.access);
+            if(d<best) {target=&outlet.access;best=d;}
+        }
+        if(target) {
+            const bool pump=target==&m_WaterPoint;
+            return {L"수분 부족",std::wstring(pump?L"청록 수도전  ":L"파란 급수전  ")+
+                direction((*target)[0]-m_PlayerX,(*target)[1]-m_PlayerY),
+                m_Interior.model>=0?L"현관을 통해 밖으로 이동하세요":pump?L"E  수도전에서 마시기":L"F  식수 받기  ·  B  마시기"};
+        }
+        if(!CanUseBackpack()) return {L"수분 부족",L"F  내려둔 배낭 회수",L"급수전에서 식수를 담으세요"};
+        return {L"수분 부족",ResourceLoad()>=120?L"배낭에 한 칸을 비우세요":L"급수전 보충을 기다리세요",L"물병이나 수프를 찾아보세요"};
     }
     if(m_Satiety<kLowNeed && m_Thirst>=kLowNeed) {
-        const bool carried=m_Resources[ItemArt::Ration] || m_Resources[ItemArt::Crop] || m_Resources[ItemArt::Fish];
+        const bool carried=CanUseBackpack() && (m_Resources[ItemArt::Ration] || m_Resources[ItemArt::Crop] ||
+            m_Resources[ItemArt::Fish] || m_Resources[ItemArt::Bread] || m_Resources[ItemArt::Soup]);
         if(carried || m_LocalField>=0)
-            return {L"포만 부족",carried?L"B  배낭에서 식량 먹기":L"녹색 표지를 따라 재배지로",
+            return {L"포만 부족",carried?L"B  배낭에서 식량 먹기":L"F1 재배지 방향 확인",
                 carried?L"식사 후 복구 안내가 이어집니다":L"Q  조사  ·  G  수확  ·  B  먹기"};
+    }
+    if(m_Interior.model>=0 && !m_WaterInspected && StarterItemsVisible()) {
+        const bool spare=std::any_of(m_Loot.begin(),m_Loot.end(),[](const auto& item){return !item.collected;});
+        if(m_Fatigue>=kHighFatigue || m_Wrapped)
+            return {L"내 거처  ·  회복",L"침대 옆에서 Shift+R",L"1 짧은 휴식  ·  3 아침까지"};
+        if(!m_Resources[ItemArt::Water] && !m_Loot[0].collected)
+            return {L"내 거처  ·  외출 준비",L"선반의 파란 물병을 가까이서 클릭",L"F 줍기  ·  B 배낭  ·  H 집 주소"};
+        const bool packMeal=!m_Resources[ItemArt::Ration] && (!m_Loot[1].collected || !m_Loot[6].collected);
+        const bool packKit=!m_Resources[ItemArt::Medkit] && (!m_Loot[2].collected || !m_Loot[7].collected);
+        if(CanUseBackpack() && (packMeal || packKit))
+            return {L"내 거처  ·  외출 준비",packMeal && packKit?L"선반에서 식량과 의료 키트 챙기기":
+                packMeal?L"긴 이동에 대비해 식량 챙기기":L"부상에 대비해 의료 키트 챙기기",
+                L"F 줍기  ·  B 배낭  ·  E 현관 열기"};
+        return {L"내 거처  ·  외출 준비",L"출입문 앞에서 E로 열기",
+            spare?L"B 배낭  ·  Ctrl+B 제작  ·  H 주소":L"밖으로 나가 청록 수도전 찾기"};
+    }
+    if(live && !NearWaterPoint() && m_WorldSeconds>m_PumpFlowUntil+5.f) {
+        const int city=PlayerCity();
+        if(city>=0 && city<int(m_CityWorkshops.size()) && m_CityWorkshops[city].site>=0) {
+            const auto& local=m_CityWorkshops[city];
+            if(local.oreOrder==OreOrder::Ready)
+                return {L"가공 완료",L"공방에서 Enter로 부품 수령",L"F1 공방 위치  ·  Alt+J 주민 수첩"};
+            if(local.stage==WorkshopStage::Idle && m_PlayerDiscovery<=0)
+                return {L"생활권  ·  동력 연구",L"공방에서 Q 조사 · K 학습 · P 연구",L"F1 공방 위치  ·  Alt+J 주민 수첩"};
+            if(local.stage==WorkshopStage::Idle && m_Resources[ItemArt::Shaft])
+                return {L"생활권  ·  공방 복구",L"공방에서 Enter로 구동축 장착",L"전자부품 1  ·  충전 셀 1 준비"};
+            if(local.stage==WorkshopStage::Idle)
+                return {L"생활권  ·  공방 복구",L"구동축 제작  ·  고철 1, 기계부품 1",L"Enter 직접 제작  ·  Shift+T 의뢰"};
+            if(local.stage==WorkshopStage::ShaftOrdered)
+                return {L"공방  ·  조립 의뢰",L"I 담당 주민의 작업 상태 확인",L"U 지식 전수  ·  Shift+Y 부품 전달"};
+            if(local.stage==WorkshopStage::ShaftReady)
+                return {L"공방  ·  가동 준비",L"전자부품 1  ·  충전 셀 1 필요",L"Enter 가동  ·  F1 공방 위치"};
+            if(local.stage==WorkshopStage::DrillReady)
+                return {L"공방  ·  제작 완료",L"Shift+T 착암기 수령",L"채굴장에서 Shift+G 암반 채굴"};
+            return {L"생활권  ·  공방 가동",L"Alt+J 주민 부탁과 약속 확인",L"I 작업 현황  ·  F1 생산 안내"};
+        }
     }
     if(live) {
         const wchar_t* hint=m_LastPumpVisitor>=0 && m_PumpFlowUntil>m_WorldSeconds?L"주민이 식수를 마셨습니다  ·  −1":
@@ -3271,27 +4488,23 @@ std::array<std::wstring,3> PrototypeWorld::PumpGuide() const
     const float distance=std::hypot(dx,dy);
     const bool here=needShop?(m_Interior.model>=0?(m_Interior.facility && m_Interior.index==m_LocalWorkshop):
         distance<3.5f && FindNearbyFacility()==m_LocalWorkshop):NearWaterPoint();
-    const float sx=dx-dy,sy=dx+dy;
-    const wchar_t* arrow=std::abs(sx)<std::abs(sy)*.42f?(sy>0?L"↑":L"↓"):
-        std::abs(sy)<std::abs(sx)*.42f?(sx>0?L"→":L"←"):
-        sy>0?(sx>0?L"↗":L"↖"):(sx>0?L"↘":L"↙");
-    std::wstring route=here?L"현장":std::wstring(arrow)+L" "+std::to_wstring(int(std::ceil(WorldContent::TilesToMetres(distance))))+L" m";
+    std::wstring route=here?L"현장":direction(dx,dy);
     if(!here && m_Interior.model>=0) route=L"건물 밖으로";
     std::wstring title,action,detail;
     if(waterFirst) {
         title=L"1/5  식수 확보";
-        action=here?(needDrink?L"E  물 마시기":L"Q  탱크 조사"):L"청록색 물탱크 찾기";
-        detail=m_NpcConversationCount?L"금색 표식  F  줍기  ·  B  배낭":L"주변 주민에게 Shift+E로 길 묻기";
+        action=here?(needDrink?L"E  물 마시기":L"Q  탱크 조사"):L"청록색 수도전 찾기";
+        detail=m_NpcConversationCount?L"F  물품 줍기  ·  B  배낭":L"주변 주민에게 Shift+E로 길 묻기";
     } else if(needShop) {
         const bool inspect=!m_Facilities[m_LocalWorkshop].inspected;
         title=(inspect || (!studied && !diagnosed))?L"2/5  정비 기록":L"3/5  수리 준비";
         action=inspect?L"Q  공방 입구 조사":(!studied && !diagnosed)?L"K  정비 기록 읽기":L"G  공방에서 목재 채집";
-        detail=!here?L"주황 표지를 따라 정비공방으로":
+        detail=!here?L"F1  정비공방 주소 및 거리":
             ResourceLoad()>=120 && wood<2?L"V  물품을 보관해 공간 확보":
             L"목재 "+std::to_wstring(wood)+L"/2   ·   Shift+E  주민 대화";
     } else {
         title=fixed?L"5/5  시험 가동":L"4/5  펌프 정비";
-        action=!here?L"청록색 물탱크로 돌아가기":fixed?
+        action=!here?L"청록색 수도전으로 돌아가기":fixed?
             (m_WaterServings<8?L"Enter  시험 가동":needDrink?L"E  한 모금 마시기":L"수분이 줄면 E로 마시기"):
             diagnosed?L"Enter  손잡이 교체":L"Enter  고장 진단";
         detail=fixed?supplies:L"목재 "+std::to_wstring(wood)+L"/2   ·   급수대에서 정비";
@@ -3305,7 +4518,7 @@ std::string PrototypeWorld::PumpNote() const
     case PumpState::Broken:
         if(m_LocalWorkshop>=0 && m_Facilities[m_LocalWorkshop].studied)
             return "공방 기록 확보 · 급수대에서 Enter로 펌프 손잡이를 점검하세요.";
-        return "보충 펌프 고장 · 주황 말뚝 끝 공방에서 Q 조사 후 K로 정비 기록을 읽으세요.";
+        return "보충 펌프 고장 · F1로 정비공방 위치 확인 후 Q 조사 · K 정비 기록 읽기";
     case PumpState::Diagnosed:
         if(m_Resources[ItemArt::Wood]>=2) return "손잡이 균열 확인 · Enter로 목재 2개를 사용해 교체하세요.";
         return "손잡이 균열 확인 · 공방에서 G로 목재를 모아 배낭에 2개를 넣고 급수대에서 Enter로 교체하세요.";
@@ -3328,7 +4541,7 @@ void PrototypeWorld::ServiceWaterPump()
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         SetDialogue("[정수] 수자원시설에서 내 원수 한 개를 정수해 마셨습니다.");return;
     }
-    if(!NearWaterPoint()) { SetDialogue("[급수 설비] 시작 마을의 청록 물탱크 곁에서 점검합니다."); return; }
+    if(!NearWaterPoint()) { SetDialogue("[급수 설비] 시작 마을의 청록 수도전 곁에서 점검합니다."); return; }
     if(!m_WaterInspected) { SetDialogue("[급수 설비] Q로 설비 표지를 조사하세요."); return; }
     if(m_PumpState==PumpState::Broken) {
         if(m_LocalWorkshop>=0 && m_Facilities[m_LocalWorkshop].studied) m_PumpState=PumpState::Diagnosed;
@@ -3387,6 +4600,11 @@ void PrototypeWorld::IndexGuardCandidates()
 
 void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 {
+    guard.impactRemaining=fmaxf(0.f,guard.impactRemaining-dt);
+    if(guard.disabled) {
+        guard.collapseRemaining=fmaxf(0.f,guard.collapseRemaining-dt);
+        return;
+    }
     if(guard.state==GuardState::Recovering && guard.timer>0.f) {
         guard.timer=fmaxf(0.f,guard.timer-dt);
         return;
@@ -3424,7 +4642,11 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         guard.state=GuardState::Idle;
         guard.timer=0.f;
         if(guard.patrol) {
-            guard.offset=(std::max)(0.f,(std::min)(1.f,guard.offset+(guard.outbound?1.f:-1.f)*dt*.14f));
+            // Survey units pause to scan at regular intervals while idle.
+            // Their route, warning time and encounter reach remain unchanged.
+            const bool scan=guard.Surveyor() && std::fmod(m_WorldSeconds+float(std::abs(guard.home[0])%8),8.f)<1.25f;
+            const float stride=scan?0.f:guard.Surveyor()?.166f:.14f;
+            guard.offset=(std::max)(0.f,(std::min)(1.f,guard.offset+(guard.outbound?1.f:-1.f)*dt*stride));
             if(guard.offset<=0.f || guard.offset>=1.f) guard.outbound=guard.offset<=0.f;
         } else guard.offset=fmaxf(0.f,guard.offset-dt*.5f);
         return;
@@ -3446,9 +4668,11 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     if(guard.state==GuardState::Windup) {
         if(distance<=reach) {
             if(selected==PlayerTarget) {
+                m_InjurySite=1+int((unsigned(guard.district)+unsigned(m_WorldSeconds))%3u);
+                m_Wrapped=false;
                 m_WoundRestRemaining=kWoundRestSeconds;
                 m_Bleeding=true;
-                m_Sleeping=false;
+                m_Sleeping=false;m_WakeAt=0.f;
                 ApplyPlayerDamage(8.f);
                 if(!IsIncapacitated())
                     SetDialogue("[부상] 출혈이 시작됐습니다. 안전한 곳에서 의료 소모품으로 지혈하세요.");
@@ -3483,7 +4707,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 void PrototypeWorld::SelectResidentThreat(size_t guardIndex)
 {
     const auto& guard=m_Guards[guardIndex];
-    if(guard.target<0 || guard.state==GuardState::Idle || guard.state==GuardState::Recovering) return;
+    if(guard.disabled || guard.target<0 || guard.state==GuardState::Idle || guard.state==GuardState::Recovering) return;
     const auto& npc=m_Residents[guard.target];
     if(guard.state!=GuardState::Windup) {
         const auto position=guard.Position();
@@ -3575,6 +4799,7 @@ void PrototypeWorld::BlockSupplyGuard()
     for(auto& guard:m_Guards) {
         if(guard.target!=PlayerTarget || guard.state!=GuardState::Windup) continue;
         guard.state=GuardState::Recovering;
+        Gesture(7);
         guard.timer=5.f;
         SetDialogue("[방어] 공격을 막았습니다. 로봇이 멈춘 동안 물자를 챙기거나 물러나세요.");
     }
@@ -3582,8 +4807,10 @@ void PrototypeWorld::BlockSupplyGuard()
 
 void PrototypeWorld::ShowWorkshopGuide()
 {
-    std::string text="[생활권] 청록 물탱크 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
-        " · E로 마시기. 녹색 말뚝은 식량을 채집할 재배지, 주황 말뚝은 공방으로 이어집니다. 두 길은 시작점에서 만납니다.";
+    std::string text="[생활권] 청록 수도전 "+DirectionTo(float(m_WaterPoint[0]),float(m_WaterPoint[1]))+
+        " · E로 마시기";
+    if(!m_FieldPath.empty()) text+="\n[재배지] "+DirectionTo(float(m_FieldPath.back()[0]),float(m_FieldPath.back()[1]))+
+        " · "+std::to_string(int(WorldContent::TilesToMetres(std::hypot(m_FieldPath.back()[0]-m_PlayerX,m_FieldPath.back()[1]-m_PlayerY))))+"m";
     const int city=PlayerCity();
     if(city>=0 && m_CityWorkshops[city].site>=0) {
         const auto& shop=m_CityWorkshops[city];
@@ -3611,6 +4838,7 @@ void PrototypeWorld::ShowWorkshopGuide()
               " · 상자 "+std::to_string(site.crateCount)+"개 · 보관 작물 "+std::to_string(site.storedCrops)+"개";
     }
     text+="\n내 거처 안 Ctrl+Enter · 보관·휴식·작업 자리 지정";
+    text+="\nAlt+J 주민 수첩 · 부탁과 약속, 알려진 물자 위치 확인";
     text+="\nF5 저장 · F9 이어하기 · Space 다음 쪽";
     SetDialogue(text);
 }
@@ -3653,7 +4881,7 @@ void PrototypeWorld::OpenHomeLayout()
     if(!IsPlayersHome(HomeAddress(m_Interior))) {
         SetDialogue("[자리 지정] 배정받은 내 거처 안에서 사용할 수 있습니다.");return;
     }
-    SetDialogue("[내 거처] 현재 서 있는 곳에 지정\n1 보관 · 2 휴식 · 3 작업\nShift+숫자 지정 해제 · Esc 닫기");
+    SetDialogue("[내 거처] 현재 서 있는 곳에 지정\n1 보관 · 2 침대·소파 옆 휴식 · 3 작업\nShift+숫자 지정 해제 · Esc 닫기");
     m_HomeLayoutOpen=true;
 }
 
@@ -3668,6 +4896,10 @@ bool PrototypeWorld::SelectHomeSite(int index,bool clear)
     const HomeSpot spot{InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation),m_PlayerFloor};
     if(!clear && !IsValidHomeSpot(m_Interior,spot)) {
         SetDialogue("[자리 지정] 집 안의 평평하고 비어 있는 바닥으로 이동하세요.");
+        return true;
+    }
+    if(!clear && use==HomeUse::Rest && NearbyRestFurniture()<0) {
+        SetDialogue("[자리 지정] 침대나 소파 옆을 지정하세요. 지정한 곳에서 자면 긴장이 더 빨리 풀립니다.");
         return true;
     }
     m_HomeSpots[index]=clear?HomeSpot{}:spot;
@@ -3806,6 +5038,7 @@ void PrototypeWorld::TeachCropCrate()
     const int index=FindResidentForAction();
     if(index<0) { SetDialogue("[도면 전수] 주민 가까이에서 O를 누르세요."); return; }
     auto& npc=m_Residents[index];
+    if(!CanTalkToResident(index) || npc.social.trust< -5) {SetDialogue("[도면 전수] 지금은 전수를 받을 수 없습니다.");return;}
     if(npc.crateWorkshop>=0) {
         SetDialogue(npc.crateOrderPending?"[주민 작업] 다음 작업 시간에 주민 소지 목재 4개를 사용합니다.":"[주민 작업] 상자를 이미 제작했습니다. I로 이 주민의 개인 보관 상태를 확인하세요.");
         return;
@@ -3828,6 +5061,7 @@ void PrototypeWorld::TeachCropCrate()
     if(workshop<0) { SetDialogue("[도면 전수] 주민이 작업할 이 마을의 제작·정비공방을 조사하세요."); return; }
     npc.crateWorkshop=workshop;
     npc.crateOrderPending=true;
+    RecordTeaching(index,false);
     ReconsiderResidentWork(index);
     SetDialogue("[도면 전수] 주민이 제작법을 배웠습니다. 주민 소지 목재 4개가 준비되면 다음 작업 시간에 상자 하나를 만들어 개인 보관에 사용합니다.",
         m_ConversingResident==index?index:-1);
@@ -3991,7 +5225,7 @@ void PrototypeWorld::PlaceNeighborhoodWater(size_t first)
         };
         for(size_t outlet=0;outlet<m_NeighborhoodWater.size();++outlet) {
             auto& water=m_NeighborhoodWater[outlet];
-            if(water.district!=home.district || !nearHome(water.access)) continue;
+            if(water.district!=home.district || !nearHome(water.serviceAnchor)) continue;
             resident.waterOutlet=WaterOutletAddress(outlet);
             ++water.residents;
             break;
@@ -4024,7 +5258,7 @@ void PrototypeWorld::PlaceNeighborhoodWater(size_t first)
         }
         if(!found) continue;
         resident.waterOutlet=WaterOutletAddress(m_NeighborhoodWater.size());
-        m_NeighborhoodWater.push_back({access,home.district,1,{}});
+        m_NeighborhoodWater.push_back({access,home.district,1,{},access});
     }
 }
 
@@ -4060,13 +5294,82 @@ int PrototypeWorld::TakeNeighborhoodWater(NeighborhoodWater& outlet,int capacity
     return amount;
 }
 
-int PrototypeWorld::ReachableOutlet() const
+bool PrototypeWorld::OutdoorOutletSpot(WalkTile p) const
+{
+    const int x=p[0],y=p[1];
+    if(abs(x)>=kWorldExtent || abs(y)>=kWorldExtent || p==m_WaterPoint) return false;
+    const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+    if(m_RoadClasses[cell] || m_RailTiles[cell] || m_FacilityAccess[cell] || m_BuildingAccess[cell] ||
+       m_FacilityFootprints[cell] || m_BuildingFootprints[cell] || GetTerrain(x,y)==Terrain::Bridge) return false;
+    return CanWalk(float(x),float(y));
+}
+
+void PrototypeWorld::PlaceOutletFixtures()
+{
+    // The old road position determines who shares stock, not where water
+    // can be drawn. Keep ordering independent of the current state of guards.
+    std::set<WalkTile> used;
+    for(int i=0;i<int(m_NeighborhoodWater.size());++i) {
+        auto& outlet=m_NeighborhoodWater[i];
+        const auto center=outlet.serviceAnchor;
+        std::vector<WalkTile> homes;
+        for(const auto& resident:m_Residents)
+            if(resident.waterOutlet==WaterOutletAddress(i) && resident.home>=0)
+                homes.push_back(GetWorkSite(resident.home).access);
+        auto valid=[&](WalkTile p) {
+            if(!OutdoorOutletSpot(p) || used.count(p)) return false;
+            for(auto home:homes) {
+                if(home==p || abs(home[0]-p[0])+abs(home[1]-p[1])>kNeighborhoodWaterRange) return false;
+                const auto route=VillagePath(home,p);
+                if(route.empty() || route.size()>kNeighborhoodWaterRange+1) return false;
+            }
+            return true;
+        };
+        // A public tap must not sit in a patrol lane. Use the fixed patrol
+        // envelope, so loading after a patrol stops cannot move the fixture.
+        const auto exposed=[&](WalkTile p) {
+            for(const auto& guard:m_Guards) {
+                const auto a=guard.home,b=guard.patrol?guard.approach:a;
+                const int dx=(std::max)(0,(std::max)((std::min)(a[0],b[0])-p[0],p[0]-(std::max)(a[0],b[0])));
+                const int dy=(std::max)(0,(std::max)((std::min)(a[1],b[1])-p[1],p[1]-(std::max)(a[1],b[1])));
+                if(dx*dx+dy*dy<=9) return true;
+            }
+            return false;
+        };
+        outlet.placed=false;
+        WalkTile fallback{};bool haveFallback=false;
+        for(int radius=0;radius<=kNeighborhoodWaterRange && !outlet.placed;++radius) {
+            for(int dy=-radius;dy<=radius && !outlet.placed;++dy) {
+                const int dx=radius-abs(dy);
+                for(int side:{1,-1}) {
+                    const WalkTile p={{center[0]+side*dx,center[1]+dy}};
+                    if(side<0 && !dx) continue;
+                    if(!valid(p)) continue;
+                    if(exposed(p)) {
+                        if(!haveFallback) {fallback=p;haveFallback=true;}
+                        continue;
+                    }
+                    outlet.access=p;outlet.placed=true;used.insert(p);
+                    break;
+                }
+            }
+        }
+        if(!outlet.placed && haveFallback) {
+            outlet.access=fallback;outlet.placed=true;used.insert(fallback);
+        }
+    }
+}
+
+int PrototypeWorld::ReachableOutlet(int exact) const
 {
     if(m_Interior.model>=0) return -1;
     int nearest=-1;
-    float reach=1.35f;
-    for(int i=0;i<int(m_NeighborhoodWater.size());++i) {
+    float reach=WorldContent::MetresToTiles(1.5f)+.00001f;
+    if(exact>=int(m_NeighborhoodWater.size())) return -1;
+    const int end=exact<0?int(m_NeighborhoodWater.size()):exact+1;
+    for(int i=exact<0?0:exact;i<end;++i) {
         const auto& outlet=m_NeighborhoodWater[i];
+        if(!outlet.placed) continue;
         if(std::abs(outlet.access[0]-m_PlayerX)>=reach || std::abs(outlet.access[1]-m_PlayerY)>=reach) continue;
         const float dx=outlet.access[0]-m_PlayerX,dy=outlet.access[1]-m_PlayerY;
         const float distance=std::hypot(dx,dy);
@@ -4084,9 +5387,9 @@ int PrototypeWorld::ReachableOutlet() const
     return nearest;
 }
 
-bool PrototypeWorld::TryFillWaterFromOutlet()
+bool PrototypeWorld::TryFillWaterFromOutlet(int exact)
 {
-    const int index=ReachableOutlet();
+    const int index=ReachableOutlet(exact);
     if(index<0) return false;
     auto* nearest=&m_NeighborhoodWater[index];
 
@@ -4143,6 +5446,8 @@ bool PrototypeWorld::UpdateResidentRest(ResidentNpc& npc)
 
 int PrototypeWorld::ResidentAffinity(int first,int second) const
 {
+    const auto known=m_PeerMemories.find({first,second});
+    if(known!=m_PeerMemories.end()) return known->second.liking;
     const auto pair=WorldContent::UrbanHash(m_WorldSeed ^
         uint32_t((std::min)(first,second))*0x85ebca6bu ^ uint32_t((std::max)(first,second))*0xc2b2ae35u);
     return int(pair%201u)-100;
@@ -4156,7 +5461,12 @@ bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
     if(!neighbor.IsAutonomous() || hungry.village!=neighbor.village || neighbor.rest==ResidentRest::Sleeping ||
        neighbor.machineRecovery>0.f || neighbor.threatWait>0.f ||
        (size_t(donor)<m_ResidentThreats.size() && m_ResidentThreats[donor]>=0) || neighbor.belongings[5]<2) return false;
-    const int affinity=ResidentAffinity(requester,donor);
+    const auto lender=m_PeerMemories.find({requester,donor});
+    const bool returning=lender!=m_PeerMemories.end() && lender->second.social.cropDebt>0;
+    const auto limit=m_PeerMemories.find({donor,requester});
+    if(!returning && limit!=m_PeerMemories.end() && limit->second.social.cropDebt>=3 &&
+       hungry.hunger<1.5f*ResidentNpc::MealHunger) return false;
+    const int affinity=ResidentAffinity(donor,requester)+(returning?25:0);
     if(affinity<=-25 || affinity+neighbor.generosity<50) return false;
 
     const float distance=std::hypot(neighbor.worldX-hungry.worldX,neighbor.worldY-hungry.worldY);
@@ -4173,12 +5483,15 @@ bool PrototypeWorld::TryShareResidentMeal(int requester)
     int donor=-1, best=-101;
     for(int i=0;i<int(m_Residents.size());++i) {
         if(!CanShareResidentMeal(requester,i)) continue;
-        const int affinity=ResidentAffinity(requester,i);
+        const auto memory=m_PeerMemories.find({requester,i});
+        const bool owed=memory!=m_PeerMemories.end() && memory->second.social.cropDebt>0;
+        const int affinity=ResidentAffinity(requester,i)+(owed?205:0);
         if(affinity>best) {donor=i;best=affinity;}
     }
     if(donor<0) return false;
     --m_Residents[donor].belongings[5];
     ++hungry.belongings[5];
+    ShareAidMemory(requester,donor,ItemArt::Crop);
     RecordMonitorEvent(hungry.village,"resident_food_shared","주민이 여분 작물을 이웃에게 직접 건넸습니다.",
         MonitoringDistrictAt(hungry.worldX,hungry.worldY,hungry.village));
     return true;
@@ -4220,10 +5533,13 @@ bool PrototypeWorld::UpdateFoodWork(ResidentNpc& npc)
         auto& supply=m_Facilities[npc.foodSupply];
         if(AvailableHarvest(supply.stock,ResourceFor(supply.type))>0) source=npc.foodSupply;
     }
-    if(source<0) return false;
-    if(!AtWorkStation(npc,source)) return true;
+    if(source<0 || source>=int(m_Facilities.size())) return false;
     auto& site=m_Facilities[source];
     const auto rule=ResourceFor(site.type);
+    // A depleted field must not monopolize the resident's itinerary while a
+    // personal plot needs watering. Re-evaluate the stock on every arrival.
+    if(rule.item!=ItemArt::Crop || AvailableHarvest(site.stock,rule)<=0) return false;
+    if(!AtWorkStation(npc,source)) return true;
     const int amount=AvailableHarvest(site.stock,rule);
     if(amount>0) {
         TakeHarvest(site.stock,rule,amount);
@@ -4245,10 +5561,11 @@ bool PrototypeWorld::UpdateResidentFarm(ResidentNpc& npc)
     if(action==CropAction::Wait || (action==CropAction::Plant && !npc.hasCropSeed)) return false;
     const auto& site=m_Facilities[npc.field];
     const auto rule=ResourceFor(site.type);
+    const bool rainWater=action==CropAction::Water && DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds).rain>=.5f;
     // Keep a serving for the resident and leave any unavailable farm task pending.
     if(action==CropAction::Harvest) {
         if(npc.belongings[ItemArt::Crop]>kResidentStorageLimit-rule.amount) return false;
-    } else if(npc.drinkingWater<2) {
+    } else if(!rainWater && npc.drinkingWater<2) {
         const int refill=(std::min)(2-npc.drinkingWater,npc.homeWater-1);
         if(refill<=0) return false;
         if(AtWorkStation(npc,npc.home)) {
@@ -4267,8 +5584,10 @@ bool PrototypeWorld::UpdateResidentFarm(ResidentNpc& npc)
         RecordMonitorEvent(npc.village,"resident_harvest","주민이 직접 재배한 작물을 수확했습니다.",site.district);
     } else {
         if(action==CropAction::Plant) npc.hasCropSeed=false;
-        --npc.drinkingWater;
+        if(!rainWater) --npc.drinkingWater;
         WaterCropPlot(npc.cropPlot,rule);
+        RecordMonitorEvent(npc.village,action==CropAction::Plant?"resident_planted":"resident_watered",
+            action==CropAction::Plant?"주민이 개인 종자와 물을 써서 작물을 심었습니다.":rainWater?"주민이 빗물로 밭에 물을 주었습니다.":"주민이 자기 물로 재배지에 물을 주었습니다.",site.district);
     }
     FinishResidentWork(npc);
     return true;
@@ -4277,7 +5596,7 @@ bool PrototypeWorld::UpdateResidentFarm(ResidentNpc& npc)
 int PrototypeWorld::ResidentSupplyAvailable(int address,int item)
 {
     if(auto* outlet=WaterOutletAt(address))
-        return item==ItemArt::RawWater?AvailableHarvest(outlet->stock,WaterOutletRule(*outlet)):0;
+        return outlet->placed && item==ItemArt::RawWater?AvailableHarvest(outlet->stock,WaterOutletRule(*outlet)):0;
     const auto site=GetWorkSite(address);
     if(item==ItemArt::Wood && (IsPlayersHome(address) || HomeResident(address)>=0))
         return 0;
@@ -4304,17 +5623,38 @@ bool PrototypeWorld::FindResidentSupplyRoute(ResidentNpc& npc,int item)
         for(const int id:m_ResidentSupplySites[item]) consider(id);
     }
     std::sort(candidates.begin(),candidates.end());
-    for(const auto& candidate:candidates) {
-        const int id=candidate.second;
-        const auto end=WorkAccess(id);
-        auto route=ResidentWorkPath(npc,from,end);
-        if(route.empty()) continue;
+    const auto* danger=npc.retreatGuard>=0 && !m_Guards[npc.retreatGuard].disabled?
+        &m_Guards[npc.retreatGuard]:nullptr;
+    std::vector<WalkTile> fallback;
+    int fallbackSite=-1;
+    const auto select=[&](int id,const std::vector<WalkTile>& route) {
         npc.supplyItem=item;
         npc.supplySite=id;
         if(!leavingHome) {
             npc.workDestination=id;
             npc.workRoute.assign(route.rbegin(),route.rend());
         }
+    };
+    for(const auto& candidate:candidates) {
+        const int id=candidate.second;
+        const auto end=WorkAccess(id);
+        auto route=ResidentWorkPath(npc,from,end);
+        if(route.empty()) continue;
+        if(danger && item==ItemArt::RawWater) {
+            const auto p=danger->Position();
+            // Compare reachable outlets before crossing a known hazard. Starting
+            // inside the affected area should not rule out an escape route.
+            const auto exposed=[&](const WalkTile& t){return std::hypot(t[0]-p[0],t[1]-p[1])<=kGuardPursuitLimit;};
+            if(std::any_of(route.begin(),route.end(),exposed)) {
+                if(fallbackSite<0) {fallbackSite=id;fallback=std::move(route);}
+                continue;
+            }
+        }
+        select(id,route);
+        return true;
+    }
+    if(fallbackSite>=0) {
+        select(fallbackSite,fallback);
         return true;
     }
     npc.supplyRetryAt[item]=m_WorldSeconds+30.f;
@@ -4416,6 +5756,7 @@ bool PrototypeWorld::ObtainResidentMaterial(ResidentNpc& npc,int item,int needed
 {
     const int missing=needed-npc.belongings[item];
     if(missing<=0) return false;
+    if(TryShareWorkMaterial(int(&npc-m_Residents.data()),item)) return true;
     if(npc.homeSupplies[item]>0) {
         if(AtWorkStation(npc,npc.home)) {
             const int amount=(std::min)(missing,npc.homeSupplies[item]);
@@ -4468,14 +5809,21 @@ void PrototypeWorld::UseCropCrate()
 
 bool PrototypeWorld::NearWaterPoint() const
 {
-    return m_Interior.model<0 && hypotf(m_PlayerX-m_WaterPoint[0],m_PlayerY-m_WaterPoint[1])<1.35f;
+    if(m_Interior.model>=0) {
+        if(m_PlayerFloor!=0 || m_CisternSite<0 || HomeAddress(m_Interior)!=m_CisternSite) return false;
+        const auto& furniture=RoomDecorations();
+        for(int i=0;i<int(furniture.size());++i)
+            if(furniture[i].asset==SupplyMesh::Cistern) return CanReachFurniture(i,1.5f);
+        return false;
+    }
+    return WorldContent::TilesToMetres(hypotf(m_PlayerX-m_WaterPoint[0],m_PlayerY-m_WaterPoint[1]))<=1.5f;
 }
 
 // A tile centre alone does not establish that the intervening pavement is clear.
 std::vector<PrototypeWorld::WalkTile> PrototypeWorld::ResidentWorkPath(
     const ResidentNpc& npc,WalkTile start,WalkTile goal) const
 {
-    const auto* avoid=npc.retreatGuard>=0?&m_Guards[npc.retreatGuard]:nullptr;
+    const auto* avoid=npc.retreatGuard>=0 && !m_Guards[npc.retreatGuard].disabled?&m_Guards[npc.retreatGuard]:nullptr;
     auto route=VillagePath(start,goal,20,avoid);
     // A straight line between home and work can cross the river far from a bridge.
     if(route.empty()) route=VillagePath(start,goal,100,avoid);
@@ -4735,6 +6083,126 @@ void PrototypeWorld::ExpandDistrictPopulation()
     }
 }
 
+// Later households can inherit a door on an earlier patrol. Preserve guard
+// indices, segment length and direction of travel when moving those routes.
+void PrototypeWorld::ClearHomePatrols()
+{
+    std::vector<WalkTile> doors;
+    for(const auto& npc:m_Residents) if(npc.home>=0) doors.push_back(GetWorkSite(npc.home).access);
+    if(m_StarterHome>=0) doors.push_back(GetWorkSite(m_StarterHome).access);
+    auto blocked=[&](WalkTile a,WalkTile b) {
+        for(const auto& door:doors) {
+            const int dx=(std::max)({a[0]-door[0],door[0]-b[0],0});
+            const int dy=(std::max)({a[1]-door[1],door[1]-b[1],0});
+            if(dx*dx+dy*dy<=kGuardPursuitLimit*kGuardPursuitLimit) return true;
+        }
+        return false;
+    };
+    for(auto& g:m_Guards) {
+        if(!g.patrol) continue;
+        auto a=g.home,b=g.approach;
+        if(a>b) std::swap(a,b);
+        if(!blocked(a,b)) continue;
+        const auto tryStreet=[&](int x,int y,int dx,int dy) {
+            if(abs(x)>=kExtent-3 || abs(y)>=kExtent-3 || !m_RoadClasses[(y+kExtent)*kSide+x+kExtent]) return false;
+            WalkTile start={{x,y}},end={{x+dx*3,y+dy*3}};
+            if(MonitoringDistrictAt(float(x),float(y))!=g.district ||
+               MonitoringDistrictAt(float(end[0]),float(end[1]))!=g.district || blocked(start,end)) return false;
+            if(std::hypot(float(x-m_StartX),float(y-m_StartY))<6.f) return false;
+            for(const auto& other:m_Guards)
+                if(&g!=&other && std::hypot(float(other.home[0]-x),float(other.home[1]-y))<7.f) return false;
+            for(int i=0;i<=60;++i) if(!CanWalk(x+i*.05f*dx,y+i*.05f*dy)) return false;
+            g.home=start;g.approach=end;
+            return true;
+        };
+        bool placed=false;
+        for(int r=0;r<=48 && !placed;++r)
+            for(int y=-r;y<=r && !placed;++y) for(int x=-r;x<=r && !placed;++x) {
+                if((std::max)(abs(x),abs(y))!=r) continue;
+                placed=tryStreet(a[0]+x,a[1]+y,1,0) || tryStreet(a[0]+x,a[1]+y,0,1);
+            }
+    }
+}
+
+void PrototypeWorld::PlaceWaterStation()
+{
+    const WalkTile start={{m_StartX,m_StartY}};
+    // Locate the standpipe on an accessible utility apron, never on the car
+    // lanes or on a doorway. A surviving neighbourhood outlet is a fallback.
+    std::vector<std::pair<int,WalkTile>> aprons;
+    // The indoor reservoir and public outlet draw on one physical stock.
+    // Keep the reservoir in the local workshop when the plant is out of town.
+    m_CisternSite=m_LocalWorkshop;
+    int nearestPlant=42;
+    auto apron=[&](WalkTile access,int priority) {
+        for(int dy=-3;dy<=3;++dy) for(int dx=-3;dx<=3;++dx) {
+            const int x=access[0]+dx,y=access[1]+dy;
+            if(abs(x)>=kWorldExtent || abs(y)>=kWorldExtent || dx*dx+dy*dy>10) continue;
+            const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+            if(m_RoadClasses[cell] || m_RailTiles[cell] || m_FacilityFootprints[cell] ||
+                m_BuildingFootprints[cell] || m_BuildingAccess[cell] || m_FacilityAccess[cell] ||
+                GetTerrain(x,y)==Terrain::Bridge || !CanWalk(float(x),float(y))) continue;
+            const int distance=abs(x-m_StartX)+abs(y-m_StartY);
+            aprons.emplace_back(priority+distance+6*(dx*dx+dy*dy),WalkTile{{x,y}});
+        }
+    };
+    for(const auto& site:m_Facilities) {
+        if(site.type!=TypeId(FacilityType::IntegratedWaterFacility) ||
+           MonitoringCityForDistrict(site.district)!=m_StartCity) continue;
+        const auto offset=WorldContent::FacilityAccessOffset(site.type);
+        const int distance=abs(site.x+offset.x-m_StartX)+abs(site.y+offset.y-m_StartY);
+        if(distance<nearestPlant) {
+            nearestPlant=distance;
+            m_CisternSite=int(&site-m_Facilities.data());
+        }
+        apron({{site.x+offset.x,site.y+offset.y}},0);
+    }
+    for(const auto& tap:m_NeighborhoodWater)
+        if(abs(tap.access[0]-m_StartX)+abs(tap.access[1]-m_StartY)<80) apron(tap.access,10);
+    if(!m_WorkshopPath.empty()) apron(m_WorkshopPath.back(),32);
+    if(!m_FieldPath.empty()) apron(m_FieldPath.back(),32);
+    // A neighbourhood standpipe may share a residential forecourt in towns
+    // whose treatment plant is distant. Do not occupy the home entry tile.
+    if(m_StarterHome>=0) apron(WorkAccess(m_StarterHome),22);
+    for(int i=0;i<int(m_Buildings.size());++i) {
+        const auto& b=m_Buildings[i];
+        if(abs(b.x-m_StartX)+abs(b.y-m_StartY)>16) continue;
+        const auto id=int(m_Facilities.size())+i;
+        apron(WorkAccess(id),48);
+    }
+    std::sort(aprons.begin(),aprons.end());
+    int best=INT_MAX;
+    for(const auto& candidate:aprons) {
+        if(candidate.first>=best) break;
+        const auto tile=candidate.second;
+        const auto route=VillagePath(start,tile);
+        if(route.empty()) continue;
+        const int direct=abs(tile[0]-start[0])+abs(tile[1]-start[1]);
+        const bool exposed=std::any_of(m_Guards.begin(),m_Guards.end(),[&](const DistrictGuard& g) {
+            if(g.disabled) return false;
+            return std::any_of(route.begin(),route.end(),[&](const WalkTile& step) {
+                const int dx=g.home[0]-step[0],dy=g.home[1]-step[1];
+                return dx*dx+dy*dy<=(g.patrol?16:9);
+            });
+        });
+        const int score=candidate.first+int(route.size())-1-direct+(exposed?35:0);
+        if(score<best) {best=score;m_WaterPoint=tile;}
+    }
+    if(best==INT_MAX) {
+        // On exceptional maps search a reachable pedestrian tile, never a traffic lane.
+        for(int r=1;r<=32;++r) for(int dy=-r;dy<=r;++dy) for(int dx=-r;dx<=r;++dx) {
+            if(abs(dx)!=r && abs(dy)!=r) continue;
+            const int x=start[0]+dx,y=start[1]+dy;
+            if(abs(x)>=kWorldExtent || abs(y)>=kWorldExtent) continue;
+            const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
+            if(!m_RoadClasses[cell] && !m_FacilityAccess[cell] && !m_BuildingAccess[cell] &&
+               !m_RailTiles[cell] && !m_FacilityFootprints[cell] && !m_BuildingFootprints[cell] &&
+               GetTerrain(x,y)!=Terrain::Bridge && CanWalk(float(x),float(y)) &&
+               !VillagePath(start,{{x,y}}).empty()) {m_WaterPoint={{x,y}};return;}
+        }
+    }
+}
+
 void PrototypeWorld::InitializeVillageWalk()
 {
     const WalkTile start={{m_StartX,m_StartY}};
@@ -4756,17 +6224,12 @@ void PrototypeWorld::InitializeVillageWalk()
     };
     connect(FacilityType::FabricationRepairWorkshop,m_LocalWorkshop,m_WorkshopPath);
     connect(FacilityType::CropProduction,m_LocalField,m_FieldPath);
-    const auto& path=m_FieldPath.empty()?m_WorkshopPath:m_FieldPath;
-    m_WaterPoint=start;
-    if(path.size()>5) m_WaterPoint=path[3];
     if(m_LocalWorkshop<0) return;
     for(size_t i=0;i<m_Residents.size();++i) {
         auto& npc=m_Residents[i];
         if(npc.village!=m_StartCity || npc.role!=0) continue;
         m_LocalWorker=int(i);
-        const auto station=m_WorkshopPath.back();
-        npc.worldX=npc.goalX=float(station[0]);
-        npc.worldY=npc.goalY=float(station[1]);
+        // A specialist retains a home and schedule like any other resident.
         break;
     }
 }

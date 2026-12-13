@@ -43,7 +43,9 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 38;
+constexpr int kCurrentSaveVersion = 46;
+constexpr int kMaxSaveBytes=16*1024*1024;
+constexpr int kMaxStoredCount=1000000;
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data);
 
@@ -60,9 +62,12 @@ bool WriteSaveFile(const std::wstring& path,const std::string& data) {
             if(!ReadSaveFile(path,previousFormat,previousPayload)) return false;
         }
     }
+    // Keep the last readable file intact if a new payload exceeds the reader's limit.
+    const auto header="REASCEND-"+std::to_string(kCurrentSaveVersion)+" "+std::to_string(Checksum(data))+"\n";
+    if(header.size()+data.size()>kMaxSaveBytes) return false;
     const auto temporary=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
     std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
-    file << "REASCEND-" << kCurrentSaveVersion << ' '<<Checksum(data)<<'\n'<<data;
+    file << header << data;
     file.close();
     const bool ok=bool(file) && MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
     if(!ok) DeleteFileW(temporary.c_str());
@@ -71,7 +76,7 @@ bool WriteSaveFile(const std::wstring& path,const std::string& data) {
 
 bool ReadSaveFile(const std::wstring& path,int& format,std::string& data) {
     std::ifstream file(path,std::ios::binary|std::ios::ate);
-    if(!file || file.tellg()>16*1024*1024) return false;
+    if(!file || file.tellg()>kMaxSaveBytes) return false;
     file.seekg(0);
     std::string version;
     uint32_t hash=0;
@@ -107,7 +112,10 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
             size_t(t.index)<(t.facility?m_Facilities.size():m_Buildings.size())));
     };
     if(!target(m_Interior) || m_CrateWorkshop< -1 || m_CrateWorkshop>=int(m_Facilities.size()+m_Buildings.size())) return false;
-    for(int i=0;i<ItemArt::Water;++i) a(m_Resources[i]);
+    for(int i=0;i<ItemArt::Water;++i) {
+        a(m_Resources[i]);
+        if(!a.good() || m_Resources[i]<0 || m_Resources[i]>kMaxStoredCount) return false;
+    }
     for(auto& value:m_DistrictStores[WorkshopDistrict()]) a(value);
     for(auto& value:m_Knowledge) {a(value); if(value<0 || value>2) return false;}
     for(auto& item:m_Loot) a(item.worldX,item.worldY,item.collected);
@@ -155,7 +163,7 @@ bool PrototypeWorld::ArchiveInventoryRange(Archive& archive,int first,int last)
     const auto supplies=[&](PlayerInventory& items) {
         for(int i=first;i<=last;++i) {
             archive(items[i]);
-            if(!archive.good() || items[i]<0) return false;
+            if(!archive.good() || items[i]<0 || items[i]>kMaxStoredCount) return false;
         }
         return true;
     };
@@ -255,9 +263,11 @@ bool PrototypeWorld::ArchiveSuccession(Archive& archive)
         return loc.usesBuildingSurface && room.index>=0 && size_t(room.index)<sites;
     };
     const auto inventory=[&](PlayerInventory& items) {
-        for(auto& value:items) {
+        for(int slot=0;slot<=ItemArt::EmptyCell;++slot) {
+            auto& value=items[slot];
             archive(value);
-            if(!archive.good() || value<0) return false;
+            if(!archive.good() || value<0 || value>kMaxStoredCount ||
+               (slot>ItemArt::Chip && slot<ItemArt::Shaft && value)) return false;
         }
         return true;
     };
@@ -384,7 +394,188 @@ bool PrototypeWorld::ArchiveHomeLayout(Archive& archive)
     return true;
 }
 
-bool PrototypeWorld::SaveGame(const std::wstring& path)
+template<class Archive>
+bool PrototypeWorld::ArchiveHousehold(Archive& archive)
+{
+    if(!ArchiveInventoryRange(archive,ItemArt::CleanCloth,ItemArt::Count-1)) return false;
+    // Old remains are stored with the original inventory width through EmptyCell.
+    // Append the new portion in stable locker order without changing that layout.
+    const auto tail=[&](PlayerInventory& items) {
+        for(int i=ItemArt::CleanCloth;i<ItemArt::Count;++i) {
+            archive(items[i]);
+            if(!archive.good() || items[i]<0 || items[i]>kMaxStoredCount) return false;
+        }
+        return true;
+    };
+    for(auto& remains:m_Remains) {
+        if(!tail(remains.items)) return false;
+        std::vector<int> keys;
+        for(const auto& locker:remains.lockers) keys.push_back(locker.first);
+        std::sort(keys.begin(),keys.end());
+        for(int key:keys) if(!tail(remains.lockers.at(key))) return false;
+    }
+    archive(m_FlashlightCharge,m_FlashlightOn,m_Outfit,m_CookUntil,m_Recipe,m_FavoriteRecipe);
+    const auto valid=[](int id) {return id>=-1 && id<HouseholdRecipeCount();};
+    if(!archive.good() || !valid(m_Recipe) || !valid(m_FavoriteRecipe) ||
+       !(m_FlashlightCharge>=0.f && m_FlashlightCharge<=100.f) ||
+       (m_Outfit!=-1 && m_Outfit!=ItemArt::Jacket && m_Outfit!=ItemArt::Workwear && m_Outfit!=ItemArt::Boots) ||
+       !(m_CookUntil>=0.f && m_CookUntil<=m_WorldSeconds+DayLighting::SecondsPerDay)) return false;
+    if(archive.reading()) {
+        if(m_Outfit>=0 && !m_Resources[m_Outfit]) m_Outfit=-1;
+        if(!m_Resources[ItemArt::Flashlight] || !m_FlashlightCharge) m_FlashlightOn=false;
+    }
+    return true;
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveGear(Archive& archive)
+{
+    const auto lampList=[&](std::vector<float>& lamps,int owned) {
+        size_t count=lamps.size();
+        archive(count);
+        if(!archive.good() || owned<0 || count>size_t(owned) || count>100000u) return false;
+        lamps.resize(count);
+        for(auto& charge:lamps) {
+            archive(charge);
+            if(!archive.good() || !(charge>=0.f && charge<=100.f)) return false;
+        }
+        return true;
+    };
+    const auto lockerLamps=[&](LampStorage& stored,const PersonalLockers& lockers) {
+        std::vector<int> ids;
+        for(const auto& entry:lockers) if(entry.second[ItemArt::Flashlight]) ids.push_back(entry.first);
+        std::sort(ids.begin(),ids.end());
+        for(int id:ids) if(!lampList(stored[id],lockers.at(id)[ItemArt::Flashlight])) return false;
+        return true;
+    };
+    const auto tools=[&](int& pick,int& drill) {
+        archive(pick,drill);
+        return archive.good() && pick>=0 && pick<=kPickLife && drill>=0 && drill<=kDrillLife;
+    };
+    if(!m_Resources[ItemArt::Flashlight] && m_FlashlightCharge>0.f) return false;
+    if(!tools(m_ToolUses,m_DrillUses) || !lampList(m_SpareLamps,(std::max)(0,m_Resources[ItemArt::Flashlight]-1)) ||
+       !lockerLamps(m_LockerLamps,m_PlayerLockers)) return false;
+    for(auto& body:m_Remains) {
+        if(!tools(body.toolUses,body.drillUses) || !lampList(body.lamps,body.items[ItemArt::Flashlight]) ||
+           !lockerLamps(body.lockerLamps,body.lockers)) return false;
+    }
+    size_t count=m_Dropped.size();
+    archive(count,m_NextDrop);
+    if(!archive.good() || count>kDropLimit || m_NextDrop<1) return false;
+    m_Dropped.resize(count);
+    int previous=0;
+    for(auto& drop:m_Dropped) {
+        auto& loc=drop.location;
+        auto& room=loc.interior;
+        archive(drop.id,drop.item,drop.charge,loc.x,loc.y,loc.elevation,loc.floor,loc.usesBuildingSurface,
+            room.model,room.x,room.y,room.facingX,room.facingY,room.facility,room.index);
+        if(!archive.good() || drop.id<=previous || drop.id>=m_NextDrop || drop.item<0 || drop.item>=ItemArt::Count ||
+           (drop.item>ItemArt::Chip && drop.item<ItemArt::Shaft) ||
+           !(drop.charge>=0.f && drop.charge<=100.f) || (drop.item!=ItemArt::Flashlight && drop.charge!=0.f) ||
+           !(std::abs(loc.x)<=kWorldExtent && std::abs(loc.y)<=kWorldExtent && loc.elevation>=0.f && loc.elevation<=64.f) ||
+           loc.floor<0 || loc.floor>16 || room.model<-1 || room.model>=ModularBuildings::ModelCount) return false;
+        previous=drop.id;
+        if(room.model<0) {
+            if(room.index!=-1 || loc.floor!=0) return false;
+        } else {
+            if(!loc.usesBuildingSurface || room.index<0 ||
+                size_t(room.index)>=(room.facility?m_Facilities.size():m_Buildings.size())) return false;
+            const auto actual=HomeEntrance(HomeAddress(room));
+            if(actual.model!=room.model) return false;
+            room=actual;
+        }
+    }
+    return true;
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveJobs(Archive& archive)
+{
+    if(!archive.expect(m_Residents.size())) return false;
+    std::vector<int> occupied;
+    for(auto& npc:m_Residents) {
+        archive(npc.jobSite,npc.jobTask,npc.jobProgress,npc.nextShift);
+        if(!archive.good() || npc.jobSite< -1 || npc.jobSite>=int(m_Facilities.size()+m_Buildings.size()) ||
+           npc.jobTask<0 || npc.jobTask>RefineOre || (npc.jobSite<0 && npc.jobTask!=0) ||
+           !(npc.jobProgress>=0.f && npc.jobProgress<kBenchDuration) || (npc.jobTask==LeavingShop && npc.jobProgress!=0.f) ||
+           !(npc.nextShift>=0.f && std::isfinite(npc.nextShift))) return false;
+        if(npc.jobSite<0) continue;
+        if((npc.jobSite!=npc.crateWorkshop && npc.jobSite!=m_CityWorkshops[npc.village].site) ||
+           std::find(occupied.begin(),occupied.end(),npc.jobSite)!=occupied.end()) return false;
+        occupied.push_back(npc.jobSite);
+        const auto target=HomeEntrance(npc.jobSite);
+        if(target.model<0 || (npc.jobProgress>0.f && npc.interior.model<0)) return false;
+        if(npc.interior.model>=0 && (npc.interior.facility!=target.facility || npc.interior.index!=target.index ||
+           npc.interior.model!=target.model || npc.floor!=0)) return false;
+    }
+    return true;
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveSocial(Archive& archive)
+{
+    auto validTime=[&](float time) {return time==-1.f || (time>=0.f && time<=m_WorldSeconds);};
+    auto validItem=[](int item) {
+        return item==-1 || item==ItemArt::Wood || item==ItemArt::Crop || item==ItemArt::Water ||
+            item==ItemArt::Scrap || item==ItemArt::MachinePart;
+    };
+    auto memory=[&](SocialMemory& s) {
+        archive(s.trust,s.closeness,s.respect,s.caution,s.gratitude,s.grievance,s.dependence,s.reputation,s.mood,
+            s.agedAt,s.lastTalk,s.lastReward,s.lastTrade,s.lastRefusal,s.lastApology,s.lastItem,s.lastGiftCount,
+            s.lastGift,s.requestedItem,s.promisedUntil,s.cropDebt);
+        if(!archive.good() || s.agedAt<0.f || !validTime(s.agedAt) || !validTime(s.lastTalk) ||
+           !validTime(s.lastReward) || !validTime(s.lastTrade) || !validTime(s.lastRefusal) ||
+           !validTime(s.lastApology) || !validTime(s.lastGift) || !validItem(s.lastItem) ||
+           !validItem(s.requestedItem) || s.lastGiftCount<0 || s.lastGiftCount>100 || s.cropDebt<0 ||
+           (s.promisedUntil!=-1.f && (s.requestedItem<0 || !(s.promisedUntil>=0.f &&
+            s.promisedUntil<=m_WorldSeconds+DayLighting::SecondsPerDay)))) return false;
+        for(int value:{s.trust,s.reputation,s.mood}) if(value< -100 || value>100) return false;
+        for(int value:{s.closeness,s.respect,s.caution,s.gratitude,s.grievance,s.dependence})
+            if(value<0 || value>100) return false;
+        float latest=m_WorldSeconds;
+        for(auto& entry:s.history) {
+            int kind=int(entry.event);
+            archive(kind,entry.item,entry.change,entry.at);
+            if(!archive.good() || kind<0 || kind>=int(SocialEvent::Count) || !validItem(entry.item) ||
+               !validTime(entry.at) || entry.at>latest || (entry.at<0.f)!=(kind==0) ||
+               entry.change< -200 || entry.change>200) return false;
+            latest=entry.at;
+            entry.event=SocialEvent(kind);
+        }
+        return true;
+    };
+    if(!archive.expect(m_Residents.size())) return false;
+    for(auto& npc:m_Residents)
+        if(npc.relationship< -100 || npc.relationship>100 || !memory(npc.social)) return false;
+    size_t count=m_PeerMemories.size();
+    archive(count);
+    if(!archive.good() || count>m_Residents.size()*(m_Residents.size()+1)) return false;
+    auto it=m_PeerMemories.begin();
+    for(size_t i=0;i<count;++i) {
+        int observer=0,subject=0;
+        PeerMemory record;
+        if(!archive.reading()) {
+            observer=it->first.first;subject=it->first.second;record=it->second;++it;
+        }
+        archive(observer,subject,record.liking);
+        if(!archive.good() || observer<0 || observer>=int(m_Residents.size()) ||
+           subject< -1 || subject>=int(m_Residents.size()) || observer==subject ||
+           record.liking< -100 || record.liking>100 || !memory(record.social)) return false;
+        if(archive.reading() && !m_PeerMemories.emplace(std::make_pair(observer,subject),record).second) return false;
+    }
+    return true;
+}
+
+bool PrototypeWorld::ValidPersonalState() const
+{
+    return m_Stress>=0.f && m_Stress<=100.f &&
+        m_RecreationReady>=0.f && m_RecreationReady<=m_WorldSeconds+DayLighting::SecondsPerHour &&
+        (!m_Boots || m_Resources[ItemArt::Boots]>0) && m_Outfit!=ItemArt::Boots &&
+        (m_HandTool==-1 || (m_HandTool==ItemArt::Pick && m_HasGatheringTool) ||
+         (m_HandTool==ItemArt::Drill && HasDrill()));
+}
+
+bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
 {
     ResolvePlayerDeath();
     std::ostringstream payload;
@@ -393,8 +584,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
     int layout=static_cast<int>(m_Layout);
     bool expanded=m_Residents.size()>m_OriginalResidents;
     archive(layout,expanded);
-    bool ok=false;
-    if(!path.empty() && !m_Guards.empty() && ArchiveProgress(archive)) {
+    const auto write=[&]() -> bool {
+        if(path.empty() || m_Guards.empty() || !ValidPersonalState() || !ArchiveProgress(archive)) return false;
         int pumpState=static_cast<int>(m_PumpState);
         archive(m_WaterInspected,m_WaterServings,pumpState,m_PumpReserve);
         int guard=static_cast<int>(m_Guards.front().state);
@@ -408,11 +599,15 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         for(auto& site:m_Facilities)
             if(site.type==TypeId(WorldContent::FacilityType::MineralExtractionSorting)) archive(site.bedrockMined);
         int count=0;
-        for(const auto& parcel:m_Buildings) if(parcel.inspected || parcel.studied || parcel.crateCount) ++count;
+        // Public basins can consume stock before the first Q inspection.
+        const auto changed=[](const auto& parcel) {
+            return parcel.inspected || parcel.studied || parcel.crateCount || parcel.stock.resourceTaken>0;
+        };
+        for(const auto& parcel:m_Buildings) if(changed(parcel)) ++count;
         archive(count);
         for(int i=0;i<int(m_Buildings.size());++i) {
             auto& parcel=m_Buildings[i];
-            if(parcel.inspected || parcel.studied || parcel.crateCount) archive(i,parcel.x,parcel.y,parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt,parcel.inspected,parcel.crateCount,parcel.storedCrops);
+            if(changed(parcel)) archive(i,parcel.x,parcel.y,parcel.studied,parcel.stock.resourceTaken,parcel.stock.resourceReadyAt,parcel.inspected,parcel.crateCount,parcel.storedCrops);
         }
         for(int d=0;d<int(m_DistrictStores.size());++d)
             if(d!=WorkshopDistrict()) for(auto& value:m_DistrictStores[d]) archive(value);
@@ -427,7 +622,11 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
         for(auto& entry:m_PlayerLockers) {
             int id=entry.first;
             archive(id);
-            for(int i=0;i<ItemArt::Water;++i) archive(entry.second[i]);
+            if(id<0 || size_t(id)>=m_Facilities.size()+m_Buildings.size()) return false;
+            for(int i=0;i<ItemArt::Water;++i) {
+                if(entry.second[i]<0 || entry.second[i]>kMaxStoredCount) return false;
+                archive(entry.second[i]);
+            }
         }
         payload<<"\nREGIONS ";
         for(auto& shop:m_CityWorkshops) {
@@ -472,37 +671,49 @@ bool PrototypeWorld::SaveGame(const std::wstring& path)
                 interior.facility,m_BackpackFacing);
         }
         payload<<"\nLOOT_INVENTORY ";
-        if(ArchiveInventoryRange(archive,ItemArt::Water,ItemArt::Chip)) {
-            payload<<"\nPLAYER_SURVIVAL ";
-            archive(m_Bleeding,m_WoundRestRemaining);
-            payload<<"\nRESIDENT_THREATS ";
-            for(auto& npc:m_Residents) archive(npc.threatWait,npc.retreatGuard);
-            payload<<"\nFARMING ";
-            if(ArchiveFarming(archive)) {
-                payload<<"\nPOWER_SYSTEMS ";
-                if(ArchivePowerSystems(archive)) {
-                    payload<<"\nSUCCESSION ";
-                    if(ArchiveSuccession(archive)) {
-                        payload<<"\nHOME_VISITS ";
-                        if(ArchiveHomeVisits(archive)) {
-                            payload<<"\nBARTER_OFFER ";
-                            archive(m_HomeVisitor.wantedItem);
-                            payload<<"\nORE_ORDERS ";
-                            if(ArchiveOreOrders(archive)) {
-                                payload<<"\nHOME_LAYOUT ";
-                                if(ArchiveHomeLayout(archive)) {
-                                    payload<<"\nROOM_SUPPLIES "<<m_TakenSupplies.size()<<' ';
-                                    for(const auto& floor:m_TakenSupplies)
-                                        payload<<floor.first<<' '<<floor.second<<' ';
-                                    ok=WriteSaveFile(path,payload.str());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+        if(!ArchiveInventoryRange(archive,ItemArt::Water,ItemArt::Chip)) return false;
+        payload<<"\nPLAYER_SURVIVAL ";
+        archive(m_Bleeding,m_WoundRestRemaining);
+        payload<<"\nRESIDENT_THREATS ";
+        for(auto& npc:m_Residents) archive(npc.threatWait,npc.retreatGuard);
+        payload<<"\nFARMING ";
+        if(!ArchiveFarming(archive)) return false;
+        payload<<"\nPOWER_SYSTEMS ";
+        if(!ArchivePowerSystems(archive)) return false;
+        payload<<"\nSUCCESSION ";
+        if(!ArchiveSuccession(archive)) return false;
+        payload<<"\nHOME_VISITS ";
+        if(!ArchiveHomeVisits(archive)) return false;
+        payload<<"\nBARTER_OFFER ";
+        archive(m_HomeVisitor.wantedItem);
+        payload<<"\nORE_ORDERS ";
+        if(!ArchiveOreOrders(archive)) return false;
+        payload<<"\nHOME_LAYOUT ";
+        if(!ArchiveHomeLayout(archive)) return false;
+        payload<<"\nROOM_SUPPLIES "<<m_TakenSupplies.size()<<' ';
+        for(const auto& floor:m_TakenSupplies)
+            payload<<floor.first<<' '<<floor.second<<' ';
+        payload<<"\nSOCIAL ";
+        if(!ArchiveSocial(archive)) return false;
+        payload<<"\nREST ";
+        archive(m_WakeAt,m_SleepStart,m_SleepStartFatigue,m_SleepOnSofa);
+        payload<<"\nMACHINES ";
+        archive(m_InjurySite,m_Wrapped,guardCount);
+        for(auto& g:m_Guards) archive(g.health,g.salvaged,g.collapseRemaining,g.impactRemaining);
+        payload<<"\nJOBS ";
+        if(!ArchiveJobs(archive)) return false;
+        payload<<"\nHOUSEHOLD ";
+        if(!ArchiveHousehold(archive)) return false;
+        payload<<"\nGEAR ";
+        if(!ArchiveGear(archive)) return false;
+        payload<<"\nWELLBEING ";
+        archive(m_Stress,m_RecreationReady);
+        payload<<"\nCLOTHING ";
+        archive(m_Boots,m_HandTool);
+        return archive.good() && WriteSaveFile(path,payload.str());
+    };
+    const bool ok=write();
+    if(automatic && ok) return true;
     SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
     return ok;
 }
@@ -666,7 +877,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             auto& items=world->m_PlayerLockers[id];
             for(int slot=0;slot<ItemArt::Water;++slot) {
                 archive(items[slot]);
-                if(!archive.good() || items[slot]<0) return {};
+                if(!archive.good() || items[slot]<0 || items[slot]>kMaxStoredCount) return {};
             }
         }
     }
@@ -852,13 +1063,82 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
                 !world->m_TakenSupplies.emplace(key,mask).second) return {};
         }
     }
+    if(format>=39) {
+        std::string marker;
+        if(!(input>>marker) || marker!="SOCIAL" || !world->ArchiveSocial(archive)) return {};
+    } else {
+        // Keep the old liking score without inventing actions that never occurred.
+        for(auto& npc:world->m_Residents) {
+            npc.relationship=(std::max)(-100,(std::min)(100,npc.relationship));
+            npc.social.trust=npc.relationship/2;
+            npc.social.agedAt=world->m_WorldSeconds;
+        }
+    }
+    if(format>=40) {
+        std::string marker;
+        if(!(input>>marker) || marker!="REST") return {};
+        archive(world->m_WakeAt,world->m_SleepStart,world->m_SleepStartFatigue,world->m_SleepOnSofa);
+        if(!archive.good() || !(world->m_WakeAt>=0.f && world->m_WakeAt<=world->m_WorldSeconds+DayLighting::SecondsPerDay+1.f) ||
+            !(world->m_SleepStart>=0.f && world->m_SleepStart<=world->m_WorldSeconds) ||
+            !(world->m_SleepStartFatigue>=0.f && world->m_SleepStartFatigue<=100.f)) return {};
+    } else {
+        world->m_SleepStart=world->m_WorldSeconds;
+        world->m_SleepStartFatigue=world->m_Fatigue;
+    }
+    if(format>=41) {
+        std::string marker;
+        if(!(input>>marker) || marker!="MACHINES") return {};
+        archive(world->m_InjurySite,world->m_Wrapped);
+        if(!archive.expect(world->m_Guards.size()) || world->m_InjurySite<0 || world->m_InjurySite>3 ||
+           (world->m_Wrapped && world->m_Bleeding)) return {};
+        for(auto& g:world->m_Guards) {
+            archive(g.health,g.salvaged,g.collapseRemaining,g.impactRemaining);
+            if(!archive.good() || !(g.health>=0.f && g.health<=100.f) ||
+               !(g.collapseRemaining>=0.f && g.collapseRemaining<=1.25f) ||
+               !(g.impactRemaining>=0.f && g.impactRemaining<=.22f)) return {};
+            g.disabled=g.health==0.f;
+            if(g.disabled?(g.state!=GuardState::Idle || g.target!=NoTarget):
+                (g.salvaged || g.collapseRemaining>0.f)) return {};
+        }
+    }
+    if(format>=42) {
+        std::string marker;
+        if(!(input>>marker) || marker!="JOBS" || !world->ArchiveJobs(archive)) return {};
+    }
+    if(format>=43) {
+        std::string marker;
+        if(!(input>>marker) || marker!="HOUSEHOLD" || !world->ArchiveHousehold(archive)) return {};
+    }
+    if(format<44 && !world->m_Resources[ItemArt::Flashlight]) world->m_FlashlightCharge=0.f;
+    if(format>=44) {
+        std::string marker;
+        if(!(input>>marker) || marker!="GEAR" || !world->ArchiveGear(archive)) return {};
+    }
+    if(format>=45) {
+        std::string marker;
+        if(!(input>>marker) || marker!="WELLBEING") return {};
+        archive(world->m_Stress,world->m_RecreationReady);
+        if(!archive.good()) return {};
+    }
+    if(format>=46) {
+        std::string marker;
+        if(!(input>>marker) || marker!="CLOTHING") return {};
+        archive(world->m_Boots,world->m_HandTool);
+        if(!archive.good()) return {};
+    } else if(world->m_Outfit==ItemArt::Boots) {
+        world->m_Boots=true;world->m_Outfit=-1;
+    }
+    if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;
+    if(!world->m_Sleeping) world->m_WakeAt=0.f;
     if(!archive.good() || !(input>>std::ws).eof()) return {};
     if(!expanded) {
         world->ExpandDistrictPopulation();
         world->InitializeResidentFood(world->m_OriginalResidents);
     }
     if(format<34) world->AssignStarterHome();
+    if(!expanded) world->ClearHomePatrols();
+    if(!expanded || format<34) {world->PlaceWaterStation();world->PlaceOutletFixtures();}
     world->m_CameraX=world->m_PlayerX;
     world->m_CameraY=world->m_PlayerY;
     world->m_PlayerYaw=PlayerMotion::FacingAngle(world->m_PlayerFacing);
