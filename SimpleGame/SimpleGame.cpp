@@ -1357,12 +1357,94 @@ void TransitPanel(HDC dc,int width,const POINT* hit=nullptr)
 }
 }
 
+namespace {
+struct MapGesture {
+    bool active=false,dragging=false;
+    POINT start{},last{};
+} mapGesture;
+
+void CancelMapGesture()
+{
+    if(!mapGesture.active) return;
+    mapGesture={};
+    if(g_DialogueWindow && GetCapture()==g_DialogueWindow) ReleaseCapture();
+}
+
+void MapWheel(POINT screen,float turns)
+{
+    if(!g_DialogueWindow || !g_World || !g_World->MapCanvasOpen() || Session::paused()) return;
+    ScreenToClient(g_DialogueWindow,&screen);
+    const MapTransform view(g_DialogueWindow);
+    if(!PtInRect(&view.bounds,screen)) return;
+    if(mapGesture.active) mapGesture.dragging=true;
+    g_World->ZoomMapAt((screen.x-view.bounds.left+.5f)/view.width(),
+                       (screen.y-view.bounds.top+.5f)/view.height(),turns);
+    if(!mapGesture.active) MapHoverAt(g_DialogueWindow,view,screen);
+    InvalidateRect(g_DialogueWindow,nullptr,FALSE);
+}
+
+bool MapMouse(HWND window,UINT message,WPARAM buttons,LPARAM packed)
+{
+    if(message==WM_MOUSELEAVE || message==WM_SIZE || message==WM_SHOWWINDOW) MapHover(window,-1);
+    if(message==WM_CAPTURECHANGED || message==WM_CANCELMODE || message==WM_SIZE ||
+       (message==WM_SHOWWINDOW && !buttons)) {
+        CancelMapGesture();return false;
+    }
+    if(!g_World || !g_World->MapOpen() || Session::paused()) return false;
+    POINT p={short(LOWORD(packed)),short(HIWORD(packed))};
+    if(message==WM_MOUSEWHEEL) {
+        MapWheel(p,float(GET_WHEEL_DELTA_WPARAM(buttons))/WHEEL_DELTA);
+        return true;
+    }
+    if(!g_World->MapCanvasOpen() ||
+       (message!=WM_LBUTTONDOWN && message!=WM_LBUTTONUP && message!=WM_MOUSEMOVE)) return false;
+    const MapTransform view(window);
+    const bool inside=PtInRect(&view.bounds,p)!=FALSE;
+    if(message==WM_LBUTTONDOWN && inside) {
+        mapGesture={true,false,p,p};
+        SetCapture(window);
+        return true;
+    }
+    if(!mapGesture.active) {
+        if(message==WM_MOUSEMOVE) {
+            MapHoverAt(window,view,p);
+            if(inside) SetCursor(LoadCursor(nullptr,hoveredBuilding>=0?IDC_HAND:IDC_CROSS));
+        }
+        return inside && (message==WM_LBUTTONUP || message==WM_MOUSEMOVE);
+    }
+    if(message==WM_MOUSEMOVE && !(buttons&MK_LBUTTON)) {CancelMapGesture();return true;}
+    if(!mapGesture.dragging && (abs(p.x-mapGesture.start.x)>=4 || abs(p.y-mapGesture.start.y)>=4))
+        mapGesture.dragging=true;
+    if(mapGesture.dragging) {
+        MapHover(window,-1);
+        SetCursor(LoadCursor(nullptr,IDC_SIZEALL));
+        g_World->MoveMap(float(p.x-mapGesture.last.x)/view.width(),float(p.y-mapGesture.last.y)/view.height());
+        mapGesture.last=p;
+        InvalidateRect(window,nullptr,FALSE);
+    }
+    if(message==WM_LBUTTONUP) {
+        const bool click=inside && !mapGesture.dragging;
+        CancelMapGesture();
+        MapHover(window,-1);
+        if(click) {
+            const auto pixel=view.sample(p);
+            const auto logical=view.logical(p);
+            if(g_World->TransitOpen()) SelectMapPixel(pixel);
+            else StreetMapPanel(nullptr,view.logicalWidth,&logical,&pixel);
+            InvalidateRect(window,nullptr,FALSE);
+        }
+    }
+    return true;
+}
+}
+
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if(message==WM_ERASEBKGND) return 1;
     const bool actionMenu=window==g_ActionWindow;
     const bool equipment=window==g_EquipmentWindow;
     const bool dialogue=window==g_DialogueWindow;
+    if(dialogue && MapMouse(window,message,wParam,lParam)) return 0;
     if(dialogue && addressEdit && reinterpret_cast<HWND>(lParam)==addressEdit) {
         if(message==WM_CTLCOLOREDIT) {
             HDC edit=reinterpret_cast<HDC>(wParam);
@@ -1751,6 +1833,7 @@ void SetDialogueVisibility(bool visible)
 void UpdateDialogueWindow()
 {
     if(!g_World || !g_World->MapCanvasOpen() || Session::paused()) {
+        CancelMapGesture();
         hoveredBuilding=-1;
     }
     if(addressEdit && (!g_World || !g_World->TransitOpen() || Session::paused())) SyncAddressEdit();
@@ -1785,6 +1868,10 @@ void UpdateDialogueWindow()
 
 void ChangeViewZoom(int direction)
 {
+    if(g_World && g_World->MapOpen()) {
+        g_World->ZoomMapAt(.5f,.5f,float(direction));
+        return;
+    }
     if(g_Renderer && g_Renderer->ZoomInside(direction)) return;
     const int level=(std::max)(0,(std::min)(WorldContent::kClosestZoomLevel,g_ZoomLevel+direction));
     if(level==g_ZoomLevel) return;
@@ -2180,7 +2267,14 @@ int main(int argc, char** argv)
     glfwSetKeyCallback(window, KeyInput);
 	glfwSetMouseButtonCallback(window, MouseInput);
     glfwSetScrollCallback(window,[](GLFWwindow*,double,double delta) {
-        if(!Session::paused() && delta!=0.) ChangeViewZoom(delta>0.?1:-1);
+        if(Session::paused() || delta==0.) return;
+        // On Windows the focused parent may receive the wheel instead of the HUD child.
+        if(g_World && g_World->MapOpen()) {
+            POINT cursor{};
+            if(GetCursorPos(&cursor)) MapWheel(cursor,float(delta));
+            return;
+        }
+        ChangeViewZoom(delta>0.?1:-1);
     });
 	UpdateDialogueWindow();
 	// Prepare the first playable scene while the window is still hidden.
