@@ -177,6 +177,8 @@
     <ClInclude Include="AssetDevelopment.h" />
     <ClInclude Include="AssetCache.h" />
     <ClInclude Include="GameLayout.h" />
+    <ClInclude Include="SessionMenu.h" />
+    <ClInclude Include="SessionPanel.h" />
     <ClInclude Include="BackgroundSpace.h" />
     <ClInclude Include="BackgroundAppearance.h" />
     <ClInclude Include="BackgroundGeometry.h" />

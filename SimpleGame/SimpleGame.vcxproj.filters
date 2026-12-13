@@ -90,6 +90,12 @@
     <ClInclude Include="GameLayout.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="SessionMenu.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="SessionPanel.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="BackgroundSpace.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>

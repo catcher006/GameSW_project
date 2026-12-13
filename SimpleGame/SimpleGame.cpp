@@ -38,7 +38,10 @@ namespace
 	HWND g_DialogueWindow = nullptr;
 	HWND g_StatusWindow = nullptr;
     HWND g_GuideWindow = nullptr;
+    HWND g_MiniWindow = nullptr;
     bool g_ShowGuide=true;
+    double g_GuideUntil=0.;
+    bool g_GuideExpired=false;
     std::array<std::wstring,3> g_Guide{};
 	HWND g_EquipmentWindow = nullptr;
     HWND g_ActionWindow = nullptr;
@@ -60,6 +63,55 @@ namespace
 	float g_UiScale=1.f;
 }
 
+std::wstring PersonalSavePath(bool createDirectory=false)
+{
+    wchar_t directory[32768];
+    const DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",directory,32768);
+    if(!length || length>=32768) return {};
+    const std::wstring folder=std::wstring(directory)+L"\\Reascend";
+    if(createDirectory) CreateDirectoryW(folder.c_str(),nullptr);
+    return folder+L"\\personal-world.save";
+}
+#include "SessionMenu.h"
+std::wstring ControlHint(const std::wstring& raw) {
+    if(raw.empty()) return {};
+    // Only rewrite standalone key labels, never names or address fragments.
+    static const std::pair<const wchar_t*,const wchar_t*> routes[]={
+        {L"Shift+L",L"Tab → 제작"},{L"Shift+F",L"Tab → 생존"},
+        {L"Ctrl+M",L"M"},{L"Ctrl+B",L"Tab → 생활 제작"},{L"Shift+R",L"E"},
+        {L"Shift+E",L"Tab → 주민"},{L"Ctrl+Enter",L"Tab → 제작"},{L"Ctrl+L",L"Tab → 생활 수첩"},
+        {L"Ctrl+Shift+Y",L"Tab → 주민"},{L"Shift+Enter",L"Tab → 주민"},
+        {L"Shift+T",L"Tab → 제작"},{L"Shift+G",L"Tab → 제작"},{L"Shift+J",L"Tab → 생존"},
+        {L"Alt+V",L"Tab → 생존"},{L"Ctrl+V",L"Tab → 생존"},{L"Shift+V",L"Tab → 생존"},
+        {L"Alt+M",L"Tab → 기록"},{L"Ctrl+J",L"Tab → 기록"},{L"Alt+J",L"Tab → 기록"},
+        {L"Shift+H",L"Tab → 기록"},{L"Ctrl+H",L"Tab → 기록"},
+        {L"Shift+I",L"Tab → 주민"},{L"Alt+I",L"Tab → 주민"},{L"Ctrl+I",L"Tab → 주민"},
+        {L"Shift+Y",L"Tab → 주민"},{L"Alt+Y",L"Tab → 주민"},{L"Ctrl+Y",L"Tab → 주민"},
+        {L"F1",L"Tab → 제작"},{L"F",L"E"},{L"K",L"Tab → 제작"},{L"G",L"Tab → 생존"},
+        {L"V",L"Tab → 생존"},{L"P",L"Tab → 제작"},{L"L",L"Tab → 제작"},{L"T",L"Tab → 제작"},
+        {L"I",L"Tab → 주민"},{L"U",L"Tab → 주민"},{L"Y",L"Tab → 주민"},{L"O",L"Tab → 주민"},
+        {L"H",L"Tab → 기록"},{L"J",L"Tab → 기록"},{L"R",L"Tab → 기록"}
+    };
+    if(!Session::simple) return raw;
+    const auto token=[](wchar_t c){return (c>=L'A' && c<=L'Z') || (c>=L'a' && c<=L'z') ||
+        (c>=L'0' && c<=L'9') || c==L'+' || c==L'-';};
+    std::wstring result;
+    for(size_t i=0;i<raw.size();) {
+        if(raw[i]<L'A' || raw[i]>L'Z' || (i && token(raw[i-1]))) {result+=raw[i++];continue;}
+        size_t end=i+1;
+        while(end<raw.size() && token(raw[end])) ++end;
+        const auto code=raw.substr(i,end-i);
+        const auto it=std::find_if(std::begin(routes),std::end(routes),[&](const auto& entry){return code==entry.first;});
+        if(it==std::end(routes)) result+=code;
+        else {
+            result+=it->second;
+            if(end<raw.size() && raw[end]==L'로' && result.back()>=L'가' && result.back()<=L'힣' &&
+               (result.back()-L'가')%28!=0 && (result.back()-L'가')%28!=8) result+=L'으';
+        }
+        i=end;
+    }
+    return result;
+}
 namespace {
 struct Shortcut {
     const wchar_t* label;
@@ -68,26 +120,28 @@ struct Shortcut {
 };
 
 constexpr Shortcut kNearbyActions[] = {
-    {L"주변 대상에 행동", GLFW_KEY_E}, {L"현장 조사", GLFW_KEY_Q},
-    {L"줍기 · 채집 · 마시기", GLFW_KEY_F}, {L"표층 채집", GLFW_KEY_G},
-    {L"착암기 채굴", GLFW_KEY_G, GLFW_MOD_SHIFT}, {L"공방 안내", GLFW_KEY_F1},
+    {L"배낭", GLFW_KEY_B}, {L"지도", GLFW_KEY_M, GLFW_MOD_CONTROL},
+    {L"생활 수첩", GLFW_KEY_L, GLFW_MOD_CONTROL}, {L"조사 수첩", GLFW_KEY_UNKNOWN},
+    {L"생활 제작", GLFW_KEY_B, GLFW_MOD_CONTROL}, {L"손전등", GLFW_KEY_6},
+    {L"대화 · 방문 설정", GLFW_KEY_E, GLFW_MOD_SHIFT}, {L"시설 사용", GLFW_KEY_ENTER},
 };
 constexpr Shortcut kSurvivalActions[] = {
     {L"배낭 B", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
-    {L"손전등 6", GLFW_KEY_6}, {L"생활 제작 Ctrl+B", GLFW_KEY_B, GLFW_MOD_CONTROL},
+    {L"줍기 · 채집 · 마시기", GLFW_KEY_F}, {L"표층 채집", GLFW_KEY_G},
     {L"수면 · 기상", GLFW_KEY_R, GLFW_MOD_SHIFT}, {L"시설 사용 · 물물교환", GLFW_KEY_ENTER},
     {L"수납장 조사", GLFW_KEY_V, GLFW_MOD_SHIFT}, {L"반출 · 절도 주의", GLFW_KEY_V, GLFW_MOD_CONTROL},
     {L"물품 반환", GLFW_KEY_V, GLFW_MOD_ALT},
     {L"물품 보관 · 회수", GLFW_KEY_V}, {L"작물 상자 이용", GLFW_KEY_J, GLFW_MOD_SHIFT},
 };
 constexpr Shortcut kWorkshopActions[] = {
-    {L"자료 학습", GLFW_KEY_K}, {L"채굴 도구 제작", GLFW_KEY_T},
+    {L"생활 제작", GLFW_KEY_B, GLFW_MOD_CONTROL}, {L"자료 학습", GLFW_KEY_K},
+    {L"채굴 도구 제작", GLFW_KEY_T}, {L"착암기 채굴", GLFW_KEY_G, GLFW_MOD_SHIFT},
     {L"보관 상자 제작", GLFW_KEY_L}, {L"작업장 선택", GLFW_KEY_L, GLFW_MOD_SHIFT},
-    {L"집 안의 자리 지정", GLFW_KEY_ENTER, GLFW_MOD_CONTROL},
+    {L"내 집 가구·자리", GLFW_KEY_ENTER, GLFW_MOD_CONTROL}, {L"공방 안내", GLFW_KEY_F1},
     {L"동력 연구", GLFW_KEY_P}, {L"동력 공방 조작", GLFW_KEY_T, GLFW_MOD_SHIFT},
 };
 constexpr Shortcut kResidentActions[] = {
-    {L"대화", GLFW_KEY_E, GLFW_MOD_SHIFT}, {L"주민 위치 · 상태", GLFW_KEY_I},
+    {L"대화 · 방문 설정", GLFW_KEY_E, GLFW_MOD_SHIFT}, {L"주민 위치 · 상태", GLFW_KEY_I},
     {L"식량 교환 품목 선택", GLFW_KEY_ENTER, GLFW_MOD_SHIFT},
     {L"상자 제작법 전수", GLFW_KEY_O}, {L"동력 기술 전수", GLFW_KEY_U},
     {L"목재 · 작물 인계", GLFW_KEY_Y}, {L"공방 부품 인계", GLFW_KEY_Y, GLFW_MOD_SHIFT},
@@ -101,12 +155,12 @@ constexpr Shortcut kCombatActions[] = {
     {L"방어", GLFW_KEY_LEFT_CONTROL}, {L"재장전", GLFW_KEY_C},
 };
 constexpr Shortcut kRecordActions[] = {
-    {L"지도 Ctrl+M", GLFW_KEY_M, GLFW_MOD_CONTROL}, {L"장소 기록", GLFW_KEY_J}, {L"현재 위치", GLFW_KEY_H}, {L"추모 기록", GLFW_KEY_H, GLFW_MOD_SHIFT},
-    {L"주민 수첩", GLFW_KEY_J, GLFW_MOD_ALT}, {L"지역 상황", GLFW_KEY_J, GLFW_MOD_CONTROL},
-    {L"지역 연표 Alt+M", GLFW_KEY_M, GLFW_MOD_ALT},
+    {L"지도", GLFW_KEY_M, GLFW_MOD_CONTROL}, {L"장소 기록", GLFW_KEY_J}, {L"현재 위치", GLFW_KEY_H}, {L"추모 기록", GLFW_KEY_H, GLFW_MOD_SHIFT},
+    {L"안장", GLFW_KEY_H, GLFW_MOD_CONTROL}, {L"주민 수첩", GLFW_KEY_J, GLFW_MOD_ALT}, {L"지역 상황", GLFW_KEY_J, GLFW_MOD_CONTROL},
+    {L"지역 연표", GLFW_KEY_M, GLFW_MOD_ALT}, {L"생활 수첩", GLFW_KEY_L, GLFW_MOD_CONTROL},
     {L"모스 수신", GLFW_KEY_M}, {L"신호 보내기", GLFW_KEY_R},
-    {L"저장 F5", GLFW_KEY_F5}, {L"이어하기 F9", GLFW_KEY_F9},
-    {L"수면 저장 Shift+F9", GLFW_KEY_F9, GLFW_MOD_SHIFT},
+    {L"저장", GLFW_KEY_F5}, {L"이어하기", GLFW_KEY_F9},
+    {L"마지막 기상 시점 불러오기", GLFW_KEY_F9, GLFW_MOD_SHIFT},
 };
 
 struct ActionGroup {
@@ -116,7 +170,7 @@ struct ActionGroup {
 };
 
 constexpr ActionGroup kActionGroups[] = {
-    {L"주변", kNearbyActions, ARRAYSIZE(kNearbyActions)},
+    {L"자주 쓰는 행동", kNearbyActions, ARRAYSIZE(kNearbyActions)},
     {L"생존", kSurvivalActions, ARRAYSIZE(kSurvivalActions)},
     {L"제작", kWorkshopActions, ARRAYSIZE(kWorkshopActions)},
     {L"주민", kResidentActions, ARRAYSIZE(kResidentActions)},
@@ -156,6 +210,13 @@ void SelectActionGroup(int group)
 void RunMenuAction(const Shortcut& shortcut)
 {
     SetActionMenu(false);
+    if(g_World && (g_World->MapOpen() || (g_World->ResidentMenuOpen() &&
+        (shortcut.key!=GLFW_KEY_ENTER || shortcut.mods!=0))))
+        g_World->DismissDialogue();
+    if(shortcut.key==GLFW_KEY_UNKNOWN) {
+        if(g_World && !g_World->BackpackBusy()) g_World->ShowInvestigation();
+        return;
+    }
     RunGameShortcut(shortcut.key,shortcut.mods);
 }
 
@@ -179,7 +240,7 @@ void DrawActionMenu(HDC dc, int width)
     SelectObject(dc,g_DetailFont);
     RECT title={12,6,width-12,34};
     SetTextColor(dc,RGB(151,189,187));
-    DrawTextW(dc,L"행동",-1,&title,DT_SINGLELINE|DT_NOPREFIX);
+    DrawTextW(dc,L"행동    ·    클릭으로 선택    ·    Tab 닫기",-1,&title,DT_SINGLELINE|DT_NOPREFIX);
     for(int i=0;i<ARRAYSIZE(kActionGroups);++i)
         DrawActionButton(dc,ActionButtonRect(i,3,width,39),kActionGroups[i].label,i==g_ActionGroup);
     const auto& group=kActionGroups[g_ActionGroup];
@@ -206,7 +267,19 @@ void ClickActionMenu(int width, POINT point)
 GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
 {
     auto panel=layout.dialogue;
-    if(g_World && g_World->MapOpen()) {
+    if(Session::paused()) {
+        const int w=int(680*layout.scale),h=int(444*layout.scale);
+        return {(g_WindowWidth-w)/2,(g_WindowHeight-h)/2,w,h};
+    }
+    if(g_World && g_World->PickupNotice()) {
+        const int width=int(std::lround(364.f*layout.scale));
+        const int height=int(std::lround(56.f*layout.scale));
+        panel.x+=(panel.width-width)/2;
+        panel.y+=panel.height-height;
+        panel.width=width;panel.height=height;
+        return panel;
+    }
+    if(g_World && (g_World->MapOpen() || g_World->VitalsOpen())) {
         const int height=int(std::lround(424.f*layout.scale));
         panel.y+=panel.height-height;
         panel.height=height;
@@ -241,19 +314,22 @@ GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
     return panel;
 }
 
-std::wstring PersonalSavePath(bool createDirectory=false)
-{
-    wchar_t directory[32768];
-    const DWORD length=GetEnvironmentVariableW(L"LOCALAPPDATA",directory,32768);
-    if(!length || length>=32768) return {};
-    const std::wstring folder=std::wstring(directory)+L"\\Reascend";
-    if(createDirectory) CreateDirectoryW(folder.c_str(),nullptr);
-    return folder+L"\\personal-world.save";
-}
-
 namespace {
 StartScreen::Menu startMenu;
 HWND startPanel=nullptr;
+void SelectTitleSave(int direction)
+{
+    if(startMenu.intro || !startMenu.manual) return;
+    for(int step=1;step<=6;++step) {
+        const int candidate=(startMenu.slot+step*direction+6)%6;
+        if(!Session::Stamp(candidate)) continue;
+        startMenu.slot=candidate;
+        startMenu.slotLabel=L"◀   "+Session::Row(candidate)+L"   ▶";
+        startMenu.selected=1;
+        startMenu.failed=false;
+        return;
+    }
+}
 
 LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
 {
@@ -262,6 +338,13 @@ LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
     const StartScreen::Layout layout(bounds.right,bounds.bottom);
     if(message==WM_ERASEBKGND) return 1;
     if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if(message==WM_LBUTTONUP && !startMenu.intro && startMenu.manual && startMenu.choice==StartScreen::Choice::Waiting) {
+        const int x=short(LOWORD(lp))-layout.x,y=short(HIWORD(lp))-layout.y;
+        if(y>=layout.px(376) && y<layout.px(408) && x>=0 && x<layout.width) {
+            SelectTitleSave(x<layout.px(208)?-1:1);
+            InvalidateRect(window,nullptr,FALSE);return 0;
+        }
+    }
     if((message==WM_MOUSEMOVE || message==WM_LBUTTONUP) &&
        startMenu.choice==StartScreen::Choice::Waiting) {
         const int hit=layout.hit(startMenu,{short(LOWORD(lp)),short(HIWORD(lp))});
@@ -302,8 +385,10 @@ void StartKey(GLFWwindow*,int key,int,int action,int mods)
 {
     if(action!=GLFW_PRESS || startMenu.choice!=StartScreen::Choice::Waiting) return;
     switch(key) {
+        case GLFW_KEY_LEFT: SelectTitleSave(-1);break;
+        case GLFW_KEY_RIGHT: SelectTitleSave(1);break;
         case GLFW_KEY_F9: startMenu.resumeSlot((mods & GLFW_MOD_SHIFT)!=0);break;
-        case GLFW_KEY_F3: g_Audio.cycle();break;
+        case GLFW_KEY_F3: g_Audio.cycle();Session::Settings(true);break;
         case GLFW_KEY_UP: case GLFW_KEY_W: startMenu.move(-1);break;
         case GLFW_KEY_DOWN: case GLFW_KEY_S: startMenu.move(1);break;
         case GLFW_KEY_ESCAPE: startMenu.back();break;
@@ -320,11 +405,14 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
 {
     using StartScreen::Choice;
     const auto save=PersonalSavePath();
+    const int recent=Session::Newest(0,5);
     auto exists=[](const std::wstring& path) {
         const DWORD attributes=GetFileAttributesW(path.c_str());
         return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
     };
-    startMenu.setSlots(!save.empty() && exists(save),!save.empty() && exists(save+L".rest"));
+    startMenu.setSlots(Session::Stamp(recent)!=0,!save.empty() && exists(save+L".rest"));
+    startMenu.slot=recent;
+    SelectTitleSave(0);
     WNDCLASSW wc={};
     wc.lpfnWndProc=StartPanelProc;
     wc.hInstance=GetModuleHandleW(nullptr);
@@ -345,7 +433,8 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
         RedrawWindow(startPanel,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
         // World construction is CPU-only. Keep event dispatch and GL on this thread.
         const bool resume=startMenu.choice==Choice::Resume;
-        const auto slot=startMenu.useRest?save+L".rest":save;
+        const auto slot=startMenu.useRest?save+L".rest":Session::Path(startMenu.slot);
+        if(resume && !startMenu.useRest && startMenu.slot<3) Session::active=startMenu.slot;
         auto pending=std::async(std::launch::async,[=]() {
             if(resume) return PrototypeWorld::LoadGame(slot,g_Renderer,1280,720);
             auto world=useSeed?std::make_unique<PrototypeWorld>(g_Renderer,1280,720,seed):
@@ -353,6 +442,7 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
             world->StartAtHome();
             return world;
         });
+        g_Renderer->WarmSceneAssets();
         while(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
             glfwWaitEventsTimeout(.05);
             if(glfwWindowShouldClose(window)) return false;
@@ -368,12 +458,20 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
 }
 }
 
+int EquipmentHeight(float scale)
+{
+    const bool detail=!g_NearbyAction.empty() || g_EquipmentText.find(L'\n')!=std::wstring::npos;
+    return int(std::lround((detail?GameLayout::EquipmentHeight:GameLayout::EquipmentBase)*scale));
+}
+
 void LayoutHudWindows()
 {
     const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
     g_UiScale=layout.scale;
     const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
-    const GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,DialogueBounds(layout)};
+    GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,DialogueBounds(layout)};
+    // Keep the buttons and minimap fixed while the optional action row appears.
+    rects[1].height=EquipmentHeight(g_UiScale);
     if(g_ActionWindow) {
         const auto& equipment=layout.equipment;
         const int menuTop=equipment.y+equipment.height+int(std::lround(8*g_UiScale));
@@ -386,6 +484,13 @@ void LayoutHudWindows()
         SetWindowPos(g_GuideWindow,nullptr,layout.status.x,y,int(std::lround(294*g_UiScale)),
             int(std::lround(90*g_UiScale)),SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(g_GuideWindow,nullptr,FALSE);
+    }
+    if(g_MiniWindow) {
+        const auto& e=layout.equipment;
+        const int w=int(std::lround(224*g_UiScale));
+        SetWindowPos(g_MiniWindow,nullptr,e.x+e.width-w,e.y+e.height+int(std::lround(8*g_UiScale)),w,
+            int(std::lround(184*g_UiScale)),SWP_NOZORDER|SWP_NOACTIVATE);
+        InvalidateRect(g_MiniWindow,nullptr,FALSE);
     }
     if(g_LogoWindow) g_Artwork->PrepareLogo(layout.logo.width,layout.logo.height);
     for(int i=0;i<4;++i) if(windows[i]) {
@@ -499,11 +604,28 @@ RECT CraftRow(int width,int slot,bool star)
     return star?RECT{width-58,top,width-12,top+34}:RECT{12,top,width-62,top+34};
 }
 
+// Inventory, recipes and barter share the same item gutter and emphasis.
+void DrawItemRow(HDC dc,RECT area,int item,bool selected,bool caution=false)
+{
+    const auto shade=selected?RGB(35,63,62):RGB(32,43,48);
+    const auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    const auto previous=SetDCBrushColor(dc,shade);
+    FillRect(dc,&area,brush);
+    if(selected || caution) {
+        RECT edge=area;edge.right=edge.left+3;
+        SetDCBrushColor(dc,caution?RGB(238,185,118):RGB(148,230,206));
+        FillRect(dc,&edge,brush);
+    }
+    SetDCBrushColor(dc,previous);
+    const int size=(std::min)(46,int(area.bottom-area.top)-4);
+    g_Artwork->DrawItem(dc,item,area.left+6,area.top+(area.bottom-area.top-size)/2,size);
+}
+
 void DrawCraftPanel(HDC dc,int width)
 {
     SelectObject(dc,g_DetailFont);
     const auto label=L"제작 "+std::to_wstring(g_World->CraftPage()+1)+L"/"+
-        std::to_wstring((PrototypeWorld::HouseholdRecipeCount()+2)/3)+L"   1~3 선택 · ! 부족 · ◇ 도구 · ★ 등록";
+        std::to_wstring((PrototypeWorld::HouseholdRecipeCount()+2)/3)+L"    ! 부족   ◇ 도구   ★ 즐겨찾기";
     RECT title{14,5,width-380,32};
     SetTextColor(dc,RGB(195,216,206));
     DrawTextW(dc,label.c_str(),-1,&title,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
@@ -517,8 +639,7 @@ void DrawCraftPanel(HDC dc,int width)
         const auto& row=rows[slot];
         if(row.item<0) continue;
         RECT rect=CraftRow(width,slot,false);
-        DrawActionButton(dc,rect,L"",row.ready);
-        g_Artwork->DrawItem(dc,row.item,rect.left+6,rect.top+2,30);
+        DrawItemRow(dc,rect,row.item,row.ready,!row.ready);
         rect.left+=46;rect.right-=72;
         SetTextColor(dc,row.ready?RGB(237,244,232):RGB(203,205,193));
         DrawTextW(dc,row.caption.c_str(),-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
@@ -543,6 +664,121 @@ void ClickCraftPanel(int width,POINT point)
 }
 
 // WM_PAINT and clicks share these logical coordinates at every DPI.
+COLORREF PlaceColor(PrototypeWorld::MapKind kind)
+{
+    switch(kind) {
+        case PrototypeWorld::Residence: return RGB(255,204,111);
+        case PrototypeWorld::Neighbor: return RGB(207,174,255);
+        case PrototypeWorld::WaterSource: return RGB(102,206,255);
+        case PrototypeWorld::Survey: return RGB(129,235,189);
+        default: return RGB(195,207,200);
+    }
+}
+
+void HudLabel(HDC dc,RECT bounds,const std::wstring& text,COLORREF ink,HFONT font,UINT align=DT_LEFT)
+{
+    SelectObject(dc,font);SetTextColor(dc,ink);
+    DrawTextW(dc,text.c_str(),-1,&bounds,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+}
+
+std::wstring ClockText(int minute)
+{
+    const int h=minute/60,m=minute%60;
+    return (h<10?L"0":L"")+std::to_wstring(h)+L":"+(m<10?L"0":L"")+std::to_wstring(m);
+}
+
+void DrawMiniMap(HDC dc)
+{
+    using M=PrototypeWorld::MiniMap;
+    const auto& m=g_World->LocalMap();
+    if(m.pixels.empty()) return;
+    const auto sky=g_World->CurrentWeather();
+    const auto& c=sky.calendar;
+    const int minute=int(DayLighting::WorldHour(g_World->WorldSeconds())*60);
+    const wchar_t* weather=sky.snow>.03f?L"눈":sky.rain>.03f?L"비":sky.cloud>.4f?L"흐림":L"맑음";
+    HudLabel(dc,{12,4,126,33},std::wstring(c.Name())+L" "+std::to_wstring(c.seasonDay)+L"일",RGB(145,225,199),g_TitleFont);
+    HudLabel(dc,{105,4,212,33},ClockText(minute)+L"  "+weather,RGB(237,242,233),g_DetailFont,DT_RIGHT);
+    BITMAPINFO info{};auto& h=info.bmiHeader;
+    h.biSize=sizeof(h);h.biWidth=M::Width;h.biHeight=-M::Height;h.biPlanes=1;h.biBitCount=32;
+    StretchDIBits(dc,12,36,M::Width,M::Height,0,0,M::Width,M::Height,m.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
+    const int cx=12+M::Width/2,cy=36+M::Height/2;
+    auto pen=SelectObject(dc,GetStockObject(DC_PEN)),brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+    const auto mark=[&](const PrototypeWorld::MapPlace& p,bool destination) {
+        const float dx=p.x-m.x,dy=p.y-m.y;
+        const float u=(dx-dy)*m.scale,v=-(dx+dy)*m.scale;
+        const float ratio=fmaxf(1.f,fmaxf(fabsf(u)/92.f,fabsf(v)/49.f));
+        if(!destination && ratio>1.f) return;
+        const int x=cx+int(std::lround(u/ratio)),y=cy+int(std::lround(v/ratio));
+        SetDCPenColor(dc,RGB(13,29,32));SetDCBrushColor(dc,PlaceColor(p.kind));
+        if(destination) {
+            SetDCPenColor(dc,RGB(255,223,144));
+            for(int j=1;j<=6;++j) {
+                MoveToEx(dc,cx+(x-cx)*(2*j-1)/13,cy+(y-cy)*(2*j-1)/13,nullptr);
+                LineTo(dc,cx+(x-cx)*2*j/13,cy+(y-cy)*2*j/13);
+            }
+            POINT diamond[]={{x,y-7},{x+7,y},{x,y+7},{x-7,y}};
+            Polygon(dc,diamond,4);
+        } else if(p.kind==PrototypeWorld::Residence || p.kind==PrototypeWorld::Neighbor) {
+            POINT house[]={{x-6,y},{x,y-6},{x+6,y},{x+5,y+5},{x-5,y+5}};
+            Polygon(dc,house,5);
+        } else Ellipse(dc,x-4,y-4,x+5,y+5);
+    };
+    for(auto it=m.places.rbegin();it!=m.places.rend();++it) mark(*it,false);
+    const auto& destination=g_World->Destination();
+    if(!destination.name.empty()) mark(destination,true);
+    SetDCBrushColor(dc,RGB(246,252,248));SetDCPenColor(dc,RGB(13,37,38));
+    Ellipse(dc,cx-4,cy-4,cx+5,cy+5);
+    SelectObject(dc,pen);SelectObject(dc,brush);
+    HudLabel(dc,{12,152,148,180},destination.name.empty()?L"생활권 지도":destination.name,RGB(234,238,231),g_LabelFont);
+    HudLabel(dc,{145,152,212,180},L"M",RGB(155,205,193),g_LabelFont,DT_RIGHT);
+}
+
+const wchar_t* const vitalLabels[]={L"체력",L"기력",L"수분",L"오염",L"포만",L"피로"};
+const COLORREF vitalColors[]={RGB(230,126,104),RGB(105,209,174),RGB(116,194,246),RGB(224,182,101),RGB(174,208,121),RGB(194,167,226)};
+
+void VitalsPanel(HDC dc,int width)
+{
+    const auto& log=g_World->VitalLog();
+    const auto current=g_World->GetHudValues();
+    const float time=g_World->WorldSeconds();
+    const auto calendar=DayLighting::CalendarAt(time);
+    const float hour=DayLighting::WorldStartHour+time/DayLighting::SecondsPerHour;
+    const auto white=RGB(235,242,237),muted=RGB(163,189,188);
+    DrawActionButton(dc,{width-114,9,width-14,39},L"닫기 Esc");
+    HudLabel(dc,{18,8,290,40},L"생존 기록    /    최근 24시간",RGB(149,232,204),g_TitleFont);
+    const auto date=std::to_wstring(calendar.year)+L"년차  "+calendar.Name()+L" "+std::to_wstring(calendar.seasonDay)+L"일    "+
+        ClockText(int(DayLighting::WorldHour(time)*60))+L"     일출 "+ClockText(int(calendar.sunrise*60))+L"   일몰 "+ClockText(int(calendar.sunset*60));
+    HudLabel(dc,{292,8,width-132,40},date,muted,g_LabelFont,DT_RIGHT);
+    const int l=196,r=width-32;
+    const auto x=[&](float at){return r-int((r-l)*DayLighting::Clamp((hour-at)/24.f));};
+    auto old=SelectObject(dc,GetStockObject(DC_PEN));
+    for(int j=0;j<=4;++j) {
+        const int pos=x(hour-j*6);
+        HudLabel(dc,{pos-37,45,pos+37,69},j?std::to_wstring(j*6)+L"시간 전":L"지금",muted,g_LabelFont,DT_CENTER);
+        SetDCPenColor(dc,RGB(49,68,71));MoveToEx(dc,pos,72,nullptr);LineTo(dc,pos,354);
+    }
+    for(int i=0;i<6;++i) {
+        const int top=72+i*48;
+        const auto ink=vitalColors[i];
+        HudLabel(dc,{18,top,80,top+40},vitalLabels[i],ink,g_UiFont);
+        HudLabel(dc,{75,top,116,top+40},std::to_wstring(current[i]),white,g_TitleFont,DT_RIGHT);
+        if(!log.empty()) {
+            const int diff=current[i]-log.front().values[i];
+            HudLabel(dc,{117,top,173,top+40},(diff>0?L"+":L"")+std::to_wstring(diff),muted,g_LabelFont,DT_RIGHT);
+        }
+        const auto y=[&](int value){return top+37-34*value/100;};
+        SetDCPenColor(dc,RGB(52,72,74));MoveToEx(dc,l,top+40,nullptr);LineTo(dc,r,top+40);
+        SetDCPenColor(dc,ink);MoveToEx(dc,r,y(current[i]),nullptr);
+        for(auto it=log.rbegin();it!=log.rend();++it) LineTo(dc,x(float(it->hour)),y(it->values[i]));
+        RECT dot={r-3,y(current[i])-3,r+4,y(current[i])+4};
+        SetDCBrushColor(dc,ink);FillRect(dc,&dot,(HBRUSH)GetStockObject(DC_BRUSH));
+    }
+    SelectObject(dc,old);
+    HudLabel(dc,{18,364,width-12,389},L"기력 회복 한도  "+std::to_wstring(int(g_World->StaminaLimit()))+
+        L"    ·    수분과 포만, 체력이 낮거나 피로가 쌓이면 회복 한도가 낮아집니다.",white,g_DetailFont);
+    HudLabel(dc,{18,389,width-12,415},L"매시간 자동 기록    /    증감은 가장 오래된 기록 기준입니다. 수분이나 포만이 바닥나면 체력이 줄어듭니다.",muted,g_LabelFont);
+}
+
 void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
 {
     using Map=PrototypeWorld::StreetMap;
@@ -561,7 +797,7 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         SetTextColor(dc,color);
         DrawTextW(dc,s.c_str(),-1,&r,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
     };
-    const COLORREF green=RGB(139,235,208),white=RGB(238,242,236),muted=RGB(170,198,198),gold=RGB(250,201,122);
+    const COLORREF green=RGB(139,235,208),muted=RGB(170,198,198),gold=RGB(250,201,122);
     const int size=(std::min)(x-14,Map::Width),left=14+(x-14-size)/2;
     if(dc) {
         label({14,7,width-260,41},L"생활권 지도    /    목적지를 선택하세요",green,g_TitleFont);
@@ -570,7 +806,10 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         h.biSize=sizeof(h);h.biWidth=Map::Width;h.biHeight=-Map::Height;
         h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
         StretchDIBits(dc,left,top,size,Map::Height,0,0,Map::Width,Map::Height,m.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
-        label({left,377,x,416},L"◆  현재 위치     •     화면과 같은 방향",gold,g_DetailFont);
+        const wchar_t* keys[]={L"내 집",L"주민",L"급수",L"조사"};
+        const PrototypeWorld::MapKind kinds[]={PrototypeWorld::Residence,PrototypeWorld::Neighbor,PrototypeWorld::WaterSource,PrototypeWorld::Survey};
+        for(int i=0;i<4;++i)
+            label({left+i*size/4,377,left+(i+1)*size/4,416},keys[i],PlaceColor(kinds[i]),g_LabelFont,DT_CENTER);
         label({x+14,377,width-230,416},std::to_wstring(m.first/Map::Rows+1)+L" / "+
             std::to_wstring((m.places.size()+Map::Rows-1)/Map::Rows),muted,g_DetailFont);
     }
@@ -604,14 +843,18 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         }
         const auto num=std::to_wstring(row+1);
         DrawActionButton(dc,entry,L"");
-        label({x+16,y,x+56,y+50},num,green,g_TitleFont,DT_CENTER);
-        label({x+60,y+1,width-105,y+26},p.name,white,g_DetailFont);
+        label({x+16,y,x+56,y+50},num,PlaceColor(p.kind),g_TitleFont,DT_CENTER);
+        label({x+60,y+1,width-105,y+26},p.name,PlaceColor(p.kind),g_DetailFont);
         label({x+60,y+25,width-24,y+48},p.address,muted,g_LabelFont);
         label({width-108,y+1,width-24,y+25},std::to_wstring(int(std::ceil(p.metres)))+L" m",green,g_DetailFont,DT_RIGHT);
     }
     if(!dc) return;
-    for(int j=0;j<Map::Rows && j+m.first<int(m.places.size());++j)
-        DrawActionButton(dc,tags[j],std::to_wstring(j+1).c_str(),true);
+    for(int j=0;j<Map::Rows && j+m.first<int(m.places.size());++j) {
+        const auto ink=PlaceColor(m.places[m.first+j].kind);
+        SetDCBrushColor(dc,ink);
+        FillRect(dc,&tags[j],(HBRUSH)GetStockObject(DC_BRUSH));
+        label(tags[j],std::to_wstring(j+1),RGB(15,29,36),g_TitleFont,DT_CENTER);
+    }
     const int cx=left+size/2,cy=top+Map::Height/2;
     label({cx-14,cy-15,cx+14,cy+15},L"◆",gold,g_TitleFont,DT_CENTER);
 }
@@ -653,16 +896,9 @@ void ResidentPanel(HDC dc,int width,const POINT* hit=nullptr)
         for(int row=0;row<PrototypeWorld::TradeRows;++row) {
             const auto line=g_World->TradeLine(row,side!=0);
             const int y=78+row*35;
-            if(dc) {
-                if(line.selected || row%2) {
-                    RECT strip{x,y-1,end,y+31};
-                    auto fill=CreateSolidBrush(line.selected?RGB(35,63,62):RGB(27,37,42));
-                    FillRect(dc,&strip,fill);DeleteObject(fill);
-                }
-                g_Artwork->DrawItem(dc,line.item,x+5,y,29);
-            }
+            if(dc) DrawItemRow(dc,{x,y-1,end,y+31},line.item,line.selected>0,!side && line.need>=7);
             std::wstring name=ItemArt::Name(line.item);
-            if(!side && line.need>0) name+=L"  · 필요";
+            if(!side && line.need>0) name+=line.need>=7?L"  · 시급":L"  · 필요";
             label(x+42,y,end-165,name,line.stock?(line.need && !side?mint:paper):muted);
             label(end-162,y,end-107,std::to_wstring(line.stock),muted);
             label(end-66,y,end-32,std::to_wstring(line.selected),line.selected?mint:muted);
@@ -672,6 +908,22 @@ void ResidentPanel(HDC dc,int width,const POINT* hit=nullptr)
     }
     label(19,372,width-189,g_World->TradeAdvice(),mint);
     if(button({width-180,366,width-20,405},L"교환 제안  Enter",true)) g_World->ConfirmOffer();
+}
+
+// A secondary click selects an item. The existing drag targets become buttons.
+int bagChoice=-1;
+unsigned bagChoiceRevision=0;
+int BagChoice() {
+    if(bagChoiceRevision!=g_World->BagRevision() || !g_World->BagOpen()) bagChoice=-1;
+    return bagChoice;
+}
+RECT InvestigationButton(int i,int height) {
+    return {140+150*i,height-31,286+150*i,height-6};
+}
+RECT BagOption(int action,int width) {
+    const int y=g_World->BagResult().empty()?147:189;
+    const int size=(width-24)/5;
+    return {12+action*size,y,8+(action+1)*size,y+34};
 }
 
 struct BagDrag {
@@ -698,9 +950,9 @@ void DrawBagPanel(HDC dc,int width)
     if(width>=1030) {
         RECT hint={width/3,6,width-486,32};
         SetTextColor(dc,RGB(184,207,201));
-        DrawTextW(dc,width>=1160?L"1–4 사용 · Alt 들기 · Shift 놓기":L"1–4 사용 · Alt 들기",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+        DrawTextW(dc,width>=1160?L"클릭 사용 · 우클릭 선택":L"우클릭 선택",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
     }
-    DrawActionButton(dc,BagCraftButton(width),L"제작 Ctrl+B");
+    DrawActionButton(dc,BagCraftButton(width),L"제작");
     RECT backpack=BackpackButton(width);
     const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
     DrawActionButton(dc,backpack,action,true);
@@ -714,23 +966,26 @@ void DrawBagPanel(HDC dc,int width)
         if(g_World->FeedbackItem()>=0) g_Artwork->DrawItem(dc,g_World->FeedbackItem(),18,149,35);
         bar.left=62;
         SetTextColor(dc,RGB(164,249,222));
-        DrawTextW(dc,g_World->BagResult().c_str(),-1,&bar,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        DrawTextW(dc,ControlHint(g_World->BagResult()).c_str(),-1,&bar,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
     }
-    const wchar_t* labels[]={L"끌어서 장착 · 들기",L"끌어서 보관 · 회수",L"끌어서 바닥에 놓기"};
-    for(int i=0;i<3;++i)
+    const wchar_t* labels[]={L"장착 · 들기",L"보관 · 회수",L"바닥에 놓기"};
+    const int selected=BagChoice();
+    if(selected>=0) {
+        const wchar_t* options[]={L"장착 · 들기",L"보관 · 회수",L"위치 지정",L"수선",L"취소"};
+        for(int i=0;i<5;++i) DrawActionButton(dc,BagOption(i,width),options[i]);
+    } else for(int i=0;i<3;++i)
         DrawActionButton(dc,BagDestination(i,width),labels[i],bagDrag.moving);
     const auto& items=g_World->BagItems();
     if(items.empty()) {
         RECT empty={18,55,width-16,100};
-        DrawTextW(dc,g_World->FilteringBag()?L"이 분류의 물품이 없습니다. 0 또는 왼쪽 위 분류 버튼으로 바꾸세요.":L"배낭이 비었습니다. 보급품이나 채집할 곳에 다가가 행동하세요.",-1,&empty,DT_WORDBREAK);
+        DrawTextW(dc,g_World->FilteringBag()?L"이 분류에 물품이 없습니다.":L"배낭이 비었습니다.",-1,&empty,DT_WORDBREAK);
     }
     for(int slot=0;slot<4;++slot) {
         const int index=g_World->BagPage()*4+slot;
         if(index>=int(items.size())) break;
         const auto& entry=items[index];
         RECT cell=BagCell(slot,width);
-        HBRUSH brush=CreateSolidBrush(RGB(32,43,48));FillRect(dc,&cell,brush);DeleteObject(brush);
-        g_Artwork->DrawItem(dc,entry.item,cell.left+4,cell.top+3,46);
+        DrawItemRow(dc,cell,entry.item,slot==selected || (entry.item==g_World->Outfit() && entry.count>0),entry.lowCondition);
         cell.left+=57;cell.top+=4;
         std::wstring name=std::to_wstring(slot+1)+L"   "+ItemArt::Name(entry.item);
         name+=(entry.item==ItemArt::Pistol?L" · 장탄 ":L" ×")+std::to_wstring(entry.count);
@@ -738,22 +993,61 @@ void DrawBagPanel(HDC dc,int width)
         SelectObject(dc,g_DetailFont);SetTextColor(dc,RGB(232,233,222));
         DrawTextW(dc,name.c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
         cell.top+=23;SelectObject(dc,g_LabelFont);SetTextColor(dc,RGB(174,202,195));
-        DrawTextW(dc,entry.action.c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        DrawTextW(dc,ControlHint(entry.action).c_str(),-1,&cell,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
     }
 }
 
+#include "SessionPanel.h"
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if(message==WM_ERASEBKGND) return 1;
     const bool actionMenu=window==g_ActionWindow;
     const bool equipment=window==g_EquipmentWindow;
     const bool dialogue=window==g_DialogueWindow;
+    if(Session::paused() && message!=WM_PAINT) {
+        if(message==WM_NCHITTEST) return HTCLIENT;
+        if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if(message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) {
+            if(dialogue && message==WM_LBUTTONUP) {
+                RECT area{};GetClientRect(window,&area);
+                POINT p={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
+                Session::Panel(nullptr,int(std::lround(area.right/g_UiScale)),&p);
+                InvalidateRect(window,nullptr,FALSE);
+            }
+            return 0;
+        }
+    }
     const bool bag=dialogue && g_World && g_World->BagOpen();
     const bool craft=dialogue && g_World && g_World->CraftingOpen();
     const bool pages=dialogue && g_World && !bag && !craft && !g_InspectionVisible && !g_VisibleDialogue.empty();
-    const bool clickable=actionMenu || equipment || bag || craft || pages;
+    const bool clickable=actionMenu || equipment || bag || craft || pages ||
+        (g_World && (window==g_GuideWindow || window==g_StatusWindow || window==g_MiniWindow || (dialogue && g_InspectionVisible)));
     if(message==WM_NCHITTEST) return clickable?HTCLIENT:HTTRANSPARENT;
     if(clickable && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if(bag && (message==WM_RBUTTONUP || (message==WM_LBUTTONUP && BagChoice()>=0))) {
+        RECT area;GetClientRect(window,&area);
+        const int width=int(std::lround(area.right/g_UiScale));
+        POINT p={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
+        const int slot=BagChoice();
+        bagChoice=-1;InvalidateRect(window,nullptr,FALSE);
+        if(message==WM_RBUTTONUP) {
+            for(int i=0;i<4;++i) {
+                auto r=BagCell(i,width);
+                if(PtInRect(&r,p) && int(g_World->BagItems().size())>g_World->BagPage()*4+i && i!=slot) {
+                    bagChoice=i;bagChoiceRevision=g_World->BagRevision();
+                }
+            }
+            return 0;
+        }
+        for(int i=0;i<5;++i) {
+            auto r=BagOption(i,width);
+            if(!PtInRect(&r,p)) continue;
+            if(i<2) g_World->DragBagSlot(slot,i);
+            if(i==2) g_World->BeginPlacement(slot);
+            if(i==3) g_World->RepairBagSlot(slot);
+            return 0;
+        }
+    }
     if(clickable && message==WM_RBUTTONUP) {SetActionMenu(!g_ActionMenuOpen);return 0;}
     if(dialogue && message==WM_CAPTURECHANGED) {
         bagDrag={};InvalidateRect(window,nullptr,FALSE);return 0;
@@ -773,6 +1067,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         for(int slot=0;slot<4;++slot) {
             auto cell=BagCell(slot,width);
             if(!PtInRect(&cell,point) || g_World->BagPage()*4+slot>=int(g_World->BagItems().size())) continue;
+            bagChoice=-1;
             bagDrag={slot,g_World->BagRevision(),point,false};SetCapture(window);return 0;
         }
     }
@@ -798,9 +1093,22 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         POINT point={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
         const int width=int(std::lround(area.right/g_UiScale));
         if(actionMenu) {ClickActionMenu(width,point);return 0;}
+        if(window==g_GuideWindow) {g_ShowGuide=false;return 0;}
+        if(window==g_StatusWindow || window==g_MiniWindow) {
+            SetActionMenu(false);
+            if(g_World->IsIncapacitated() || g_World->IsSleeping() || g_World->BackpackBusy()) return 0;
+            if(window==g_StatusWindow) g_World->OpenVitals();
+            else {g_World->OpenStreetMap();g_ShowGuide=true;}
+            return 0;
+        }
+        if(dialogue && g_World->VitalsOpen()) {
+            if(point.x>=width-114 && point.y<=40) g_World->DismissDialogue();
+            return 0;
+        }
+        if(dialogue && g_InspectionVisible) {g_World->DismissDialogue();return 0;}
         if(equipment) {
             for(int i=0;i<ARRAYSIZE(kHudActions);++i) {
-                const RECT bounds=ActionButtonRect(i,3,width,90);
+                const RECT bounds=ActionButtonRect(i,3,width,GameLayout::ActionTop);
                 if(!PtInRect(&bounds,point)) continue;
                 if(kHudActions[i].key==GLFW_KEY_TAB) SetActionMenu(!g_ActionMenuOpen);
                 else RunMenuAction(kHudActions[i]);
@@ -813,7 +1121,14 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         if(craft) {ClickCraftPanel(width,point);return 0;}
         if(pages) {
             const int height=int(std::lround(area.bottom/g_UiScale));
-            if(g_World->HasDialoguePages() && point.y>=height-32 && point.x>=width-90) g_World->NextDialoguePage();
+            if(g_World->Investigating() && g_World->Comparing()) {
+                for(int i=0;i<2;++i) {
+                    auto bounds=InvestigationButton(i,height);
+                    if(PtInRect(&bounds,point)) {g_World->ShowInvestigation(i+1);return 0;}
+                }
+            }
+            if(g_World->HasDialoguePages() && point.y>=height-32 && point.x>=width-120) g_World->NextDialoguePage();
+            else g_World->DismissDialogue();
             return 0;
         }
         const RECT filter=BagFilterButton();
@@ -827,7 +1142,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         for(int slot=0;slot<4;++slot) {
             RECT cell=BagCell(slot,width);
             if(PtInRect(&cell,point)) {
-                if(GetKeyState(VK_SHIFT)&0x8000) g_World->DropBagSlot(slot);
+                if(GetKeyState(VK_CONTROL)&0x8000) g_World->BeginPlacement(slot);
+                else if(GetKeyState(VK_SHIFT)&0x8000) g_World->DropBagSlot(slot);
                 else if(GetKeyState(VK_MENU)&0x8000) g_World->HoldBagSlot(slot);
                 else g_World->UseBagSlot(slot);
                 break;
@@ -856,13 +1172,16 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		SetBkMode(dc,TRANSPARENT);
 		HGDIOBJ oldFont=SelectObject(dc,g_UiFont);
 		SetTextColor(dc,RGB(218,226,220));
-		if(window==g_StatusWindow)
+        if(dialogue && Session::paused()) Session::Panel(dc,logicalWidth);
+		else if(window==g_StatusWindow)
 		{
 			RECT title={14,10,210,34};
 			SetTextColor(dc,RGB(141,218,201));
 			DrawTextW(dc,L"생존 상태",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-			const wchar_t* labels[]={L"체력",L"기력",L"수분",L"오염",L"포만",L"피로"};
-			const COLORREF colors[]={RGB(210,102,88),RGB(96,179,154),RGB(107,163,202),RGB(198,167,99),RGB(154,182,102),RGB(168,146,194)};
+            HudLabel(dc,{110,8,210,34},L"기록  F4",RGB(164,201,201),g_LabelFont,DT_RIGHT);
+            SelectObject(dc,g_UiFont);
+            const auto& labels=vitalLabels;
+            const auto& colors=vitalColors;
 			for(int i=0;i<6;++i)
 			{
 				const int y=38+i*30;
@@ -881,6 +1200,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 				brush=CreateSolidBrush(ink); FillRect(dc,&track,brush); DeleteObject(brush);
 			}
 		}
+        else if(window==g_MiniWindow && g_World) DrawMiniMap(dc);
         else if(window==g_GuideWindow) {
             RECT key={logicalWidth-95,6,logicalWidth-12,29};
             SelectObject(dc,g_LabelFont);
@@ -895,51 +1215,28 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         }
 		else if(equipment)
 		{
-            RECT title={14,6,62,31},help={238,6,area.right-14,31};
-            SetTextColor(dc,RGB(141,218,201));
-            DrawTextW(dc,L"장비",-1,&title,DT_SINGLELINE);
-            SelectObject(dc,g_LabelFont);
-            SetTextColor(dc,RGB(183,202,202));
-            DrawTextW(dc,L"F1  공방 안내",-1,&help,DT_RIGHT|DT_SINGLELINE|DT_VCENTER);
-            SelectObject(dc,g_DetailFont);
-            RECT content={63,6,240,31};
-            SetTextColor(dc,RGB(235,240,238));
             const auto nl=g_EquipmentText.find(L'\n');
-            DrawTextW(dc,g_EquipmentText.c_str(),nl==std::wstring::npos?-1:int(nl),&content,
-                DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-            RECT notice={14,30,area.right-14,54};
-            if(nl!=std::wstring::npos) {
-                SetTextColor(dc,RGB(255,172,122));
-                DrawTextW(dc,g_EquipmentText.c_str()+nl+1,-1,&notice,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX);
-            } else {
-                SelectObject(dc,g_LabelFont);
-                SetTextColor(dc,RGB(178,198,200));
-                DrawTextW(dc,L"좌클릭 행동  ·  우클릭 메뉴",-1,&notice,DT_SINGLELINE|DT_VCENTER);
-                DrawTextW(dc,g_Audio.label(),-1,&notice,DT_SINGLELINE|DT_VCENTER|DT_RIGHT);
-                SelectObject(dc,g_DetailFont);
+            HudLabel(dc,{14,4,logicalWidth-118,32},g_EquipmentText.substr(0,nl),RGB(235,240,238),g_DetailFont);
+            HudLabel(dc,{logicalWidth-117,4,logicalWidth-14,32},g_Audio.label(),RGB(166,192,193),g_LabelFont,DT_RIGHT);
+            for(int i=0;i<ARRAYSIZE(kHudActions);++i)
+                DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,GameLayout::ActionTop),kHudActions[i].label);
+            // A hazard takes precedence. Nearby loot already has a world-space name and key.
+            if(nl!=std::wstring::npos || !g_NearbyAction.empty()) {
+                const bool danger=nl!=std::wstring::npos;
+                HudLabel(dc,{10,70,logicalWidth-10,99},danger?g_EquipmentText.substr(nl+1):g_NearbyAction,
+                    danger?RGB(255,172,122):RGB(164,249,222),g_DetailFont,DT_CENTER);
             }
-            RECT hint={12,56,area.right-12,85};
-            if(g_NearbyAction.empty()) {
-                SetTextColor(dc,RGB(178,198,200));
-                DrawTextW(dc,L"Ctrl+M  지도    ·    H  현재 위치",-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
-            } else {
-                HBRUSH tint=CreateSolidBrush(RGB(28,65,63));
-                FillRect(dc,&hint,tint); DeleteObject(tint);
-                SetTextColor(dc,RGB(164,249,222));
-                // Exact selection lives in the world-space label. A different
-                // nearby item must never be advertised as the current F target.
-                const wchar_t* line=g_Renderer && g_Renderer->NearLootItem()>=0?
-                    L"F  가리킨 물품 우선  ·  B  배낭":g_NearbyAction.c_str();
-                DrawTextW(dc,line,-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            }
-			for(int i=0;i<ARRAYSIZE(kHudActions);++i)
-				DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,90),kHudActions[i].label);
 		}
 		else if(actionMenu) DrawActionMenu(dc,logicalWidth);
 		else if(dialogue && g_World && g_World->MapOpen()) StreetMapPanel(dc,logicalWidth);
+        else if(dialogue && g_World && g_World->VitalsOpen()) VitalsPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->ResidentMenuOpen()) ResidentPanel(dc,logicalWidth);
         else if(bag) DrawBagPanel(dc,logicalWidth);
         else if(craft) DrawCraftPanel(dc,logicalWidth);
+        else if(dialogue && g_World && g_World->PickupNotice()) {
+            g_Artwork->DrawItem(dc,g_World->FeedbackItem(),10,8,40);
+            HudLabel(dc,{60,4,logicalWidth-10,52},g_VisibleDialogue,RGB(176,242,215),g_DetailFont);
+        }
 		else if(g_InspectionVisible)
 		{
 			DrawInspectionPanel(dc);
@@ -965,8 +1262,16 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 			DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&area,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
             if(pages && g_World->HasDialoguePages()) {
                 SelectObject(dc,g_LabelFont);
-                const RECT next={logicalWidth-90,logicalHeight-31,logicalWidth-10,logicalHeight-6};
-                DrawActionButton(dc,next,L"다음");
+                if(g_World->DialoguePageCount()>1)
+                    HudLabel(dc,{14,logicalHeight-32,130,logicalHeight-6},
+                        std::to_wstring(g_World->DialoguePage())+L" / "+std::to_wstring(g_World->DialoguePageCount()),
+                        RGB(161,193,194),g_LabelFont);
+                if(g_World->Investigating() && g_World->Comparing()) {
+                    DrawActionButton(dc,InvestigationButton(0,logicalHeight),L"다른 가설");
+                    DrawActionButton(dc,InvestigationButton(1,logicalHeight),L"기록 대조");
+                }
+                const RECT next={logicalWidth-120,logicalHeight-31,logicalWidth-10,logicalHeight-6};
+                DrawActionButton(dc,next,g_World->LastDialoguePage()?L"닫기 Esc":L"다음 Space");
             }
 		}
 		SelectObject(dc,oldFont);
@@ -980,25 +1285,51 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 void UpdateHudWindows()
 {
 	if(!g_World) return;
+    const int minute=int(g_World->WorldSeconds()/DayLighting::SecondsPerHour*60.f);
+    static int lastMinute=-1;
+    const bool tick=lastMinute!=minute;
+    lastMinute=minute;
+    const bool expanded=g_World->MapOpen() || g_World->VitalsOpen() || g_World->ExchangeOpen();
+    if(g_MiniWindow) {
+        const bool fits=g_World->GetDialogueText().empty() ||
+            DialogueBounds(GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_World->IsInspectionPanel())).y>=int((18+GameLayout::EquipmentHeight+8+184+8)*g_UiScale);
+        const bool visible=!expanded && fits && !g_ActionMenuOpen && !g_World->IsIncapacitated();
+        const bool shown=(GetWindowLongPtrW(g_MiniWindow,GWL_STYLE)&WS_VISIBLE)!=0;
+        if(visible && (g_World->UpdateMiniMap() || tick || !shown)) InvalidateRect(g_MiniWindow,nullptr,FALSE);
+        if(shown!=visible) ShowWindow(g_MiniWindow,visible?SW_SHOWNA:SW_HIDE);
+    }
     if(g_GuideWindow) {
         const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
-        const bool fits=g_VisibleDialogue.empty() ||
-            layout.status.y+layout.status.height+int(std::ceil(98*g_UiScale))<=layout.dialogue.y;
-        const bool visible=g_ShowGuide && fits && !g_World->IsIncapacitated() && !g_World->BagOpen();
+        const bool fits=g_World->GetDialogueText().empty() ||
+            layout.status.y+layout.status.height+int(std::ceil(98*g_UiScale))<=DialogueBounds(layout).y;
+        bool visible=!expanded && g_ShowGuide && fits && !g_World->IsIncapacitated() && !g_World->BagOpen();
         if(visible) {
-            const auto next=g_World->PumpGuide();
+            auto next=g_World->PumpGuide();
+            for(auto& part:next) part=ControlHint(part);
+            const double now=glfwGetTime();
+            // Distance and stock counters change frequently. Only a change of task restarts the hint.
+            if(next[0]!=g_Guide[0] || g_World->GuideOngoing()) g_GuideUntil=now+9.;
+            g_GuideExpired=now>=g_GuideUntil;
+            visible=!g_GuideExpired;
             if(next!=g_Guide) {g_Guide=next;InvalidateRect(g_GuideWindow,nullptr,FALSE);}
         }
         const bool shown=(GetWindowLongPtrW(g_GuideWindow,GWL_STYLE)&WS_VISIBLE)!=0;
         if(shown!=visible) ShowWindow(g_GuideWindow,visible?SW_SHOWNA:SW_HIDE);
     }
 	const auto values=g_World->GetHudValues();
+	if(g_World->VitalsOpen() && (tick || values!=g_StatusValues)) InvalidateRect(g_DialogueWindow,nullptr,FALSE);
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
 	const auto& equipment=g_World->GetEquipmentText();
-	const auto& action=g_World->RenderedPrompt();
-	if(equipment!=g_EquipmentText || action!=g_NearbyAction) {
+    static const std::wstring noAction;
+    const auto action=g_Renderer && g_Renderer->NearLootItem()>=0?noAction:ControlHint(g_World->RenderedPrompt());
+    if(equipment!=g_EquipmentText || action!=g_NearbyAction) {
+        const int previous=EquipmentHeight(g_UiScale);
         g_EquipmentText=equipment;
         g_NearbyAction=action;
+        const int height=EquipmentHeight(g_UiScale);
+        if(previous!=height && g_EquipmentWindow)
+            SetWindowPos(g_EquipmentWindow,nullptr,0,0,int(std::lround(354*g_UiScale)),height,
+                SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(g_EquipmentWindow,nullptr,FALSE);
     }
 
@@ -1016,19 +1347,21 @@ void SetDialogueVisibility(bool visible)
 
 void UpdateDialogueWindow()
 {
+    if(Session::paused()) return;
 	if (g_DialogueWindow == nullptr || g_World == nullptr) return;
-	const std::wstring& dialogue = g_World->GetDialogueText();
+	const auto dialogue=ControlHint(g_World->GetDialogueText());
 
 	if (dialogue.empty())
 	{
-		if(g_VisibleDialogue.empty()) return;
+        if(g_VisibleDialogue.empty()) return;
+        g_InspectionVisible=false;
 		g_VisibleDialogue.clear();
 		SetDialogueVisibility(false);
 		return;
 	}
     const bool inspection=g_World->IsInspectionPanel();
     static unsigned drawnBagRevision=0;
-    const unsigned revision=(g_World->MapOpen() || g_World->BagOpen() || g_World->ResidentMenuOpen())?g_World->BagRevision():0;
+    const unsigned revision=(g_World->VitalsOpen() || g_World->MapOpen() || g_World->BagOpen() || g_World->ResidentMenuOpen())?g_World->BagRevision():0;
     if(dialogue==g_VisibleDialogue && inspection==g_InspectionVisible && revision==drawnBagRevision) return;
     drawnBagRevision=revision;
 	const bool wasVisible=!g_VisibleDialogue.empty();
@@ -1057,19 +1390,21 @@ void RunGameShortcut(int key, int mods)
     if(!g_World) return;
     if(key==GLFW_KEY_EQUAL || key==GLFW_KEY_KP_ADD) {ChangeViewZoom(1);return;}
     if(key==GLFW_KEY_MINUS || key==GLFW_KEY_KP_SUBTRACT) {ChangeViewZoom(-1);return;}
-	if (key == GLFW_KEY_N)
-	{
-		auto* previous = g_World;
-		g_World = new PrototypeWorld(g_Renderer, g_ViewWidth, g_ViewHeight);
-        g_World->StartAtHome();
-		delete previous;
-		g_World->EnableBackgroundPrefetch();
-		g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
-		g_EquipmentText.clear();
-        std::cout << "[월드 생성] 새 시드 " << g_World->GetWorldSeed() << "\n";
-		return;
-	}
-
+    if(key==GLFW_KEY_E && !(mods&GLFW_MOD_SHIFT)) {g_World->ContextAction();return;}
+    if(key==GLFW_KEY_N) {Session::Request(Session::Op::Restart);return;}
+    if(key==GLFW_KEY_ESCAPE && g_World->GetDialogueText().empty() && !g_World->CraftInProgress()) {
+        Session::Change(Session::View::Menu);return;
+    }
+    if(key==GLFW_KEY_F5 || key==GLFW_KEY_F9) {
+        if(key==GLFW_KEY_F9) Session::Request(Session::Op::Load,(mods&GLFW_MOD_SHIFT)?6:Session::active);
+        else {
+            Session::Request(Session::Op::Save,Session::active);
+            if(!Session::Stamp(Session::active)) Session::Accept();
+        }
+        return;
+    }
+    if(key==GLFW_KEY_ESCAPE && BagChoice()>=0) {bagChoice=-1;InvalidateRect(g_DialogueWindow,nullptr,FALSE);return;}
+    if(key==GLFW_KEY_ESCAPE) {g_World->DismissDialogue();g_World->CancelCrafting();return;}
     if(g_World->IsIncapacitated() && key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
 	if(key==GLFW_KEY_R && (mods & GLFW_MOD_SHIFT)) {g_World->ToggleSleep();return;}
     if(g_World->IsSleeping() && key>=GLFW_KEY_1 && key<=GLFW_KEY_3) {
@@ -1077,7 +1412,11 @@ void RunGameShortcut(int key, int mods)
     }
     if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if(g_World->BackpackBusy() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
-    if(key==GLFW_KEY_ESCAPE) {g_World->DismissDialogue();g_World->CancelCrafting();return;}
+    if(key==GLFW_KEY_M && (mods & GLFW_MOD_CONTROL)) {g_World->OpenStreetMap();g_ShowGuide=true;return;}
+    if(key==GLFW_KEY_F4) {g_World->OpenVitals();return;}
+    if(key==GLFW_KEY_Q || key==GLFW_KEY_E || key==GLFW_KEY_F || key==GLFW_KEY_G ||
+       (key==GLFW_KEY_B && (g_World->MapOpen() || g_World->ResidentMenuOpen() || g_World->VitalsOpen())))
+        g_World->DismissDialogue();
     if(g_World->ResidentMenuOpen()) {
         if(g_World->ExchangeOpen()) {
             if(key==GLFW_KEY_ENTER) g_World->ConfirmOffer();
@@ -1085,7 +1424,7 @@ void RunGameShortcut(int key, int mods)
         else if(key>=GLFW_KEY_1 && key<=GLFW_KEY_5) g_World->ResidentAction(key-GLFW_KEY_1);
         return;
     }
-    if(key==GLFW_KEY_M && (mods & GLFW_MOD_CONTROL)) {g_World->OpenStreetMap();g_ShowGuide=true;return;}
+
     if(g_World->MapOpen()) {
         if(key>=GLFW_KEY_1 && key<=GLFW_KEY_6) g_World->SelectMapPlace(key-GLFW_KEY_1);
         if(key==GLFW_KEY_LEFT || key==GLFW_KEY_RIGHT) g_World->ChangeMapPage(key==GLFW_KEY_LEFT?-1:1);
@@ -1113,7 +1452,8 @@ void RunGameShortcut(int key, int mods)
     }
     if(key>=GLFW_KEY_1 && key<=GLFW_KEY_3 && g_World->SelectHomeSite(key-GLFW_KEY_1,(mods & GLFW_MOD_SHIFT)!=0)) return;
     if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
-        if(mods & GLFW_MOD_SHIFT) g_World->DropBagSlot(key-GLFW_KEY_1);
+        if(mods & GLFW_MOD_CONTROL) g_World->RepairBagSlot(key-GLFW_KEY_1);
+        else if(mods & GLFW_MOD_SHIFT) g_World->DropBagSlot(key-GLFW_KEY_1);
         else if(mods & GLFW_MOD_ALT) g_World->HoldBagSlot(key-GLFW_KEY_1);
         else g_World->UseBagSlot(key-GLFW_KEY_1);
         return;
@@ -1132,27 +1472,13 @@ void RunGameShortcut(int key, int mods)
     }
     if (key == GLFW_KEY_F1) g_World->ShowWorkshopGuide();
     if (key == GLFW_KEY_L) {
+        if(mods & GLFW_MOD_CONTROL) {g_World->ShowFieldJournal();return;}
         if(mods & GLFW_MOD_SHIFT) g_World->SelectProductionCrate();
         else g_World->CraftCropCrate();
     }
     if (key == GLFW_KEY_O) g_World->TeachCropCrate();
     if (key == GLFW_KEY_J && (mods & GLFW_MOD_SHIFT)) {
         g_World->UseCropCrate();
-        return;
-    }
-    if (key == GLFW_KEY_F5 || key == GLFW_KEY_F9) {
-        const auto path=PersonalSavePath(key==GLFW_KEY_F5);
-        if(key==GLFW_KEY_F5) g_World->SaveGame(path);
-        else {
-            const auto slot=!path.empty() && (mods & GLFW_MOD_SHIFT)?path+L".rest":path;
-            auto restored=PrototypeWorld::LoadGame(slot,g_Renderer,g_ViewWidth,g_ViewHeight);
-            if(!restored) g_World->ReportLoadFailure();
-            else {
-                delete g_World;
-                g_World=restored.release();
-                g_World->EnableBackgroundPrefetch();
-            }
-        }
         return;
     }
     if (key == GLFW_KEY_T) {
@@ -1205,14 +1531,30 @@ void RunGameShortcut(int key, int mods)
 void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
     if(action!=GLFW_PRESS) return;
+    if(Session::paused()) {Session::Key(key);return;}
+    for(int i=0;!Session::simple && i<6;++i) if(key==Session::extras[Session::bindings[i]]) {
+        key=Session::commands[i];mods=i==4?GLFW_MOD_CONTROL:0;break;
+    }
     if(key==GLFW_KEY_F3) {
-        g_Audio.cycle();
+        g_Audio.cycle();Session::Settings(true);
         g_Audio.push(GameSound::bit(GameSound::Cue::Select));
         if(g_EquipmentWindow) InvalidateRect(g_EquipmentWindow,nullptr,FALSE);
         return;
     }
-    if(key==GLFW_KEY_F2) {g_ShowGuide=!g_ShowGuide;return;}
+    if(key==GLFW_KEY_F2) {
+        g_ShowGuide=g_GuideExpired || !g_ShowGuide;
+        g_GuideExpired=false;g_GuideUntil=glfwGetTime()+9.;
+        return;
+    }
     if(key==GLFW_KEY_TAB) {SetActionMenu(!g_ActionMenuOpen);return;}
+    if(Session::simple && key==GLFW_KEY_M && !(mods&GLFW_MOD_ALT)) {
+        SetActionMenu(false);
+        if(g_World->MapOpen()) g_World->DismissDialogue();
+        else RunGameShortcut(GLFW_KEY_M,GLFW_MOD_CONTROL);
+        return;
+    }
+    if(Session::simple && (key==GLFW_KEY_E || key==GLFW_KEY_B || key==GLFW_KEY_F ||
+        (key>=GLFW_KEY_1 && key<=GLFW_KEY_4 && g_World->BagOpen()))) mods=0;
     if(g_ActionMenuOpen) {
         switch(key) {
         case GLFW_KEY_ESCAPE: SetActionMenu(false);return;
@@ -1229,6 +1571,11 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
         default: SetActionMenu(false);break;
         }
     }
+    // Menu actions still dispatch the full set. Keep accidental letter presses harmless.
+    if(Session::simple && (key==GLFW_KEY_N || key==GLFW_KEY_R || key==GLFW_KEY_V ||
+       key==GLFW_KEY_P || key==GLFW_KEY_U || key==GLFW_KEY_Y || key==GLFW_KEY_O ||
+       key==GLFW_KEY_T || key==GLFW_KEY_L || key==GLFW_KEY_H || key==GLFW_KEY_K ||
+       key==GLFW_KEY_G || key==GLFW_KEY_I || key==GLFW_KEY_J)) return;
     RunGameShortcut(key,mods);
 }
 
@@ -1236,7 +1583,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 // HUD children may be HTTRANSPARENT, but their pixels never select the world.
 bool WorldPointer(GLFWwindow* window,double& u,double& v)
 {
-    if(!g_World || !g_Renderer || g_ActionMenuOpen || g_World->MapOpen() || g_World->ResidentMenuOpen() || g_World->BagOpen() || g_World->CraftingOpen() ||
+    if(Session::paused() || !g_World || !g_Renderer ||
        !glfwGetWindowAttrib(window,GLFW_HOVERED)) return false;
     int width,height,fbWidth,fbHeight;
     glfwGetWindowSize(window,&width,&height);
@@ -1254,10 +1601,10 @@ bool WorldPointer(GLFWwindow* window,double& u,double& v)
 
 void MouseInput(GLFWwindow* window, int button, int action, int mods)
 {
-    if(action!=GLFW_RELEASE || !g_World) return;
+    if(Session::paused() || action!=GLFW_RELEASE || !g_World) return;
     if(button==GLFW_MOUSE_BUTTON_RIGHT) {SetActionMenu(!g_ActionMenuOpen);return;}
     if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
-    if(g_ActionMenuOpen) {SetActionMenu(false);return;}
+    if(g_ActionMenuOpen) SetActionMenu(false);
     double u,v;
     if(WorldPointer(window,u,v))
         g_World->InteractAt(float((u-.5)*g_Renderer->ViewWidth()),float((.5-v)*g_Renderer->ViewHeight()),(mods & GLFW_MOD_ALT)!=0);
@@ -1352,8 +1699,9 @@ int main(int argc, char** argv)
         if(option=="--background-pilot" || option=="--background-reference-look" || option=="--skip-title")
             showTitle=false;
     }
+    Session::Settings(false);
     if(audioEnabled && frameProfilePath.empty()) g_Audio.start();
-    glfwSetWindowFocusCallback(window,[](GLFWwindow*,int focused){g_Audio.focus(focused==GLFW_TRUE);});
+    glfwSetWindowFocusCallback(window,[](GLFWwindow*,int focused){g_Audio.focus(!Session::paused() && focused==GLFW_TRUE);});
     if(showTitle && !ChooseWorld(window,useSeed,requestedSeed)) {
         if(startPanel) DestroyWindow(startPanel);
         g_Artwork.reset();
@@ -1376,6 +1724,8 @@ int main(int argc, char** argv)
 	SetWindowLongPtrW(g_EquipmentWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
     g_GuideWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
     if(g_GuideWindow) SetWindowLongPtrW(g_GuideWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
+    g_MiniWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if(g_MiniWindow) SetWindowLongPtrW(g_MiniWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 	g_ActionWindow=CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,gameWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
 	if(g_ActionWindow) SetWindowLongPtrW(g_ActionWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(DialogueWindowProc));
 
@@ -1393,10 +1743,14 @@ int main(int argc, char** argv)
 	int width, height;
 	glfwGetFramebufferSize(window, &width, &height);
 	ResizeGame(width, height);
-	glfwSetKeyCallback(window, KeyInput);
+    glfwSetWindowCloseCallback(window,[](GLFWwindow* w) {
+        glfwSetWindowShouldClose(w,GLFW_FALSE);
+        Session::Request(Session::Op::Exit);
+    });
+    glfwSetKeyCallback(window, KeyInput);
 	glfwSetMouseButtonCallback(window, MouseInput);
     glfwSetScrollCallback(window,[](GLFWwindow*,double,double delta) {
-        if(delta!=0.) ChangeViewZoom(delta>0.?1:-1);
+        if(!Session::paused() && delta!=0.) ChangeViewZoom(delta>0.?1:-1);
     });
 	UpdateDialogueWindow();
 	// Prepare the first playable scene while the window is still hidden.
@@ -1543,7 +1897,12 @@ int main(int argc, char** argv)
 		}
 		PollGameEvents(gameWindow,nextIdlePoll,captureStages ? &stages.movementPoll : nullptr);
 		if(captureStages) stages.events=windowsProfile.End();
-		if (glfwWindowShouldClose(window)) break;
+        if(Session::exitGame || glfwWindowShouldClose(window)) break;
+        if(Session::paused()) {
+            glfwWaitEventsTimeout(.05);
+            lastFrame=glfwGetTime();previousLimit=-1;
+            continue;
+        }
 		glfwGetFramebufferSize(window,&width,&height);
         if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
 		{
@@ -1563,10 +1922,8 @@ int main(int argc, char** argv)
         const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
 		lastFrame = now;
 		UpdateMovement(window,*g_World,!g_ActionMenuOpen && !g_World->MapOpen());
-		if(g_World->AdvanceFrame(delta)) {
-            const auto slot=PersonalSavePath(true);
-            g_World->SaveGame(slot.empty()?slot:slot+L".rest",true);
-        }
+        const bool wake=g_World->AdvanceFrame(delta);
+        if(!profiling) Session::AutoSave(wake);
         g_Audio.update(g_World->SoundScene(),g_World->TakeSoundEvents());
         if(!drawable) {
             // Only iconification pauses game time. A hidden or empty surface still runs the world.
@@ -1698,9 +2055,9 @@ int main(int argc, char** argv)
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
-    for(HWND child : {g_GuideWindow,g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
+    for(HWND child : {g_MiniWindow,g_GuideWindow,g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
         if(child && IsWindow(child)) DestroyWindow(child);
-    g_GuideWindow=g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
+    g_MiniWindow=g_GuideWindow=g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);

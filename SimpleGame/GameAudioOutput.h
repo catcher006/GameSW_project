@@ -63,6 +63,8 @@ public:
         }
     }
     void focus(bool active) { focused=active; }
+    int Level() const {return volume.load();}
+    void SetLevel(int n) {volume=n==0 || n==35?n:70;}
     void cycle() { volume=volume==70?35:volume==35?0:70; }
     const wchar_t* label() const { if(!worker.joinable()) return L"소리 꺼짐"; return volume==70?L"F3  소리 70%":volume==35?L"F3  소리 35%":L"F3  음소거"; }
     void push(Mask events) { if(events && focused && volume.load()) pending.fetch_or(events); }

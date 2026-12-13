@@ -10,6 +10,8 @@ namespace StartScreen {
 enum class Choice { Waiting, NewGame, Resume, Exit };
 struct Menu {
     bool saved=false, intro=false, failed=false;
+    std::wstring slotLabel;
+    int slot=0;
     bool manual=false, rested=false, useRest=false;
     void setSlots(bool hasManual,bool hasRest) {
         manual=hasManual;rested=hasRest;saved=manual || rested;
@@ -140,8 +142,10 @@ inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork,const
     }
     if(m.failed && !m.intro)
         text(L"저장 기록을 읽지 못했습니다. 원본은 유지됩니다.",16,line(376,32),RGB(255,178,134));
+    else if(!m.intro && m.manual && !m.slotLabel.empty())
+        text(m.slotLabel.c_str(),15,line(376,32),mint);
     else if(!m.intro && m.rested)
-        text(m.manual?L"F9  직접 저장     Shift+F9  수면 저장":L"Shift+F9  마지막 기상 시점부터 계속",16,line(376,32),mint);
+        text(L"Shift+F9  마지막 기상 시점부터 계속",16,line(376,32),mint);
     if(audioLabel) text(audioLabel,15,line(407,29),muted);
     text(m.intro?L"Enter  시작     Esc  돌아가기":L"↑ ↓  선택     Enter  확인     마우스 클릭",15,line(447,32),muted);
     RestoreDC(dc,state);
