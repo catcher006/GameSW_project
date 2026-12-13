@@ -43,7 +43,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 52;
+constexpr int kCurrentSaveVersion = 55;
 constexpr int kMaxSaveBytes=16*1024*1024;
 constexpr int kMaxStoredCount=1000000;
 
@@ -571,6 +571,140 @@ bool PrototypeWorld::ArchiveSocial(Archive& archive)
     return true;
 }
 
+template<class Archive>
+bool PrototypeWorld::ArchiveLots(Archive& a)
+{
+    auto stack=[&](Condition& age,int item,int count) {
+        if(!a.reading()) age.Sync(item,count);
+        if(!count) return true;
+        auto& rows=age.lots[item];
+        int n=int(rows.size());
+        a(n);
+        if(!a.good() || n<1 || n>count || n>kMaxStoredCount) return false;
+        if(a.reading()) rows.clear();
+        float last=1.f;
+        for(int i=0;i<n;++i) {
+            Lot lot=a.reading()?Lot{}:rows[i];
+            a(lot.age,lot.count);
+            if(!a.good() || !(lot.age>=0.f && lot.age<=last && lot.age<1.f) ||
+               lot.count<1 || lot.count>count) return false;
+            count-=lot.count;last=lot.age;
+            if(a.reading()) rows.push_back(lot);
+        }
+        age[item]=rows.front().age;
+        return count==0;
+    };
+    auto batches=[&](Condition& age,const PlayerInventory& stock) {
+        for(int i=0;i<ItemArt::Count;++i)
+            if(ShelfDays(i) && !stack(age,i,stock[i])) return false;
+        return true;
+    };
+    auto stores=[&](LockerCondition& ages,const PersonalLockers& lockers) {
+        std::vector<int> ids;
+        for(const auto& l:lockers) ids.push_back(l.first);
+        std::sort(ids.begin(),ids.end());
+        for(int site:ids) if(!batches(ages[site],lockers.at(site))) return false;
+        return true;
+    };
+    if(!batches(m_Age,m_Resources) || !stores(m_StoredAge,m_PlayerLockers)) return false;
+    for(auto& r:m_Remains)
+        if(!batches(r.age,r.items) || !stores(r.storedAge,r.lockers)) return false;
+    const int base=int(m_Facilities.size());
+    for(int i=0;i<base+int(m_Buildings.size());++i) {
+        const int n=i<base?m_Facilities[i].storedCrops:m_Buildings[i-base].storedCrops;
+        if(n && !stack(m_CrateAge[i],ItemArt::Crop,n)) return false;
+    }
+    a(m_Hypothesis,m_CheckedPredictions);
+    if(!a.good() || m_Hypothesis<0 || m_Hypothesis>1 || m_CheckedPredictions>3) return false;
+    for(int i=0;i<int(m_Transcripts.size());++i) {
+        int& id=m_Transcripts[i];a(id);
+        if(!a.good() || id< -1 || id>=base+int(m_Buildings.size())) return false;
+        if(id>=0 && (TraceType(id<base?m_Facilities[id].type:m_Buildings[id-base].appearance)!=i ||
+            !SiteInspected(id))) return false;
+    }
+    return true;
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveDetails(Archive& a)
+{
+    auto condition=[&](Condition& values) {
+        for(float& f:values) {
+            a(f);
+            if(!a.good() || !(f>=0.f && f<1.f)) return false;
+        }
+        return true;
+    };
+    auto stored=[&](PersonalLockers& lockers,LockerCondition& ages) {
+        if(!a.expect(lockers.size())) return false;
+        if(a.reading()) ages.clear();
+        for(auto& entry:lockers) {
+            int site=entry.first;
+            a(site);
+            if(!a.good() || !lockers.count(site) || (a.reading() && ages.count(site))) return false;
+            if(!condition(ages[site])) return false;
+        }
+        return true;
+    };
+    a(m_LastAging,m_FirstSteps);
+    if(!a.good() || !(m_LastAging>=0.f && m_LastAging<=m_WorldSeconds) || m_FirstSteps>63 ||
+       !condition(m_Age) || !stored(m_PlayerLockers,m_StoredAge) || !a.expect(m_Remains.size())) return false;
+    for(auto& r:m_Remains) if(!condition(r.age) || !stored(r.lockers,r.storedAge)) return false;
+    if(!a.expect(m_Dropped.size())) return false;
+    for(auto& d:m_Dropped) {
+        a(d.age);
+        if(!a.good() || !(d.age>=0.f && d.age<1.f)) return false;
+    }
+    int count=int(m_Placements.size());
+    a(count);
+    if(!a.good() || count<0 || count>16384) return false;
+    if(a.reading()) {
+        m_Placements.clear();
+        for(int i=0;i<count;++i) {
+            int room=-1,index=-1;
+            Placement at{};
+            a(room,index,at.asset,at.x,at.y);
+            if(!a.good() || room<0 || room/17>=int(m_Facilities.size()+m_Buildings.size()) ||
+               index<0 || index>4096 || at.asset<0 || at.asset>4096 ||
+               !(std::abs(at.x)<=100000 && std::abs(at.y)<=100000) ||
+               !m_Placements.emplace(std::make_pair(room,index),at).second) return false;
+        }
+        m_DecorKey=-1;
+    } else for(auto& pair:m_Placements) {
+        int room=pair.first.first,index=pair.first.second;
+        a(room,index,pair.second.asset,pair.second.x,pair.second.y);
+    }
+    count=int(m_Notices.size());
+    a(count);
+    if(!a.good() || count<0 || count>42) return false;
+    if(a.reading()) m_Notices.resize(count);
+    for(auto& notice:m_Notices) {
+        int length=int(notice.text.size());
+        a(notice.minute,length);
+        if(!a.good() || notice.minute<0 || length<1 || length>90) return false;
+        if(a.reading()) notice.text.resize(length);
+        for(auto& c:notice.text) {
+            unsigned code=c;
+            a(code);
+            if(!a.good() || !code || code>65535) return false;
+            c=wchar_t(code);
+        }
+    }
+    count=int(m_Landmarks.size());
+    a(count);
+    if(!a.good() || count<0 || count>int(m_Residents.size())+32) return false;
+    if(a.reading()) m_Landmarks.resize(count);
+    float last=0.f;
+    for(auto& e:m_Landmarks) {
+        int kind=int(e.kind);
+        a(e.at,e.city,e.person,kind);
+        if(!a.good() || !(e.at>=last && e.at<=m_WorldSeconds) || e.city<0 || e.city>=int(m_CityWorkshops.size()) ||
+           e.person< -1 || e.person>=int(m_Residents.size()) || kind<0 || kind>=int(Milestone::Count)) return false;
+        last=e.at;e.kind=Milestone(kind);
+    }
+    return a.good();
+}
+
 bool PrototypeWorld::ValidPersonalState() const
 {
     return m_Wetness>=0.f && m_Wetness<=100.f && m_Chill>=0.f && m_Chill<=100.f &&
@@ -732,11 +866,23 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
             archive(count);
             for(auto& entry:local) archive(entry.time,entry.message);
         }
+        payload<<"\nLIFE_LOG ";
+        for(auto& n:m_Residents) archive(n.addressKnown);
+        int samples=int(m_VitalLog.size());
+        archive(samples);
+        for(auto& sample:m_VitalLog) {
+            archive(sample.hour);
+            for(auto& v:sample.values) archive(v);
+        }
+        payload<<"\nDETAILS ";
+        if(!ArchiveDetails(archive)) return false;
+        payload<<"\nLOTS ";
+        if(!ArchiveLots(archive)) return false;
         return archive.good() && WriteSaveFile(path,payload.str());
     };
     const bool ok=write();
     if(automatic && ok) return true;
-    SetDialogue(ok?"[저장] 현재 월드를 저장했습니다. 다음 실행에서도 F9로 이어갈 수 있습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
+    SetDialogue(ok?"저장했습니다.":"[저장 실패] 저장 경로와 여유 공간을 확인하세요.");
     return ok;
 }
 
@@ -1214,6 +1360,50 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             }
         }
     }
+    if(format>=53) {
+        std::string marker;
+        if(!(input>>marker) || marker!="LIFE_LOG") return {};
+        for(auto& n:world->m_Residents) archive(n.addressKnown);
+        int samples=0,previous=-1;
+        archive(samples);
+        if(!archive.good() || samples<0 || samples>24) return {};
+        world->m_VitalLog.resize(samples);
+        for(auto& sample:world->m_VitalLog) {
+            archive(sample.hour);
+            if(!archive.good() || sample.hour<=previous || sample.hour>world->HourStamp()) return {};
+            previous=sample.hour;
+            for(auto& v:sample.values) {
+                archive(v);
+                if(!archive.good() || v<0 || v>100) return {};
+            }
+        }
+    } else {
+        for(auto& n:world->m_Residents) n.addressKnown=n.social.lastTalk>=0.f;
+    }
+    if(format>=54) {
+        std::string marker;
+        if(!(input>>marker) || marker!="DETAILS" || !world->ArchiveDetails(archive)) return {};
+    } else world->m_LastAging=world->m_WorldSeconds;
+    if(format>=55) {
+        std::string marker;
+        if(!(input>>marker) || marker!="LOTS" || !world->ArchiveLots(archive)) return {};
+    } else {
+        // Capture legacy quantities before a new pickup can join the stack.
+        const auto migrate=[](Condition& age,const PlayerInventory& items) {
+            for(int i=0;i<ItemArt::Count;++i) if(items[i]) age.Sync(i,items[i]);
+        };
+        migrate(world->m_Age,world->m_Resources);
+        for(auto& l:world->m_PlayerLockers) migrate(world->m_StoredAge[l.first],l.second);
+        for(auto& r:world->m_Remains) {
+            migrate(r.age,r.items);
+            for(auto& l:r.lockers) migrate(r.storedAge[l.first],l.second);
+        }
+        const int base=int(world->m_Facilities.size());
+        for(int i=0;i<base+int(world->m_Buildings.size());++i) {
+            const int n=i<base?world->m_Facilities[i].storedCrops:world->m_Buildings[i-base].storedCrops;
+            if(n) world->m_CrateAge[i].Sync(ItemArt::Crop,n);
+        }
+    }
     if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!world->m_Sleeping) world->m_WakeAt=0.f;
@@ -1234,9 +1424,8 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         if(!actor) return {};
         actor->SetEnabled(!world->m_Loot[i].collected);
     }
-    world->SetDialogue(world->m_WorldEnded?
-        "[생존 종료] 살아 있는 주민이 없습니다. F9 저장 불러오기 · N 새 게임":
-        "[이어하기] 저장한 월드를 불러왔습니다.");
+    if(world->m_WorldEnded) world->SetDialogue("[생존 종료] 살아 있는 주민이 없습니다. F9 불러오기 · N 새 게임");
+    else world->DismissDialogue();
     return world;
 }
 
