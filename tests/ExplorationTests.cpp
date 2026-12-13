@@ -1926,10 +1926,20 @@ struct WorldExplorationTests
         std::set<int> fed, districts, rested, restDistricts;
         std::set<int> watered, waterDistricts;
         std::vector<float> previousHydration(world.m_Residents.size(),100.f);
+        std::set<int> passengers;
+        int pavement=0,crossing=0,lane=0,idle=0;
         for(int tick=0;tick<seconds*4;++tick) {
             world.Update(.25f);
+            for(const auto& car:world.m_Cars) if(car.passenger>=0) passengers.insert(car.passenger);
             for(int i=0;i<int(world.m_Residents.size());++i) {
                 const auto& resident=world.m_Residents[i];
+                if(resident.car<0 && resident.IsAutonomous() && resident.interior.model<0 && !resident.usesBuildingSurface) {
+                    const PrototypeWorld::WalkTile p{{int(std::lround(resident.worldX)),int(std::lround(resident.worldY))}};
+                    if(world.MotorRoad(p)) {
+                        if(world.TrafficAt(p)&PrototypeWorld::Crossing) ++crossing;
+                        else {++lane;if(!resident.walking) ++idle;}
+                    } else if(resident.walking) ++pavement;
+                }
                 if(resident.rest==PrototypeWorld::ResidentRest::Sleeping && rested.insert(i).second) {
                     const auto home=world.ResidentHomeEntrance(resident);
                     assert(resident.interior.model==home.model && resident.interior.facility==home.facility &&
@@ -1943,6 +1953,8 @@ struct WorldExplorationTests
                 districts.insert(world.GetWorkSite(resident.home).district);
             }
         }
+        std::cout<<"WALK samples offRoad="<<pavement<<" crossing="<<crossing<<" lane="<<lane<<" idle="<<idle<<std::endl;
+        std::cout<<"Autonomous passengers "<<passengers.size()<<std::endl;
         std::cout<<"Autonomous meals over "<<seconds<<" seconds: "<<fed.size()<<" residents in "
                  <<districts.size()<<" districts"<<std::endl;
         std::cout<<"Autonomous rest over "<<seconds<<" seconds: "<<rested.size()<<" residents in "
@@ -1983,6 +1995,9 @@ struct WorldExplorationTests
                 <<" route "<<n.workRoute.size()<<" dest "<<n.workDestination<<" drinking "<<watered.count(i)
                 <<" slept "<<rested.count(i)<<" inside "<<n.interior.model<<" elevation "<<n.elevation<<"\n";
         }
+        // In the full multi-day simulation, most road exposure should be on
+        // marked crossings. Unmarked gaps and bridge edges are counted in lane.
+        if(seconds>=3600) assert(lane<crossing);
         if(seconds>=3600) assert(watered.size()==world.m_Residents.size());
         if(seconds>=3600) assert(rested.size()==world.m_Residents.size() && restDistricts.size()==29);
         assert(districts.size()>=2 && world.ResourceLoad()==0);
@@ -3594,6 +3609,29 @@ struct WorldExplorationTests
             assert(!(w.TrafficAt(c.tile)&(W::Crossing|W::Junction)));
         }
         auto& car=w.m_Cars.front();
+        {
+            // Actual rendered crosswalks run perpendicular to their carriageway.
+            int checked=0;
+            auto walker=w.m_Residents.front();
+            walker.retreatGuard=-1;
+            for(const auto& paint:w.m_RoadPaintSegments) {
+                if(!paint.crossingDirection || paint.bridgeDeck) continue;
+                const int x=int(std::lround(paint.x)),y=int(std::lround(paint.y));
+                const int dx=paint.alongX?0:1,dy=paint.alongX?1:0;
+                const int r=int(std::ceil(paint.halfWidth));
+                const W::WalkTile a{{x-dx*r,y-dy*r}},b{{x+dx*r,y+dy*r}};
+                if(w.MotorRoad(a) || w.MotorRoad(b) || !w.CanWalk(a[0],a[1]) || !w.CanWalk(b[0],b[1])) continue;
+                auto path=w.ResidentWorkPath(walker,a,b);
+                if(path.size()!=2*r+1) continue;
+                for(auto p:path) if(w.MotorRoad(p)) assert(w.TrafficAt(p)&W::Crossing);
+                if(++checked==16) break;
+            }
+            assert(checked==16);
+            walker.interior={};walker.usesBuildingSurface=false;
+            walker.worldX=walker.goalX=car.X();walker.worldY=walker.goalY=car.Y();
+            w.ClearResidentLane(walker);
+            assert(!w.MotorRoad({{int(walker.goalX),int(walker.goalY)}}));
+        }
         w.m_Interior={};w.m_PlayerUsesBuildingSurface=false;w.m_PlayerFloor=0;
         w.m_PlayerElevation=0;w.m_PlayerX=car.X()+2;w.m_PlayerY=car.Y();
         w.BoardCar(0);assert(!w.TransitOpen());

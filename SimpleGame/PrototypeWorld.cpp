@@ -1296,6 +1296,7 @@ void PrototypeWorld::Update(float deltaTime)
 
         if(!suspended && motionDt>0.f) TryResidentRide(int(i));
         if(npc.car>=0) continue;
+        if(!suspended && int(i)!=m_HomeVisitor.resident) ClearResidentLane(npc);
         // A long shift can span several districts. A worker who would miss the
         // next meal, water or rest stop walks back and forth without ever arriving.
         // Jog long stretches, then slow for the doorway. All needs still advance.
@@ -2067,7 +2068,7 @@ void PrototypeWorld::FindHomeVisitor()
         const int wanted=ChooseBarterItem(candidate.second,-1,true);
         if(wanted<0) continue;
         auto& resident=m_Residents[candidate.second];
-        auto route=VillagePath(ResidentRouteStart(resident),access,10);
+        auto route=VillagePath(ResidentRouteStart(resident),access,10,nullptr,true);
         if(route.empty() || route.size()>24) continue;
         // The normal work path no longer starts where this resident will finish the visit.
         resident.workRoute.clear();

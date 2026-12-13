@@ -7523,8 +7523,7 @@ bool PrototypeWorld::GatherResidentSupply(ResidentNpc& npc,int item)
         if(npc.waterToCarry==0) {
             const auto home=GetWorkSite(npc.home).access;
             const auto access=WorkAccess(source);
-            auto route=VillagePath(access,home);
-            if(route.empty()) route=VillagePath(access,home,100);
+            auto route=ResidentWorkPath(npc,access,home);
             const float use=float(route.size())*kHydrationLoss/kResidentWalkSpeed;
             const float travelWater=(std::max)(0.f,use-(std::max)(0.f,npc.hydration-35.f));
             // Budget water for the return trip and one serving for the home reserve.
@@ -7661,14 +7660,65 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::ResidentWorkPath(
     const ResidentNpc& npc,WalkTile start,WalkTile goal) const
 {
     const auto* avoid=npc.retreatGuard>=0 && !m_Guards[npc.retreatGuard].disabled?&m_Guards[npc.retreatGuard]:nullptr;
-    auto route=VillagePath(start,goal,20,avoid);
+    // During escape the existing safe route takes priority over a detour
+    // through a known threat to reach a marked crossing.
+    const bool preferSidewalk=!avoid || npc.hydration>=15.f ||
+        std::hypot(float(start[0]-avoid->home[0]),float(start[1]-avoid->home[1]))>12.f;
+    auto route=VillagePath(start,goal,20,avoid,preferSidewalk);
     // A straight line between home and work can cross the river far from a bridge.
-    if(route.empty()) route=VillagePath(start,goal,100,avoid);
+    if(route.empty()) route=VillagePath(start,goal,100,avoid,preferSidewalk);
     return route;
 }
 
+// Keep the cached geometry shared with player guidance. Walking preferences
+// depend on the finished street markings and must never enter that cache.
+int PrototypeWorld::PedestrianCost(WalkTile from,WalkTile to) const
+{
+    if(abs(to[0])>=kExtent || abs(to[1])>=kExtent) return 0;
+    const int cell=(to[1]+kExtent)*kSide+to[0]+kExtent;
+    if(m_Terrain[cell]==Terrain::Bridge) {
+        for(int d:{1,-1,kSide,-kSide})
+            if(m_Terrain[cell+d]==Terrain::Water) return 1;
+        return 12;
+    }
+    if(!m_RoadClasses[cell] || m_Terrain[cell]!=Terrain::Road) {
+        if(m_SidewalkTiles[cell] || m_BuildingAccess[cell] || m_FacilityAccess[cell] ||
+           m_Terrain[cell]==Terrain::Road) return 0;
+        return 1;
+    }
+    const int flags=TrafficAt(to);
+    if(flags&Crossing) return 1;
+    // Some older blocks have no marked crossing. Keep a short transverse
+    // crossing reachable without treating the carriageway as a footpath.
+    const bool along=from[0]!=to[0]?(flags&(East|West)):(flags&(North|South));
+    return (flags&Junction)?220:along?160:48;
+}
+
+void PrototypeWorld::ClearResidentLane(ResidentNpc& npc)
+{
+    if(npc.interior.model>=0 || npc.usesBuildingSurface ||
+       std::hypot(npc.worldX-npc.goalX,npc.worldY-npc.goalY)>.003f) return;
+    const WalkTile start{{int(std::lround(npc.worldX)),int(std::lround(npc.worldY))}};
+    if(!MotorRoad(start) || GetTerrain(start[0],start[1])==Terrain::Bridge) return;
+    // Interrupted routines and old saves can leave someone waiting in a lane.
+    // Walk to the nearest unobstructed verge rather than teleporting.
+    for(int r=1;r<=12;++r) for(const auto& d:std::array<WalkTile,4>{{{{1,0}},{{-1,0}},{{0,1}},{{0,-1}}}}) {
+        const WalkTile p{{start[0]+d[0]*r,start[1]+d[1]*r}};
+        if(MotorRoad(p) || !CanWalk(float(p[0]),float(p[1]))) continue;
+        bool clear=true;
+        for(int j=1;j<=r*12 && clear;++j) {
+            const float f=float(j)/(r*12);
+            clear=CanWalk(npc.worldX+(p[0]-npc.worldX)*f,npc.worldY+(p[1]-npc.worldY)*f);
+        }
+        if(!clear) continue;
+        npc.goalX=float(p[0]);npc.goalY=float(p[1]);
+        npc.workRoute.clear();
+        return;
+    }
+}
+
 std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start,WalkTile goal,int margin,
-    const DistrictGuard* avoid) const
+    const DistrictGuard* avoid,bool pedestrian) const
 {
     const int left=(std::min)(start[0],goal[0])-margin, top=(std::min)(start[1],goal[1])-margin;
     const int width=abs(start[0]-goal[0])+2*margin+1,height=abs(start[1]-goal[1])+2*margin+1;
@@ -7737,7 +7787,8 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::VillagePath(WalkTile start
                 m_OutdoorStepCosts.emplace(key,stepCost);
             }
             if(!stepCost) continue;
-            const int cost=distance[current]+stepCost+dangerCost(next);
+            const int cost=distance[current]+stepCost+dangerCost(next)+
+                (pedestrian?PedestrianCost(from,next):0);
             if(cost>=distance[n]) continue;
             parent[n]=current;
             distance[n]=cost;

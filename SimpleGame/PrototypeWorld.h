@@ -981,7 +981,9 @@ private:
     WalkTile ResidentRouteStart(const ResidentNpc& npc) const;
     struct DistrictGuard;
     std::vector<WalkTile> VillagePath(WalkTile start,WalkTile goal,int margin=20,
-        const DistrictGuard* avoid=nullptr) const;
+        const DistrictGuard* avoid=nullptr,bool pedestrian=false) const;
+    int PedestrianCost(WalkTile from,WalkTile to) const;
+    void ClearResidentLane(ResidentNpc& npc);
     std::vector<WalkTile> ResidentWorkPath(const ResidentNpc& npc,WalkTile start,WalkTile goal) const;
     void InitializeVillageWalk();
     void PlaceWaterStation();
