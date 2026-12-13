@@ -18,7 +18,7 @@
 !SimpleGame/Assets/Background/**/basecolor.png
 !SimpleGame/Assets/Background/**/normal.png
 !SimpleGame/Assets/Background/**/roughness.png
-!SimpleGame/Assets/Background/References/*.png
+/SimpleGame/Assets/Background/References/
 !SimpleGame/Assets/Background/Props/**/*.png
 *.recipe
 *.iobj
@@ -66,3 +66,15 @@ __pycache__/
 /art/blender/
 /art/exports/
 /monitoring-snapshot.json*
+
+# Local asset production and preview tools
+/.editorconfig
+/FACILITY_ART_RULES.json
+/SimpleGame/SimpleGame.vcxproj.user
+/start-background-preview.cmd
+/start-camera-preview.cmd
+/start-junction-pilot.cmd
+/tools/player_animation/
+/tools/generate_junction_surface_maps.py
+/tools/package_game.py
+/tools/validate_building_model.py
