@@ -8,10 +8,15 @@
 namespace SupplyMesh {
 using namespace ModularBuildings;
 enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, AssetCount=Plaque+1;
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, AssetCount=FridgeOn+1;
 inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
 inline int kind(int id) {
     return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
+}
+inline bool isContainer(int id) {
+    const int k=kind(id);
+    return k==Fridge || k==Cartons || k==LockerBank || k==Wardrobe ||
+           k==FileDrawers || k==Shelves || k==Freight || (id>=Pantry && id<Outlet);
 }
 inline bool isRest(int id) {
     const int base=kind(id);
@@ -69,6 +74,25 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
+        if(item==Fridge || item==FridgeOn) {
+            // Enamel doors, gasket, recessed grille, handles and power lamp.
+            box(0,0,.045f,.694f,.60f,1.67f,0x566461);
+            box(0,0,1.715f,.704f,.61f,.048f,0xd4d2bc);
+            for(int i=0;i<2;++i) {
+                const float z=i?1.208f:.118f,h=i?.485f:1.05f;
+                box(0,-.30f,z-.013f,.68f,.043f,h+.025f,0x293334);
+                box(0,-.325f,z,.677f,.054f,h,0xc1c8b6);
+                box(-.255f,-.363f,z+(i?.055f:.67f),.047f,.065f,.30f,0x4a5559);
+            }
+            for(int j=0;j<3;++j) box(0,-.303f,.05f+.018f*j,.57f,.018f,.009f,0x232b30);
+            box(.188f,-.357f,1.54f,.201f,.018f,.083f,0x273536);
+            const unsigned light=item==FridgeOn?0x41ffcf:0x995239;
+            box(.194f,-.371f,1.565f,.117f,.01f,.032f,light);
+            box(.19f,-.206f,1.766f,.17f,.049f,.009f,light);
+            box(.025f,-.36f,.81f,.147f,.012f,.195f,0xeee0b5);
+            box(.014f,-.373f,.975f,.055f,.018f,.048f,0xa45645);
+            return finish();
+        }
         if(item==Plaque) {
             // Flat remembrance plate for paved surfaces and occupied rooms.
             box(0,0,.008f,.58f,.39f,.022f,0x756654);

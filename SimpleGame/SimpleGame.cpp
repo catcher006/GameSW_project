@@ -920,8 +920,17 @@ RECT BagDestination(int destination,int width)
 }
 
 // Use the same logical rectangles for drawing and hit testing at every HUD scale.
+struct StockSelection {
+    int item=-1,side=0,count=1,limit=0;
+    unsigned revision=0;
+    PrototypeWorld* world=nullptr;
+};
+StockSelection stockChoice;
+
 void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
 {
+    auto& pick=stockChoice;
+    if(pick.world!=g_World || pick.revision!=g_World->BagRevision()) pick={};
     const auto mint=RGB(150,230,203),paper=RGB(235,222,189),muted=RGB(171,194,203);
     auto button=[&](RECT box,const wchar_t* label,bool active=false) {
         if(dc) {SelectObject(dc,g_LabelFont);DrawActionButton(dc,box,label,active);}
@@ -937,7 +946,7 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
             const std::wstring title=(side?L"보관함   ":L"배낭   ")+std::to_wstring(shelf.total)+
                 (side?L"개    ·    꺼내기":L" / 120    ·    넣기");
             HudLabel(dc,{left+5,51,right-137,86},title,side?paper:mint,g_DetailFont);
-            if(shelf.items.empty()) HudLabel(dc,{left,165,right,225},side?L"보관한 물품이 없습니다.":L"배낭이 비어 있습니다.",muted,g_DetailFont,DT_CENTER);
+            if(shelf.items.empty()) HudLabel(dc,{left,165,right,225},side?L"보관한 물품이 없습니다.":shelf.total?L"보관할 식품이 없습니다.":L"배낭이 비어 있습니다.",muted,g_DetailFont,DT_CENTER);
         }
         if(shelf.Pages()>1) {
             if(button({right-136,51,right-100,83},L"‹")) {g_World->TurnShelf(side!=0,-1);return;}
@@ -949,8 +958,16 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
             if(i>=int(shelf.items.size())) break;
             const auto& row=shelf.items[i];
             const int y=90+r*57;
+            const RECT name={left,y,right-109,y+53};
+            if(hit && PtInRect(&name,*hit)) {
+                const int cap=side?(std::min)(row.count,120-g_World->Shelf(false).total):row.count;
+                if(cap<=1) g_World->TransferStorage(side!=0,row.item,false);
+                else pick={row.item,side,1,cap,g_World->BagRevision(),g_World};
+                return;
+            }
             if(dc) {
-                DrawItemRow(dc,{left,y,right,y+53},row.item,side!=0);
+                const bool selected=pick.item==row.item && pick.side==side;
+                DrawItemRow(dc,{left,y,right,y+53},row.item,side!=0 || selected,selected);
                 HudLabel(dc,{left+56,y+2,right-157,y+(row.detail.empty()?51:28)},ItemArt::Name(row.item),RGB(235,241,235),g_DetailFont);
                 HudLabel(dc,{left+56,y+26,right-111,y+51},row.detail,muted,g_LabelFont);
                 HudLabel(dc,{right-156,y+2,right-111,y+(row.detail.empty()?51:28)},
@@ -965,9 +982,24 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
             }
         }
     }
-    if(dc) {
+    if(pick.item>=0) {
+        const int x=width-504;
+        if(dc) {
+            HudLabel(dc,{18,380,x-6,416},ItemArt::Name(pick.item),paper,g_DetailFont);
+            HudLabel(dc,{x+94,380,x+198,416},std::to_wstring(pick.count)+L" / "+std::to_wstring(pick.limit),mint,g_DetailFont,DT_CENTER);
+        }
+        if(button({x,380,x+45,416},L"−10")) pick.count=(std::max)(1,pick.count-10);
+        if(button({x+49,380,x+90,416},L"−")) pick.count=(std::max)(1,pick.count-1);
+        if(button({x+201,380,x+242,416},L"+")) pick.count=(std::min)(pick.limit,pick.count+1);
+        if(button({x+246,380,x+291,416},L"+10")) pick.count=(std::min)(pick.limit,pick.count+10);
+        if(button({x+301,380,x+411,416},pick.side?L"꺼내기":L"넣기",true)) {
+            g_World->TransferQuantity(pick.side!=0,pick.item,pick.count);
+            pick={};return;
+        }
+        if(button({x+416,380,width-14,416},L"취소")) pick={};
+    } else if(dc) {
         const auto& result=g_World->BagResult();
-        HudLabel(dc,{16,380,width-16,416},result.empty()?L"전부를 누르면 해당 품목만 옮깁니다. 식품은 오래된 것부터 옮깁니다.":result,
+        HudLabel(dc,{16,380,width-16,416},result.empty()?L"물품 이름을 클릭해 수량 조절  ·  식품은 오래된 것부터 이동":result,
             result.empty()?muted:mint,g_DetailFont,DT_CENTER);
     }
 }
@@ -1061,6 +1093,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             RECT area;GetClientRect(window,&area);
             POINT p={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
             StoragePanel(nullptr,int(std::lround(area.right/g_UiScale)),&p);
+            InvalidateRect(window,nullptr,FALSE);
         }
         return 0;
     }
@@ -1452,6 +1485,10 @@ void RunGameShortcut(int key, int mods)
             if(!Session::Stamp(Session::active)) Session::Accept();
         }
         return;
+    }
+    if(key==GLFW_KEY_ESCAPE && g_World->StorageOpen() && stockChoice.item>=0 &&
+       stockChoice.world==g_World && stockChoice.revision==g_World->BagRevision()) {
+        stockChoice={};InvalidateRect(g_DialogueWindow,nullptr,FALSE);return;
     }
     if(key==GLFW_KEY_ESCAPE && BagChoice()>=0) {bagChoice=-1;InvalidateRect(g_DialogueWindow,nullptr,FALSE);return;}
     if(key==GLFW_KEY_ESCAPE) {g_World->DismissDialogue();g_World->CancelCrafting();return;}

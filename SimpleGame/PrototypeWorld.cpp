@@ -660,6 +660,26 @@ void PrototypeWorld::ResolvePlayerDeath()
     m_Recipe=m_InterruptedRecipe=-1;m_CookUntil=m_InterruptedSeconds=0.f;
     for(auto& shop:m_CityWorkshops) SettleOreOrder(shop,body.items);
     body.lockers=std::move(m_PlayerLockers);
+    // The former home becomes an estate. Public shelves remain in the world.
+    const int home=PlayerHome();
+    for(auto it=m_Containers.begin();it!=m_Containers.end();) {
+        if(it->first.first/17!=home) {++it;continue;}
+        auto& box=it->second;
+        for(int i=0;i<ItemArt::Count;++i) if(const int count=box.items[i]) {
+            auto& amount=body.lockers[home][i];
+            auto& age=body.storedAge[home];
+            if(ShelfDays(i)) {
+                age.Sync(i,amount);
+                box.age.Move(i,count,count,&age);
+            } else age[i]=fmaxf(age[i],box.age[i]);
+            amount+=count;
+        }
+        if(!box.lamps.empty()) {
+            auto& lamps=body.lockerLamps[home];
+            lamps.insert(lamps.end(),box.lamps.begin(),box.lamps.end());
+        }
+        it=m_Containers.erase(it);
+    }
     m_PlayerLockers.clear();
     body.weapons=m_Weapons;
     body.weapons.reloading=false;
@@ -1308,7 +1328,10 @@ void PrototypeWorld::Update(float deltaTime)
             const auto door=FindInteriorEntrance();
             if(door.model>=0) LearnAddress(HomeResident(HomeAddress(door)));
         }
-        if(m_BagOpen && (!CanUseBackpack() || InventoryLockerSite()!=m_BagSite)) ShowResources();
+        if(StorageOpen() && !StorageAccessible()) DismissDialogue();
+        else if(StorageOpen() && m_OpenBox.first>=0 && SupplyKey()>=0 &&
+                m_VisibleFinds!=ContainerFinds(m_OpenBox.second)) RefreshStorage();
+        else if(m_BagOpen && !StorageOpen() && (!CanUseBackpack() || InventoryLockerSite()!=m_BagSite)) ShowResources();
     }
 
     m_Weapons.FinishReload(deltaTime);
@@ -2113,6 +2136,8 @@ void PrototypeWorld::ContextAction()
     if(model && !model->leaves.empty()) {Interact();return;}
     const int rest=NearbyRestFurniture();
     if(rest>=0) {ToggleSleep(rest);return;}
+    const int cabinet=NearbyContainer();
+    if(cabinet>=0) {OpenContainer(cabinet);return;}
     if(NearStorage()) {OpenStorage();return;}
     const int resident=FindNearbyResident();
     if(resident>=0) {OpenResidentMenu(resident);return;}
@@ -2817,7 +2842,7 @@ void PrototypeWorld::SetDialogue(const std::wstring& text,int speaker)
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
     m_ConversingResident=speaker;
-    m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
+    m_OpenBox={-1,-1};m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
     m_InspectionPanel=false;
     m_DialogueText=text;
     m_CraftingOpen=false;
@@ -4207,6 +4232,9 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         if(SupplyMesh::kind(furniture.asset)==SupplyMesh::Sofa) return L"E 소파에서 휴식";
         return L"E 침대에서 수면";
     }
+    const int cabinet=NearbyContainer();
+    if(cabinet>=0) return m_Decor[cabinet].asset==SupplyMesh::Fridge?
+        (FridgePowered()?L"E 냉장고 · 냉장 중":L"E 냉장고 · 전력 없음"):L"E 수납공간 열기";
     if(NearStorage()) return L"E 개인 보관함 열기";
     const int resident=FindNearbyResident();
     if(resident>=0) {
@@ -5086,7 +5114,7 @@ void PrototypeWorld::DismissDialogue()
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
     m_ConversingResident=-1;
-    m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
+    m_OpenBox={-1,-1};m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
 	m_InspectionPanel=false;
 	m_DialogueRemaining=0.f;
 	m_DialogueText.clear();

@@ -201,6 +201,7 @@ public:
     const StorageShelf& Shelf(bool stored) const {return m_Shelves[stored];}
     void TurnShelf(bool stored,int delta);
     void TransferStorage(bool stored,int item,bool whole);
+    void TransferQuantity(bool stored,int item,int quantity);
     void UseBagSlot(int slot);
     void DropBagSlot(int slot);
     void RepairBagSlot(int slot);
@@ -374,7 +375,12 @@ private:
     int PlayableExtentY() const { return m_Layout>=WorldContent::LayoutVersion::Rebuild?WorldContent::kRebuildExtent:CompactLayout()?WorldContent::kPlayableExtentY:kWorldExtent; }
 	enum class Terrain : unsigned char { Road, Bridge, Ruin, Rubble, Chasm, Water, Forest, Field, Mountain };
 	struct City { int x, y, radius, firstDistrict, districtCount; };
-    struct HarvestStock { int resourceTaken=0; float resourceReadyAt=0.f; };
+    struct HarvestStock {
+        int resourceTaken=0;
+        float resourceReadyAt=0.f;
+        // Front pickup and up to four distinct storage locations.
+        std::array<int,5> collected{};
+    };
     struct NeighborhoodWater {
         WalkTile access;
         int district;
@@ -426,6 +432,9 @@ private:
     const std::vector<RoomDecor>& RoomDecorations() const;
     int RoomKey() const;
     void PrepareRoom() const;
+    void BuildRoom(const InteriorTarget& room,int floorId,int key,bool occupied,bool starter,
+        std::vector<RoomDecor>& decor,std::vector<RoomSupply>& supplies,
+        std::vector<int>& fixtures,int& productionDesk) const;
     bool CanReachFurniture(int index,float range) const;
     int NearbyRestFurniture() const;
     bool FindBedApproach(CameraProjection::Point& localFeet) const;
@@ -556,6 +565,7 @@ private:
     float SleepEfficiency() const;
     static float ShelfDays(int item);
     void TransferAge(int site,int item,bool deposit,int amount);
+    void TransferCondition(Condition& storage,int count,int item,bool deposit,int amount);
     template<class Archive> bool ArchiveDetails(Archive& archive);
 	PlayerInventory m_Resources{};
     using PersonalLockers=std::unordered_map<int,PlayerInventory>;
@@ -708,6 +718,27 @@ private:
     int InventoryLockerSite() const;
     bool CanStoreAt(int site) const;
     bool NearStorage() const;
+    struct Container {
+        int asset=-1;
+        PlayerInventory items{};
+        Condition age;
+        std::vector<float> lamps;
+    };
+    using BoxKey=std::pair<int,int>; // floor address and stable decoration index
+    std::map<BoxKey,Container> m_Containers;
+    BoxKey m_OpenBox{-1,-1};
+    PlayerInventory m_VisibleFinds{};
+    mutable std::vector<int> m_LootFixtures;
+    int NearbyContainer() const;
+    void OpenContainer(int index);
+    bool StorageAccessible() const;
+    bool FridgePowered() const;
+    static bool FridgeItem(int item);
+    int HarvestAt(const HarvestStock& stock,const ResourceRule& rule,int slot) const;
+    PlayerInventory ContainerFinds(int index);
+    int TakeFind(int item,int requested);
+    template<class Archive> bool ArchiveContainers(Archive& a);
+    template<class Archive> bool ArchiveFoodStack(Archive& a,Condition& age,int item,int count);
     int MoveStock(int site,int item,bool deposit,int requested);
     void RefreshStorage(int focusItem=-1);
     StorageShelf m_Shelves[2];

@@ -1888,6 +1888,36 @@ struct WorldExplorationTests {
             }
         }
         std::cout<<"PASS: starting home, lamp attached and beam occluded by room geometry"<<std::endl;
+        const auto& room=w.RoomDecorations();
+        auto fridge=std::find_if(room.begin(),room.end(),[](const auto& d){return d.asset==SupplyMesh::Fridge;});
+        assert(fridge!=room.end());
+        const int index=int(fridge-room.begin());
+        auto clickFridge=[&] {
+            w.SyncSceneActors();
+            w.Render(1.f);
+            const int pixel=int(RendererAssetTests::PickPixel(r,Renderer::PickKind::Furniture,index));
+            assert(pixel>=0 && pixel<captureWidth*captureHeight);
+            w.InteractAt((pixel%captureWidth+.5f-captureWidth*.5f)/r.ViewZoom(),
+                         (pixel/captureWidth+.5f-captureHeight*.5f)/r.ViewZoom());
+        };
+        w.DismissDialogue();
+        if(!w.CanReachFurniture(index,1.5f)) {
+            clickFridge();
+            assert(!w.StorageOpen());
+            w.DismissDialogue();
+        }
+        w.m_PlayerX=fridge->x+WorldContent::MetresToTiles(.9f);
+        w.m_PlayerY=fridge->y;w.m_PlayerElevation=fridge->z;
+        assert(w.CanReachFurniture(index,1.5f));
+        clickFridge();
+        assert(w.StorageOpen() && w.m_OpenBox.second==index);
+        w.DismissDialogue();
+        for(auto& f:w.m_Facilities)
+            if(f.type==int(WorldContent::FacilityType::IntegratedPowerFacility)) f.powerRestored=true;
+        assert(w.FridgePowered());
+        clickFridge();
+        assert(w.StorageOpen() && w.m_OpenBox.second==index && glGetError()==GL_NO_ERROR);
+        std::cout<<"PASS: fridge pixel picking, reach and powered mesh"<<std::endl;
     }
     static void CheckWorldClicks(PrototypeWorld& w,Renderer& r) {
         using Kind=Renderer::PickKind;

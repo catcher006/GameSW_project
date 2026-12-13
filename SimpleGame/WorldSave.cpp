@@ -2,6 +2,7 @@
 #include "PrototypeWorld.h"
 #include "ModularBuildingModel.h"
 #include "FacilityBalance.h"
+#include "SupplyMesh.h"
 #include <Windows.h>
 #include <cstring>
 #include <fstream>
@@ -43,7 +44,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 55;
+constexpr int kCurrentSaveVersion = 56;
 constexpr int kMaxSaveBytes=16*1024*1024;
 constexpr int kMaxStoredCount=1000000;
 
@@ -572,28 +573,97 @@ bool PrototypeWorld::ArchiveSocial(Archive& archive)
 }
 
 template<class Archive>
+bool PrototypeWorld::ArchiveFoodStack(Archive& a,Condition& age,int item,int count)
+{
+    if(!a.reading()) age.Sync(item,count);
+    if(!count) return true;
+    auto& rows=age.lots[item];
+    int n=int(rows.size());
+    a(n);
+    if(!a.good() || n<1 || n>count || n>kMaxStoredCount) return false;
+    if(a.reading()) rows.clear();
+    float last=1.f;
+    for(int i=0;i<n;++i) {
+        Lot lot=a.reading()?Lot{}:rows[i];
+        a(lot.age,lot.count);
+        if(!a.good() || !(lot.age>=0.f && lot.age<=last && lot.age<1.f) ||
+           lot.count<1 || lot.count>count) return false;
+        count-=lot.count;last=lot.age;
+        if(a.reading()) rows.push_back(lot);
+    }
+    age[item]=rows.front().age;
+    return count==0;
+}
+
+template<class Archive>
+bool PrototypeWorld::ArchiveContainers(Archive& a)
+{
+    const int sites=int(m_Facilities.size()+m_Buildings.size());
+    int n=0;
+    if(!a.reading()) for(const auto& entry:m_Containers)
+        if(std::any_of(entry.second.items.begin(),entry.second.items.end(),[](int v){return v!=0;})) ++n;
+    a(n);
+    if(!a.good() || n<0 || n>65536) return false;
+    auto fields=[&](Container& box) {
+        a(box.asset);
+        if(!a.good() || box.asset<0 || box.asset>=SupplyMesh::AssetCount || !SupplyMesh::isContainer(box.asset)) return false;
+        int types=0;
+        for(int i=0;i<ItemArt::Count;++i) {
+            int& count=box.items[i];
+            a(count);
+            if(!a.good() || count<0 || count>kMaxStoredCount) return false;
+            if(!count) continue;
+            if((i>ItemArt::Chip && i<ItemArt::Shaft) || (box.asset==SupplyMesh::Fridge && !FridgeItem(i))) return false;
+            if(ShelfDays(i)) {
+                if(!ArchiveFoodStack(a,box.age,i,count)) return false;
+            } else {
+                a(box.age[i]);
+                if(!a.good() || !(box.age[i]>=0.f && box.age[i]<1.f)) return false;
+            }
+            ++types;
+        }
+        if(!types || box.items[ItemArt::Flashlight]>100000 || !a.expect(box.items[ItemArt::Flashlight])) return false;
+        if(a.reading()) box.lamps.resize(box.items[ItemArt::Flashlight]);
+        if(int(box.lamps.size())!=box.items[ItemArt::Flashlight]) return false;
+        for(float& charge:box.lamps) {
+            a(charge);
+            if(!a.good() || !(charge>=0.f && charge<=100.f)) return false;
+        }
+        return true;
+    };
+    if(a.reading()) {
+        m_Containers.clear();
+        for(int i=0;i<n;++i) {
+            BoxKey key;
+            a(key.first,key.second);
+            if(!a.good() || key.first<0 || key.first/17>=sites || key.second<0 || key.second>4096 ||
+               m_Containers.count(key) || !fields(m_Containers[key])) return false;
+        }
+    } else for(auto& entry:m_Containers) {
+        if(std::none_of(entry.second.items.begin(),entry.second.items.end(),[](int v){return v!=0;})) continue;
+        auto key=entry.first;
+        a(key.first,key.second);
+        if(!fields(entry.second)) return false;
+    }
+    // A site's shared stock already includes NPC withdrawals. Only the
+    // distribution of player withdrawals is additional save data.
+    for(int site=0;site<sites;++site) {
+        auto work=GetWorkSite(site);
+        if(!work.stock.resourceTaken) continue;
+        int left=work.stock.resourceTaken;
+        for(int& amount:work.stock.collected) {
+            a(amount);
+            if(!a.good() || amount<0 || amount>left) return false;
+            left-=amount;
+        }
+    }
+    return a.good();
+}
+
+template<class Archive>
 bool PrototypeWorld::ArchiveLots(Archive& a)
 {
-    auto stack=[&](Condition& age,int item,int count) {
-        if(!a.reading()) age.Sync(item,count);
-        if(!count) return true;
-        auto& rows=age.lots[item];
-        int n=int(rows.size());
-        a(n);
-        if(!a.good() || n<1 || n>count || n>kMaxStoredCount) return false;
-        if(a.reading()) rows.clear();
-        float last=1.f;
-        for(int i=0;i<n;++i) {
-            Lot lot=a.reading()?Lot{}:rows[i];
-            a(lot.age,lot.count);
-            if(!a.good() || !(lot.age>=0.f && lot.age<=last && lot.age<1.f) ||
-               lot.count<1 || lot.count>count) return false;
-            count-=lot.count;last=lot.age;
-            if(a.reading()) rows.push_back(lot);
-        }
-        age[item]=rows.front().age;
-        return count==0;
-    };
+    auto stack=[&](Condition& age,int item,int count) {return ArchiveFoodStack(a,age,item,count);};
     auto batches=[&](Condition& age,const PlayerInventory& stock) {
         for(int i=0;i<ItemArt::Count;++i)
             if(ShelfDays(i) && !stack(age,i,stock[i])) return false;
@@ -878,6 +948,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
         if(!ArchiveDetails(archive)) return false;
         payload<<"\nLOTS ";
         if(!ArchiveLots(archive)) return false;
+        payload<<"\nCONTAINERS ";
+        if(!ArchiveContainers(archive)) return false;
         return archive.good() && WriteSaveFile(path,payload.str());
     };
     const bool ok=write();
@@ -1403,6 +1475,10 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             const int n=i<base?world->m_Facilities[i].storedCrops:world->m_Buildings[i-base].storedCrops;
             if(n) world->m_CrateAge[i].Sync(ItemArt::Crop,n);
         }
+    }
+    if(format>=56) {
+        std::string marker;
+        if(!(input>>marker) || marker!="CONTAINERS" || !world->ArchiveContainers(archive)) return {};
     }
     if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;

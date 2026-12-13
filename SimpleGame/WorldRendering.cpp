@@ -755,13 +755,14 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
            std::abs(y+WorldContent::ProjectedHeight(decor.z))>m_WindowHeight*.5f+36.f) continue;
         const int kind=SupplyMesh::kind(decor.asset);
         const bool work=kind==SupplyMesh::ToolDesk || kind==SupplyMesh::ToolRack;
-        const bool usable=work || kind==SupplyMesh::SideTable || kind==SupplyMesh::Cistern || kind==SupplyMesh::Kitchen || kind==SupplyMesh::WashBasin ||
+        const bool usable=work || SupplyMesh::isContainer(decor.asset) || kind==SupplyMesh::SideTable || kind==SupplyMesh::Cistern || kind==SupplyMesh::Kitchen || kind==SupplyMesh::WashBasin ||
             kind==SupplyMesh::ShoeRack || kind==SupplyMesh::Seats || SupplyMesh::isRest(kind) || kind==SupplyMesh::Wardrobe ||
             kind==SupplyMesh::LockerBank || kind==SupplyMesh::FileDrawers || kind==SupplyMesh::Cartons ||
             kind==SupplyMesh::Books || kind==SupplyMesh::ReadingTable || kind==SupplyMesh::Terminal;
         const unsigned pick=usable?m_Renderer->RegisterPick(Pick::Furniture,i,
             CanReachFurniture(i,work?1.8f:1.5f)):0;
-        m_Renderer->DrawSupply(decor.asset,x,y,decor.z,pick);
+        const bool cold=decor.asset==SupplyMesh::Fridge && FridgePowered();
+        m_Renderer->DrawSupply(cold?SupplyMesh::FridgeOn:decor.asset,x,y,decor.z,pick);
         if(i==m_ProductionDesk) {
             const int city=WorkshopCityAt(HomeAddress(m_Interior));
             if(city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered) {

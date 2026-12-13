@@ -70,7 +70,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==54?payload.rfind("\nLOTS "):version==53?payload.rfind("\nDETAILS "):version==52?payload.rfind("\nLIFE_LOG "):version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==55?payload.rfind("\nCONTAINERS "):version==54?payload.rfind("\nLOTS "):version==53?payload.rfind("\nDETAILS "):version==52?payload.rfind("\nLIFE_LOG "):version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -2544,7 +2544,7 @@ struct WorldExplorationTests
     }
     // Exercise the same collision path as walking from the entrance. Standing
     // at a fixture's centre would mask inaccessible furniture or a sealed aisle.
-    static bool ApproachFurniture(PrototypeWorld& w,int kind)
+    static bool ApproachFurniture(PrototypeWorld& w,int kind,int only=-1)
     {
         const auto target=w.m_Interior;
         const auto* room=BuildingInterior::Get(target.model);
@@ -2560,7 +2560,7 @@ struct WorldExplorationTests
         seen[origin]=true;
         std::vector<int> furniture;
         const auto& decor=w.RoomDecorations();
-        for(int i=0;i<int(decor.size());++i) if(SupplyMesh::kind(decor[i].asset)==kind) furniture.push_back(i);
+        for(int i=0;i<int(decor.size());++i) if((only<0 || only==i) && SupplyMesh::kind(decor[i].asset)==kind) furniture.push_back(i);
         std::vector<bool> reachable(w.m_Loot.size()+1);
         for(size_t head=0;head<cells.size();++head) {
             const int cell=cells[head];
@@ -2591,6 +2591,127 @@ struct WorldExplorationTests
         std::cerr<<"No entry path for fixture "<<kind<<" model "<<target.model<<" cells "<<cells.size()<<"\n";
         return false;
     }
+    // Walk to a different fixture once the entrance pickup is gone.
+    static void GatherFromSite(PrototypeWorld& w)
+    {
+        const int site=w.FindNearbyFacility();
+        assert(site>=0 && w.m_Interior.model<0);
+        auto& f=w.m_Facilities[site];
+        const auto rule=w.ResourceFor(f.type);
+        const int before=w.ResourceLoad();
+        w.GatherResource();
+        if(w.ResourceLoad()!=before || !f.inspected || before>=120 || f.stock.resourceTaken>=rule.stock ||
+           w.HarvestAt(f.stock,rule,0)>0) return;
+        const auto outside=w.m_Interior;
+        const float x=w.m_PlayerX,y=w.m_PlayerY,z=w.m_PlayerElevation;
+        const int floor=w.m_PlayerFloor;
+        const bool surface=w.m_PlayerUsesBuildingSurface;
+        w.m_Interior=w.HomeEntrance(site);w.m_PlayerFloor=0;
+        w.PrepareRoom();
+        const auto fixtures=w.m_LootFixtures;
+        for(int k:fixtures) {
+            if(!w.ContainerFinds(k)[rule.item]) continue;
+            w.DismissDialogue();
+            assert(ApproachFurniture(w,SupplyMesh::kind(w.m_Decor[k].asset),k) && w.StorageOpen());
+            w.TransferQuantity(true,rule.item,rule.amount-(w.ResourceLoad()-before));
+            w.DismissDialogue();
+            if(w.ResourceLoad()-before>=rule.amount) break;
+        }
+        w.m_Interior=outside;w.m_PlayerX=x;w.m_PlayerY=y;w.m_PlayerElevation=z;
+        w.m_PlayerFloor=floor;w.m_PlayerUsesBuildingSurface=surface;
+    }
+
+    static void CheckContainers(unsigned seed)
+    {
+        using W=PrototypeWorld;
+        using namespace ItemArt;
+        auto ptr=std::make_unique<W>(nullptr,1280,720,seed);
+        auto& w=*ptr;
+        w.StartAtHome();w.DismissDialogue();
+        assert(ApproachFurniture(w,SupplyMesh::Fridge) && w.StorageOpen());
+        assert(!w.FridgePowered());
+        const auto fridge=w.m_OpenBox;
+        w.m_Resources.fill(0);
+        w.m_Resources[Fish]=8;w.m_Resources[Scrap]=5;
+        w.RefreshStorage();
+        w.TransferQuantity(false,Scrap,2);
+        assert(w.m_Resources[Scrap]==5 && w.Shelf(true).total==0);
+        w.TransferQuantity(false,Fish,5);
+        w.TransferQuantity(true,Fish,2);
+        assert(w.Shelf(true).total==3 && w.m_Resources[Fish]==5);
+        w.m_WorldSeconds+=60;w.AgeSupplies(60);
+        auto& stored=w.m_Containers.at(fridge);
+        assert(std::abs(stored.age[Fish]-w.m_Age[Fish])<.0001f);
+        auto power=std::find_if(w.m_Facilities.begin(),w.m_Facilities.end(),[](const auto& f){
+            return f.type==TypeId(FacilityType::IntegratedPowerFacility);
+        });
+        assert(power!=w.m_Facilities.end());
+        auto before=stored.age[Fish];
+        power->powerRestored=true;power->inspected=power->studied=power->exteriorObserved=true;
+        w.m_WorldSeconds+=60;w.AgeSupplies(60);
+        assert(w.FridgePowered() && stored.age[Fish]>before && stored.age[Fish]<w.m_Age[Fish]);
+        w.DismissDialogue();
+        assert(ApproachFurniture(w,SupplyMesh::Fridge) && w.GetDialogueText().find(L"냉장 중")!=std::wstring::npos);
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path,true));
+        auto loaded=W::LoadGame(path,nullptr,1280,720);
+        assert(loaded && loaded->m_Containers.at(fridge).age[Fish]==stored.age[Fish]);
+        WriteOlderSave(path,55);
+        auto old=W::LoadGame(path,nullptr,1280,720);
+        assert(old && old->m_Containers.empty() && old->m_Resources[Fish]==5);
+        old.reset();loaded.reset();
+        w.m_PlayerFloor=1;
+        w.TransferQuantity(true,Fish,1);
+        assert(!w.StorageOpen() && stored.items[Fish]==3);
+        w.m_PlayerFloor=0;
+        assert(ApproachFurniture(w,SupplyMesh::Pantry) && w.StorageOpen());
+        assert(w.Shelf(true).total==0);
+        w.TransferQuantity(false,Scrap,3);
+        assert(w.Shelf(true).total==3 && w.m_Resources[Scrap]==2);
+        w.DismissDialogue();
+        w.m_Interior=w.HomeEntrance(w.m_LocalWorkshop);
+        w.PrepareRoom();
+        auto& shop=w.m_Facilities[w.m_LocalWorkshop];
+        const auto rule=w.ResourceFor(shop.type);
+        assert(w.m_LootFixtures.size()>=2 && rule.item==Wood);
+        const auto key=w.m_LootFixtures.front();
+        const auto& room=w.RoomDecorations();
+        assert(ApproachFurniture(w,SupplyMesh::kind(room[key].asset),key));
+        const int original=w.ContainerFinds(key)[Wood];
+        assert(w.StorageOpen() && original>=2);
+        w.TransferQuantity(true,Wood,2);
+        assert(w.m_Resources[Wood]==2 && w.ContainerFinds(key)[Wood]==original-2);
+        assert(w.SaveGame(path,true));
+        loaded=W::LoadGame(path,nullptr,1280,720);
+        assert(loaded);
+        loaded->PrepareRoom();
+        assert(loaded->ContainerFinds(key)[Wood]==original-2);
+        w.TransferStorage(true,Wood,true);
+        w.TransferStorage(true,Wood,true);
+        assert(w.m_Resources[Wood]==original && !w.ContainerFinds(key)[Wood]);
+        assert(w.ContainerFinds(w.m_LootFixtures[1])[Wood]>0);
+        int remaining=w.HarvestAt(shop.stock,rule,0);
+        for(int k:w.m_LootFixtures) remaining+=w.ContainerFinds(k)[Wood];
+        assert(remaining+shop.stock.resourceTaken==rule.stock);
+        w.TransferQuantity(false,Scrap,1);
+        const auto publicBox=w.m_OpenBox;
+        const int home=w.PlayerHome();
+        const float fishAge=stored.age[Fish];
+        w.DismissDialogue();
+        w.ApplyPlayerDamage(100.f);
+        w.ResolvePlayerDeath();
+        const auto& body=w.m_Remains.back();
+        assert(!w.m_Containers.count(fridge) && w.m_Containers.at(publicBox).items[Scrap]==1);
+        assert(body.lockers.at(home)[Fish]==3 && body.lockers.at(home)[Scrap]==3);
+        assert(body.storedAge.at(home)[Fish]==fishAge);
+        assert(w.SaveGame(path,true));
+        loaded=W::LoadGame(path,nullptr,1280,720);
+        assert(loaded && loaded->m_Containers.at(publicBox).items[Scrap]==1);
+        assert(loaded->m_Remains.back().lockers.at(home)[Fish]==3);
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: physical containers, fridge power, exact transfers, dispersed stock, migration "<<seed<<std::endl;
+    }
+
     static void CheckRoomSupplies(unsigned seed)
     {
         PrototypeWorld w(nullptr,1280,720,seed);
@@ -2645,6 +2766,15 @@ struct WorldExplorationTests
             ++checked;
             const auto& supplies=w.RoomSupplies();
             const auto& decor=w.RoomDecorations();
+            const auto rule=w.ResourceFor(type);
+            if(rule.item>=0 && w.SupplyKey()>=0) {
+                const auto& stock=w.GetWorkSite(site).stock;
+                int available=w.HarvestAt(stock,rule,0);
+                for(int k:w.m_LootFixtures) available+=w.ContainerFinds(k)[rule.item];
+                if(available+stock.resourceTaken!=rule.stock)
+                    std::cerr<<"Stock mismatch type "<<type<<" fixtures "<<w.m_LootFixtures.size()<<std::endl;
+                assert(available+stock.resourceTaken==rule.stock);
+            }
             if(!decor.empty()) ++decorated;
             else std::cerr<<"No decor type "<<type<<"\n";
             props+=int(decor.size());
@@ -3183,7 +3313,7 @@ struct WorldExplorationTests
             w.InspectFacility();
             for(int n=0;n<3;++n) {
                 for(int tick=0;tick<6;++tick) w.Update(.2f);
-                w.GatherResource();
+                GatherFromSite(w);
             }
             assert(w.m_Resources[0]==9 && !w.KnowsCropCratePlan());
             assert(w.SaveGame(name));
@@ -3412,7 +3542,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-55 ")==0);
+        assert(header.find("REASCEND-56 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         assert(loaded->m_Monitor.RecentChanges(town,48)==chronicle);
@@ -5631,7 +5761,7 @@ struct WorldExplorationTests
                 }
                 assert(false); return -1;
             };
-            auto gather=[&]() { r.m_WorldSeconds+=2.f; r.m_Stamina=100; r.GatherResource(); Text(r); };
+            auto gather=[&]() { r.m_WorldSeconds+=2.f; r.m_Stamina=100; GatherFromSite(r); Text(r); };
             int wood=at(TypeId(FacilityType::FabricationRepairWorkshop));
             gather(); assert(r.ResourceLoad()==0); // Inspection is required.
             r.InspectFacility(); gather(); assert(r.m_Resources[0]==3);
@@ -5925,6 +6055,10 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
         WorldExplorationTests::CheckInteriorLinks();return 0;
     }
+    if(argc>=3 && std::strcmp(argv[1],"--containers")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckContainers(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--storage-day")==0) {
         WorldExplorationTests::CheckStorageDay();return 0;
     }
@@ -6068,7 +6202,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
