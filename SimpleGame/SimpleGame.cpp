@@ -49,8 +49,6 @@ namespace
     bool g_ActionMenuOpen = false;
     int g_ActionGroup = 0;
     int g_ActionSelection = 0;
-	HWND g_LogoWindow = nullptr;
-	WNDPROC g_OriginalLogoWindowProc = nullptr;
 	std::unique_ptr<HudArtwork> g_Artwork;
 	HFONT g_UiFont = nullptr;
 	HFONT g_TitleFont = nullptr, g_DetailFont = nullptr, g_LabelFont = nullptr;
@@ -477,8 +475,8 @@ void LayoutHudWindows()
 {
     const auto layout=GameLayout::ForWindow(g_WindowWidth,g_WindowHeight,g_InspectionVisible);
     g_UiScale=layout.scale;
-    const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow};
-    GameLayout::Rect rects[]={layout.status,layout.equipment,layout.logo,DialogueBounds(layout)};
+    const HWND windows[]={g_StatusWindow,g_EquipmentWindow,g_DialogueWindow};
+    GameLayout::Rect rects[]={layout.status,layout.equipment,DialogueBounds(layout)};
     // Keep the buttons and minimap fixed while the optional action row appears.
     rects[1].height=EquipmentHeight(g_UiScale);
     if(g_ActionWindow) {
@@ -501,8 +499,7 @@ void LayoutHudWindows()
             int(std::lround(184*g_UiScale)),SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(g_MiniWindow,nullptr,FALSE);
     }
-    if(g_LogoWindow) g_Artwork->PrepareLogo(layout.logo.width,layout.logo.height);
-    for(int i=0;i<4;++i) if(windows[i]) {
+    for(int i=0;i<3;++i) if(windows[i]) {
         const auto& r=rects[i];
         SetWindowPos(windows[i],nullptr,r.x,r.y,r.width,r.height,SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(windows[i],nullptr,FALSE);
@@ -521,36 +518,6 @@ void ResizeGame(int width,int height)
     }
     if(g_World) g_World->Resize(g_ViewWidth,g_ViewHeight);
     LayoutHudWindows();
-}
-
-LRESULT CALLBACK LogoWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    if(message==WM_ERASEBKGND) return 1;
-    if(message==WM_NCHITTEST) return HTTRANSPARENT;
-    if(message==WM_PAINT)
-    {
-        PAINTSTRUCT paint;
-        HDC dc=BeginPaint(window,&paint);
-        RECT bounds={};GetClientRect(window,&bounds);
-        g_Artwork->DrawLogo(dc,bounds);
-        EndPaint(window,&paint);
-        return 0;
-    }
-    return CallWindowProcW(g_OriginalLogoWindowProc,window,message,wParam,lParam);
-}
-
-void InitializeGameLogo(HWND gameWindow)
-{
-    if(!g_Artwork->HasLogo()) return;
-    g_LogoWindow=CreateWindowExW(WS_EX_TRANSPARENT,L"STATIC",L"",
-        WS_CHILD|WS_VISIBLE,542,12,196,196,gameWindow,nullptr,
-        GetModuleHandleW(nullptr),nullptr);
-    if(g_LogoWindow)
-    {
-        g_OriginalLogoWindowProc=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
-            g_LogoWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(LogoWindowProc)));
-        InvalidateRect(g_LogoWindow,nullptr,TRUE);
-    }
 }
 
 void DrawInspectionPanel(HDC dc)
@@ -1800,8 +1767,7 @@ int main(int argc, char** argv)
     if(!showTitle) g_World=useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
         new PrototypeWorld(g_Renderer,1280,720);
     if(!showTitle && g_World) g_World->StartAtHome();
-    InitializeGameLogo(gameWindow);
-	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD|WS_CLIPCHILDREN, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
 	g_UiFont=CreateFontW(-18,0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
 	g_TitleFont=CreateFontW(-18,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,HANGUL_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Malgun Gothic");
@@ -1933,7 +1899,7 @@ int main(int argc, char** argv)
 	StageSample stages;
 	if(profileStages) {
 		stageSamples.reserve(frameSamples.capacity());
-		windowsProfile.Attach(gameWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow,g_DialogueWindow);
+		windowsProfile.Attach(gameWindow,g_StatusWindow,g_EquipmentWindow,nullptr,g_DialogueWindow);
 		std::cout << "[StageProfile] windows=" << windowsProfile.AttachedWindows()
 			<< " queue_hook=" << windowsProfile.HasQueueHook() << '\n';
 	}
@@ -2144,9 +2110,9 @@ int main(int argc, char** argv)
 	}
 
     // Subclass callbacks may read the world, fonts and bitmaps during WM_DESTROY.
-    for(HWND child : {g_MiniWindow,g_GuideWindow,g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow,g_LogoWindow})
+    for(HWND child : {g_MiniWindow,g_GuideWindow,g_ActionWindow,g_DialogueWindow,g_StatusWindow,g_EquipmentWindow})
         if(child && IsWindow(child)) DestroyWindow(child);
-    g_MiniWindow=g_GuideWindow=g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=g_LogoWindow=nullptr;
+    g_MiniWindow=g_GuideWindow=g_ActionWindow=g_DialogueWindow=g_StatusWindow=g_EquipmentWindow=nullptr;
 
 	if(g_UiFont) DeleteObject(g_UiFont);
 	if(g_TitleFont) DeleteObject(g_TitleFont);
