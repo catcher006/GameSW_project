@@ -201,6 +201,17 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     using Clock=std::chrono::steady_clock;
     const auto started=profile?Clock::now():Clock::time_point{};
     FrameInterior();
+    if(m_BlendStart>=0.f) {
+        const float dt=(m_WorldSeconds-m_BlendStart)/.24f;
+        if(dt>=0.f && dt<1.f) {
+            const float t=dt*dt*(3.f-2.f*dt);
+            if(m_Interior.model<0) {m_CameraX=m_PlayerX;m_CameraY=m_PlayerY;}
+            m_CameraX=m_FromX+(m_CameraX-m_FromX)*t;
+            m_CameraY=m_FromY+(m_CameraY-m_FromY)*t;
+            m_Renderer->BlendViewZoom(m_FromZoom,t);
+        } else m_BlendStart=-1.f;
+        Resize(int(std::lround(m_Renderer->ViewWidth())),int(std::lround(m_Renderer->ViewHeight())));
+    }
     const bool indoors=m_Interior.model>=0;
     m_Renderer->SetTerrainCamera(m_CameraX,m_CameraY,WorldContent::kTileHalfHeightPixels);
     const float entryDistance=m_PlayerMotion==PlayerMotion::Run?.18f:.12f;
@@ -210,7 +221,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->SetWorldLayout(m_Layout);
     m_Renderer->BeginFrame(elapsedSeconds);
     using Pick=Renderer::PickKind;
-    const bool interactive=!m_Sleeping && !BackpackBusy() && !m_BagOpen && !m_CraftingOpen && !IsIncapacitated();
+    const bool interactive=!m_Sleeping && !BackpackBusy() && !IsIncapacitated();
     m_Renderer->BeginPicking(interactive?this:nullptr,HomeAddress(m_Interior),m_PlayerFloor,
         interactive && BackpackWithinReach());
     const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
@@ -251,8 +262,14 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         for(int index=0;index<int(m_Loot.size());++index)
             if(!m_Loot[index].collected) addActor(m_LootActors[index],1,index);
     }
-    for(int index=0;index<int(m_Residents.size());++index)
-        if(m_Residents[index].IsAutonomous()) addActor(m_ResidentActors[index],2,index);
+    m_Occupied.clear();
+    for(int index=0;index<int(m_Residents.size());++index) {
+        const auto& n=m_Residents[index];
+        if(!n.IsAutonomous()) continue;
+        addActor(m_ResidentActors[index],2,index);
+        if(n.interior.model>=0 && n.rest!=ResidentRest::Sleeping) m_Occupied.push_back(HomeAddress(n.interior));
+    }
+    std::sort(m_Occupied.begin(),m_Occupied.end());
     if(!m_WorldEnded) addActor(m_PlayerActor,4,0);
     if(BackpackOnGround() && ((m_BackpackGround.interior.model<0) ||
         (m_Interior.model==m_BackpackGround.interior.model && m_Interior.index==m_BackpackGround.interior.index &&
@@ -299,12 +316,32 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(actor.kind==2 && m_Residents[actor.index].usesBuildingSurface) return m_Residents[actor.index].elevation;
         return m_BackgroundPilotEnabled && m_Renderer->HasPhotoAssets()?AlleyHeightOffsetAt(actor.x,actor.y):0.f;
     };
+    // Only expose world objects in the current space. Do not reveal stock behind closed doors.
+    auto nearbyObject=[&](const MovementLocation& loc) {
+        if(loc.floor!=m_PlayerFloor || HomeAddress(loc.interior)!=HomeAddress(m_Interior)) return;
+        const float x=WorldContent::TilesToMetres(loc.x-m_PlayerX),y=WorldContent::TilesToMetres(loc.y-m_PlayerY);
+        if(x*x+y*y<=64.f) m_Renderer->AddActorSightline({x,y,loc.elevation-playerHeight-1.08f});
+    };
+    if(BackpackOnGround()) nearbyObject(m_BackpackGround);
+    for(const auto& item:m_Dropped) nearbyObject(item.location);
+    for(const auto& body:m_Remains) nearbyObject(body.bag);
     // Limit the full player rig and its sun pass at crowded sites. Reserve
     // priority for a conversation partner before ranking visible neighbours.
     const float detailRadius=WorldContent::MetresToTiles(m_Renderer->ViewZoom()>=1.6f?6.f:3.f);
     std::array<std::pair<float,int>,4> closeResidents;
     closeResidents.fill({detailRadius*detailRadius,-1});
     for(const auto& actor:actors) {
+        const bool tap=actor.kind==neighborhoodTap || actor.kind==6;
+        const bool loose=actor.kind==0 || actor.kind==1;
+        if(tap || loose) {
+            if(m_Interior.model>=0) continue;
+            const float dx=WorldContent::TilesToMetres(actor.x-m_PlayerX);
+            const float dy=WorldContent::TilesToMetres(actor.y-m_PlayerY);
+            const float distance=tap?24.f:10.f;
+            if(dx*dx+dy*dy<=distance*distance)
+                m_Renderer->AddActorSightline({dx,dy,(tap?1.08f:.32f)-1.35f-playerHeight});
+            continue;
+        }
         if(actor.kind!=2 && actor.kind!=9) continue;
         float sx,sy; WorldToScreen(actor.x,actor.y,&sx,&sy);
         if(std::abs(sx)>m_WindowWidth*.5f+kActorMargins[0] || std::abs(sy)>m_WindowHeight*.5f+kActorMargins[2]) continue;
@@ -586,6 +623,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             m_Renderer->BeginInteriorLayer();
             float sx,sy;
             WorldToScreen(float(m_Interior.x),float(m_Interior.y),&sx,&sy);
+            SetSiteLife(HomeAddress(m_Interior));
             m_Renderer->DrawBuildingModel(m_Interior.model,sx,sy,m_Interior.facingX,m_Interior.facingY,
                 {WorldContent::TilesToMetres(m_PlayerX-m_Interior.x),WorldContent::TilesToMetres(m_PlayerY-m_Interior.y),
                  1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility));
@@ -661,9 +699,12 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         const bool working=npc.jobProgress>0.f && !npc.walking &&
                             m_ConversingResident!=entry.index && npc.machineRecovery<=0.f && npc.threatWait<=0.f;
                         const int gesture=npc.jobTask==MakeShaft || npc.jobTask==MakeDrill?3:4;
-                        const int manner=npc.woundAge>0.f?11:working?gesture:
+                        const float action=(m_WorldSeconds-npc.activityStart)/1.65f;
+                        const bool active=action>=0.f && action<1.f && npc.activity;
+                        const int manner=npc.rest==ResidentRest::Sleeping?9:active?npc.activity:
+                            npc.woundAge>0.f?11:working?gesture:
                             npc.mournUntil>m_WorldSeconds?12:m_ConversingResident==entry.index?13:0;
-                        m_Renderer->SetGesture(manner,manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
+                        m_Renderer->SetGesture(manner,active?action:manner==9?idle:manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
                             std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
                         m_Renderer->SetClothing(4+2*(npc.role%3)+variant,0,false,pick,!fullRig);
                         skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,npc.facing,phase,npc.interior.model<0,
@@ -712,7 +753,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
            std::abs(y+WorldContent::ProjectedHeight(decor.z))>m_WindowHeight*.5f+36.f) continue;
         const int kind=SupplyMesh::kind(decor.asset);
         const bool work=kind==SupplyMesh::ToolDesk || kind==SupplyMesh::ToolRack;
-        const bool usable=work || kind==SupplyMesh::Cistern || kind==SupplyMesh::Kitchen || kind==SupplyMesh::WashBasin ||
+        const bool usable=work || kind==SupplyMesh::SideTable || kind==SupplyMesh::Cistern || kind==SupplyMesh::Kitchen || kind==SupplyMesh::WashBasin ||
             kind==SupplyMesh::ShoeRack || kind==SupplyMesh::Seats || SupplyMesh::isRest(kind) || kind==SupplyMesh::Wardrobe ||
             kind==SupplyMesh::LockerBank || kind==SupplyMesh::FileDrawers || kind==SupplyMesh::Cartons ||
             kind==SupplyMesh::Books || kind==SupplyMesh::ReadingTable || kind==SupplyMesh::Terminal;
@@ -720,6 +761,15 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             CanReachFurniture(i,work?1.8f:1.5f)):0;
         m_Renderer->DrawSupply(decor.asset,x,y,decor.z,pick);
         if(i==m_ProductionDesk) {
+            const int city=WorkshopCityAt(HomeAddress(m_Interior));
+            if(city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered) {
+                const float y0=y+WorldContent::ProjectedHeight(decor.z+1.08f);
+                const float r=WorldContent::kPixelsPerMetre*.18f;
+                for(int blade=0;blade<3;++blade) {
+                    const float a=blade*2.0944f+m_WorldSeconds*4.f;
+                    m_Renderer->DrawLine(x,y0,x+r*cosf(a),y0+r*sinf(a)*.64f,r*.24f,.64f,.71f,.66f);
+                }
+            }
             for(int item:{ItemArt::Shaft,ItemArt::Drill,ItemArt::MachinePart}) {
                 if(!HasBenchOutput(item)) continue;
                 const float offset=item==ItemArt::MachinePart?.51f:item==ItemArt::Drill?-.12f:.12f;
@@ -785,6 +835,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(std::abs(x)>m_WindowWidth*.5f+24.f ||
            std::abs(y+WorldContent::ProjectedHeight(loc.elevation))>m_WindowHeight*.5f+36.f) continue;
         const auto id=m_Renderer->RegisterPick(Pick::Dropped,drop.id,CanCollectDrop(drop));
+        m_Renderer->DrawGroundShadow(x,y+WorldContent::ProjectedHeight(loc.elevation),
+            .43f*WorldContent::kPixelsPerMetre,.16f*WorldContent::kPixelsPerMetre,.64f);
         m_Renderer->DrawSupply(drop.item,x,y,loc.elevation,id);
         m_Renderer->TagLoot(id,drop.item,std::hypot(loc.x-m_PlayerX,loc.y-m_PlayerY),x,y+WorldContent::ProjectedHeight(loc.elevation+.2f));
     }
@@ -797,6 +849,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             if(taken&(1u<<i)) continue;
             const float base=item.feet.z+(item.fixture>=0?SupplyMesh::CounterHeight:0.f);
             const auto id=m_Renderer->RegisterPick(Pick::Supply,i,CanClickSupply(i));
+            if(item.fixture<0) m_Renderer->DrawGroundShadow(x,y+WorldContent::ProjectedHeight(base),
+                .38f*WorldContent::kPixelsPerMetre,.14f*WorldContent::kPixelsPerMetre,.56f);
             m_Renderer->DrawSupply(item.item,x,y,base,id);
             m_Renderer->TagLoot(id,item.item,std::hypot(item.x-m_PlayerX,item.y-m_PlayerY),x,y+WorldContent::ProjectedHeight(base+.2f));
 
@@ -807,8 +861,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->ResetWorldLight();
     InteractionFocus focus;
     const int closeItem=m_Renderer->NearLootItem();
-    m_RenderedPrompt=closeItem==ItemArt::Count?L"F  고철 · 기계부품 회수":
-        closeItem>=0?std::wstring(L"F  ")+ItemArt::Name(closeItem)+(closeItem==ItemArt::Cache?L" 열기":L" 줍기"):GetInteractionPrompt(&focus);
+    m_RenderedPrompt=closeItem==ItemArt::Count?L"E  고철 · 기계부품 회수":
+        closeItem>=0?std::wstring(L"E  ")+ItemArt::Name(closeItem)+(closeItem==ItemArt::Cache?L" 열기":L" 줍기"):GetInteractionPrompt(&focus);
     if(focus.width>0) {
         float x,y;
         ActorWorldToScreen(focus.x,focus.y,&x,&y,false);
@@ -816,6 +870,29 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             const float tip=x+side*focus.width;
             m_Renderer->DrawLine(tip,y,tip-side*5,y+edge*3,3,.05f,.14f,.14f);
             m_Renderer->DrawLine(tip,y,tip-side*5,y+edge*3,1.5f,.53f,1.f,.84f);
+        }
+    }
+    // Small, non-pickable drops make public water legible even through a faded facade.
+    if(!indoors) for(const auto& actor:actors) {
+        if(actor.kind!=6 && actor.kind!=neighborhoodTap) continue;
+        const float dx=actor.x-m_PlayerX,dy=actor.y-m_PlayerY;
+        const float radius=WorldContent::MetresToTiles(24.f);
+        if(dx*dx+dy*dy>radius*radius) continue;
+        bool available=m_WaterServings>0;
+        if(actor.kind==neighborhoodTap) {
+            const auto& outlet=m_NeighborhoodWater[actor.index];
+            auto stock=outlet.stock;
+            available=AvailableHarvest(stock,WaterOutletRule(outlet))>0;
+        }
+        float x,y;WorldToScreen(actor.x,actor.y,&x,&y);
+        const float px=1.f/m_Renderer->ViewZoom();
+        y+=WorldContent::ProjectedHeight(1.52f)+10.f*px;
+        for(int pass=0;pass<2;++pass) {
+            const float r=pass?(available?.35f:.58f):.06f,g=pass?(available?.91f:.61f):.14f,b=pass?(available?1.f:.62f):.17f;
+            const float size=px*(pass?1.f:1.4f);
+            m_Renderer->DrawLine(x,y+5*size,x,y-2*size,2.8f*size,r,g,b);
+            m_Renderer->DrawLine(x,y+2*size,x,y-3*size,5.4f*size,r,g,b);
+            m_Renderer->DrawLine(x,y,x,y-2*size,7.f*size,r,g,b);
         }
     }
     // Screen-sized guides stay legible when a large factory fits in one view.
@@ -1766,6 +1843,21 @@ void PrototypeWorld::DrawBuildingFootpath(int x,int y,
     m_Renderer->DrawTexturedQuad(walk,pathUv,0,tint,tint,tint,1.f);
 }
 
+void PrototypeWorld::SetSiteLife(int address)
+{
+    if(address<0 || address>=int(m_Facilities.size()+m_Buildings.size())) {
+        m_Renderer->SetSiteLife(0,0,0);return;
+    }
+    const int city=WorkshopCityAt(address);
+    const bool running=city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered;
+    const bool restored=running || (address==m_CisternSite && m_PumpState==PumpState::Operational);
+    const int count=int(m_Facilities.size());
+    const int stage=int(address<count?m_Facilities[address].developmentStage:m_Buildings[address-count].developmentStage);
+    const float wear=.52f+.48f*float(((m_WorldSeed+unsigned(address))*2654435761u)>>24)/255.f;
+    m_Renderer->SetSiteLife(restored?.08f:wear/(1+stage),
+        std::binary_search(m_Occupied.begin(),m_Occupied.end(),address)?1.f:0.f,running?1.f:0.f);
+}
+
 void PrototypeWorld::DrawBuilding(int x,int y,float sx,float sy)
 {
     const int index=BuildingAt(x,y);
@@ -1773,6 +1865,7 @@ void PrototypeWorld::DrawBuilding(int x,int y,float sx,float sy)
     const auto& parcel=m_Buildings[index];
     const int model=parcel.model;
     const int address=int(m_Facilities.size())+index;
+    SetSiteLife(address);
     m_Renderer->DrawBuildingModel(model,sx,sy,parcel.facingX,parcel.facingY,
         {WorldContent::TilesToMetres(m_PlayerX-x),WorldContent::TilesToMetres(m_PlayerY-y),
          1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,false),
@@ -1907,7 +2000,7 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         const float left=m_GestureEnd-m_WorldSeconds;
         const bool hurt=left<=0.f && !hasAction && m_WoundRestRemaining>0.f && !m_Wrapped &&
             m_HandTool<0 && !m_FlashlightOn;
-        m_Renderer->SetGesture(hurt?11:left>0.f?m_Gesture:0,hurt?m_PlayerGaitPhase:1.f-left/.72f);
+        m_Renderer->SetGesture(hurt?(m_InjurySite==2?16:m_InjurySite==3?17:11):left>0.f?m_Gesture:0,hurt?m_PlayerGaitPhase:1.f-left/.72f);
         const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
         m_Renderer->SetClothing(clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,m_FlashlightOn && !m_Sleeping && !hasAction);
         if(!m_Sleeping && !hasAction && !IsIncapacitated()) {

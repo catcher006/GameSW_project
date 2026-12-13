@@ -57,7 +57,19 @@ std::string MonitoringBuildingCatalog(WorldContent::LayoutVersion layout) {
 
 void PrototypeWorld::RecordMonitorEvent(int city,const std::string& type,const std::string& message,int district) {
     if(district<0) district=MonitoringDistrictAt(m_PlayerX,m_PlayerY,city);
+    if(type=="pump_restored") MarkProgress(city,Milestone::Water);
+    if(type=="workshop_powered") MarkProgress(city,Milestone::Power);
+    if(type=="knowledge_shared") MarkProgress(city,Milestone::Knowledge);
+    if(type=="player_succeeded") MarkProgress(city,Milestone::Succession);
     m_Monitor.Record(city,district,m_WorldSeconds,type,message);
+}
+
+void PrototypeWorld::MarkProgress(int city,Milestone kind)
+{
+    if(city<0 || city>=int(m_CityWorkshops.size())) return;
+    for(const auto& e:m_Landmarks)
+        if(e.kind==kind && (kind==Milestone::Succession?e.person==m_ControlledResident:e.city==city)) return;
+    m_Landmarks.push_back({m_WorldSeconds,city,m_ControlledResident,kind});
 }
 
 std::string PrototypeWorld::Monitor::RecentChanges(int city,int limit) const
@@ -79,6 +91,7 @@ void PrototypeWorld::Monitor::Record(int city,int district,float time,const std:
         type=="resident_meal_trade" || type=="missing_property" || type=="crate_produced" ||
         type=="found_supplies" || type=="resident_reserve_trade" || type=="neighbor_reunion" ||
         type=="player_succeeded" || type=="promise_broken" || type=="knowledge_shared" ||
+        type=="pump_restored" || type=="neighbor_aid" || type=="unpaid_crop" ||
         type=="workshop_powered" || type=="shaft_assembled" || type=="drill_built")) {
         auto& local=history[city];
         if(local.size()>=HistoryLimit) local.erase(local.begin());

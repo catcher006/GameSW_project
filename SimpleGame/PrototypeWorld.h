@@ -46,6 +46,8 @@ public:
 	void SetMoveKey(int direction, bool pressed);
     void SetRunKey(bool pressed) { m_RunHeld=pressed; }
 	void Interact(bool conversationOnly=false,bool includeNearbyLoot=true);
+    void ContextAction();
+    bool HomeLayoutOpen() const {return m_HomeLayoutOpen;}
     void InteractAt(float screenX,float screenY,bool aid=false);
     void OfferFirstAid(int resident=-1);
 	struct InteractionFocus { float x=0,y=0,width=0; };
@@ -60,6 +62,7 @@ public:
     void StartAtHome();
     void PlanSleep(int option);
     bool AdvanceFrame(float seconds);
+    bool CraftInProgress() const {return m_Recipe>=0;}
     bool IsSleeping() const { return m_Sleeping; }
     bool IsIncapacitated() const { return m_Health<=0.f; }
     void ExchangeCrop(bool request);
@@ -83,11 +86,15 @@ public:
         const bool inside=m_Interior.model>=0;
         const int city=inside?WorkshopCityAt(HomeAddress(m_Interior)):-1;
         const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
-        return {DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)).lamps,inside,false,
+        return {DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather).lamps,inside,false,
             weather.rain,city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered};
     }
     void ServiceWaterPump();
     std::array<std::wstring,3> PumpGuide() const;
+    bool GuideOngoing() const {
+        return m_Sleeping || m_Bleeding || m_Recipe>=0 || !m_Destination.name.empty() ||
+            m_Thirst<kLowNeed || m_Satiety<kLowNeed;
+    }
     void BlockSupplyGuard();
     void CraftCropCrate();
     void SelectProductionCrate();
@@ -95,6 +102,8 @@ public:
     void UseCropCrate();
     bool SaveGame(const std::wstring& path,bool automatic=false);
     static std::unique_ptr<PrototypeWorld> LoadGame(const std::wstring& path,Renderer* renderer,int width,int height);
+    struct Notice {int minute;std::wstring text;};
+    const std::vector<Notice>& Notices() const {return m_Notices;}
     void ReportLoadFailure();
 
 	void StudyFacility();
@@ -103,19 +112,29 @@ public:
     void ShowRequestJournal();
     void ShowSettlement();
     void ShowCityHistory();
+    void ShowFieldJournal();
+    void ShowInvestigation(int action=0);
+    bool Investigating() const {return m_Investigating;}
+    bool Comparing() const {return m_Comparing;}
     void ShowMemorial(bool bury=false);
 	void ShowLocation();
 	void NextDialoguePage();
+    bool PickupNotice() const {return m_PickupNotice;}
+    bool LastDialoguePage() const {return m_DialoguePage+1>=m_DialoguePages.size();}
+    size_t DialoguePage() const {return m_DialoguePage+1;}
+    size_t DialoguePageCount() const {return m_DialoguePages.size();}
     bool HasDialoguePages() const { return m_ConversingResident>=0 || m_DialoguePages.size()>1; }
 	void DismissDialogue();
 	std::array<int,6> GetHudValues() const;
 	const std::wstring& GetEquipmentText() const;
     void QuickCollect(bool includeNearbyLoot=true);
     void CollectFocusedLoot();
-    struct BagEntry { int item,count,stored; std::wstring action; };
+    struct BagEntry { int item,count,stored; std::wstring action; bool lowCondition=false; };
+    enum MapKind { Landmark, Residence, Neighbor, WaterSource, Survey };
     struct MapPlace {
         float x,y,metres;
         std::wstring name,address;
+        MapKind kind=Landmark;
     };
     struct StreetMap {
         static constexpr int Width=504, Height=324, Rows=6;
@@ -125,10 +144,27 @@ public:
         float tileScale=1.f;
         float x=0.f,y=0.f;
     };
+    struct MiniMap {
+        static constexpr int Width=200,Height=114;
+        std::vector<unsigned> pixels;
+        std::vector<MapPlace> places;
+        float x=0,y=0;
+        float scale=2.35f,originX=0,originY=0;
+    };
+    bool UpdateMiniMap();
+    const MiniMap& LocalMap() const {return m_MiniMap;}
+    const MapPlace& Destination() const {return m_Destination;}
     void OpenStreetMap();
     void ChangeMapPage(int step);
     void SelectMapPlace(int row);
     const StreetMap& MapView() const {return m_StreetMap;}
+    struct VitalSample {int hour;std::array<int,6> values;};
+    const std::vector<VitalSample>& VitalLog() const {return m_VitalLog;}
+    float StaminaLimit() const;
+    float WorldSeconds() const {return m_WorldSeconds;}
+    DayLighting::Weather CurrentWeather() const {return DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);}
+    bool VitalsOpen() const {return m_VitalsOpen;}
+    void OpenVitals();
     bool MapOpen() const {return m_MapOpen;}
     bool BagOpen() const { return m_BagOpen; }
     struct TradeRow {int item,stock,selected,need;};
@@ -154,6 +190,8 @@ public:
     int BagPage() const { return m_BagPage; }
     void UseBagSlot(int slot);
     void DropBagSlot(int slot);
+    void RepairBagSlot(int slot);
+    void BeginPlacement(int slot);
     void DragBagSlot(int slot,int destination);
     void HoldBagSlot(int slot);
     static int HouseholdRecipeCount();
@@ -210,7 +248,7 @@ private:
     enum class SocialEvent {
         None, Greeting, Reunion, SmallTalk, Interrupted, Refused, Surplus, Food, Water, Material,
         Trade, Teaching, Trespass, Repaid, Apology, SharedMeal, Witness, Request, Promise, Fulfilled,
-        Broken, Cooperative, Treated, Theft, Restitution, Count
+        Broken, Cooperative, Treated, Theft, Restitution, Rumor, Count
     };
     struct Encounter {
         SocialEvent event=SocialEvent::None;
@@ -274,6 +312,8 @@ private:
         static constexpr float MealHunger=DayLighting::SecondsPerDay/2.f;
         float hunger=0.f;
         int mealsToday=0;
+        int activity=0;
+        float activityStart=-10.f;
         float fatigue=0.f, restThreshold=70.f;
         int generosity=50;
         ResidentRest rest=ResidentRest::Awake;
@@ -281,7 +321,8 @@ private:
         int missingItem=-1,thefts=0;
         bool theftWitnessed=false,noticedLoss=false;
         // Derived from the seed, home district and stable resident ID.
-        int relative=-1,market=-1;
+        bool addressKnown=false;
+        int market=-1;
         float cropDue=-1.f;
         bool debtOverdue=false;
         float nextMarketCheck=0.f,lastMarketVisit=-1.f;
@@ -358,6 +399,13 @@ private:
         float scatterX=0,scatterY=0;
     };
     mutable int m_DecorKey=-1,m_ProductionDesk=-1;
+    struct Placement {int asset;float x,y;};
+    std::map<std::pair<int,int>,Placement> m_Placements;
+    int m_PlaceItem=-1,m_MoveDecor=-1,m_PlaceRoom=-1;
+    bool CanMoveDecor(int index) const;
+    bool PlaceAt(float x,float y);
+    void PutDown(int item,const MovementLocation& location);
+    bool GroundClear(float x,float y,MovementLocation& ground,bool individual) const;
     bool HasBenchOutput(int item) const;
     bool CanCollectBenchOutput(int item) const;
     void CollectBenchOutput(int item);
@@ -476,6 +524,26 @@ private:
 	std::string ResourceStatus(const HarvestStock& site,const ResourceRule& rule) const;
 	int ResourceLoad() const;
 	using PlayerInventory=std::array<int,ItemArt::Count>;
+    struct Lot { float age; int count; };
+    struct Condition : std::array<float,ItemArt::Count> {
+        Condition() : std::array<float,ItemArt::Count>{} {}
+        // Only identical ages share a row. Earliest expiry is always first.
+        std::map<int,std::vector<Lot>> lots;
+        void Sync(int item,int count);
+        void Add(int item,int count,float age);
+        void Move(int item,int count,int amount,Condition* to=nullptr);
+        void Advance(int item,int& count,float elapsed);
+    };
+    using LockerCondition=std::map<int,Condition>;
+    Condition m_Age{};
+    LockerCondition m_StoredAge,m_CrateAge;
+    template<class Archive> bool ArchiveLots(Archive& archive);
+    float m_LastAging=0.f;
+    void AgeSupplies(float dt);
+    float SleepEfficiency() const;
+    static float ShelfDays(int item);
+    void TransferAge(int site,int item,bool deposit,int amount);
+    template<class Archive> bool ArchiveDetails(Archive& archive);
 	PlayerInventory m_Resources{};
     using PersonalLockers=std::unordered_map<int,PlayerInventory>;
     static constexpr int kPickLife=24,kDrillLife=16,kDropLimit=512;
@@ -488,7 +556,7 @@ private:
     struct DroppedObject {
         MovementLocation location{};
         int id=0,item=-1;
-        float charge=0.f;
+        float charge=0.f,age=0.f;
     };
     std::vector<DroppedObject> m_Dropped;
     int m_NextDrop=1;
@@ -498,6 +566,8 @@ private:
     struct Remains {
         std::vector<float> lamps;
         LampStorage lockerLamps;
+        Condition age{};
+        LockerCondition storedAge;
         int toolUses=kPickLife,drillUses=kDrillLife;
         int resident=-1;
         MovementLocation body{}, bag{};
@@ -548,6 +618,13 @@ private:
     static constexpr int kNeighborhoodWaterRange=40;
     bool m_HasGatheringTool = false;
 	float m_WorldSeconds = 0.f;
+    // Retain sub-frame time once the float clock resolution exceeds a frame.
+    double m_ClockRemainder=0.;
+    void AdvanceClock(float dt) {
+        const double target=double(m_WorldSeconds)+dt+m_ClockRemainder;
+        m_WorldSeconds=float(target);
+        m_ClockRemainder=target-m_WorldSeconds;
+    }
 	struct MonitorEvent { unsigned id; int city; float time; std::string type, message; int district; };
 	void RecordMonitorEvent(int city, const std::string& type, const std::string& message, int district=-1);
 	int MonitoringDistrictAt(float x, float y, int city=-1) const;
@@ -589,6 +666,7 @@ private:
         HarvestStock& stock;
     };
     WorkSite GetWorkSite(int index);
+    bool SiteInspected(int index) const;
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
     int HomeAddress(const InteriorTarget& target) const;
@@ -636,7 +714,7 @@ private:
     bool CanBuyMeal(int requester,int donor) const;
     bool TryBarterReserve(int buyer);
     bool TryLocalExchange(int index);
-    void AssignNeighbors();
+    void AssignMarketVenues();
     bool VisitMarket(int index);
     void MeetNeighbor(int first,int second);
     bool TryClaimDrop(int index);
@@ -700,6 +778,7 @@ private:
     InteriorTarget ResidentHomeEntrance(const ResidentNpc& npc) const { return HomeEntrance(npc.home); }
     void WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarget& target,bool entering);
     int ResidentAffinity(int first,int second) const;
+    static bool HasPersonalBond(const PeerMemory& memory);
     bool TryShareResidentMeal(int requester);
     bool CanShareResidentMeal(int requester,int donor) const;
     bool UpdateFoodWork(ResidentNpc& npc);
@@ -910,6 +989,18 @@ private:
 	int m_RadioCount = 0;
 	int m_MorseCount = 0;
 	int m_JournalIndex = 0;
+    enum class Milestone { Water, Power, Knowledge, Succession, Count };
+    struct ChronicleEntry {float at;int city,person;Milestone kind;};
+    std::vector<ChronicleEntry> m_Landmarks;
+    void MarkProgress(int city,Milestone kind);
+    unsigned m_FirstSteps=0;
+    bool m_Investigating=false,m_Comparing=false;
+    int m_Hypothesis=0;
+    unsigned m_CheckedPredictions=0;
+    // Original site IDs provide provenance even after a change of character.
+    std::array<int,5> m_Transcripts{{-1,-1,-1,-1,-1}};
+    static int TraceType(int type);
+    std::string TraceNote(int site,int type) const;
     size_t m_RequestCursor=0;
 	float m_BagSiteCheckTimer = 0.f;
 	std::string m_LocationText;
@@ -949,6 +1040,8 @@ private:
     void PrefetchBackground(BackgroundRequest request);
     void QueueBackgroundPreparation(BackgroundRequest request);
     std::unique_ptr<BackgroundPreparer> m_BackgroundPreparer;
+    struct PreviousScene;
+    std::unique_ptr<PreviousScene> m_PreviousScene;
     void DrawFacadeShadows();
     void InitializeBackgroundPilot();
     void InitializeBlockGround();
@@ -984,6 +1077,7 @@ private:
 	void PrintGeneratedNpcDialogue(int npc);
 	void SetDialogue(const std::string& utf8Text,int speaker=-1);
     void SetDialogue(const std::wstring& text,int speaker=-1);
+    void NotifyPickup(int item);
 
 	uint32_t m_WorldSeed = 0;
     WorldContent::LayoutVersion m_Layout;
@@ -1001,6 +1095,9 @@ private:
 	float m_PlayerX = 0.f;
 	float m_PlayerY = 0.f;
 	void FrameInterior();
+    void SetSiteLife(int address);
+    std::vector<int> m_Occupied;
+    float m_BlendStart=-1.f,m_FromX=0,m_FromY=0,m_FromZoom=1;
     int m_FramedModel=-1,m_FramedFloor=-1,m_FramedFacing=0;
     float m_FrameX=0,m_FrameY=0,m_FrameWidth=0,m_FrameHeight=0,m_FrameRise=0;
     float m_CameraX = 0.f;
@@ -1038,8 +1135,16 @@ private:
 	size_t m_DialoguePage = 0;
 	float m_DialogueRemaining = 0.f;
 	bool m_InspectionPanel = false;
-    bool m_MapOpen=false;
+    bool m_MapOpen=false,m_VitalsOpen=false;
+    int HourStamp() const {return int(DayLighting::WorldStartHour+m_WorldSeconds/DayLighting::SecondsPerHour);}
+    void RecordVitals();
+    std::vector<VitalSample> m_VitalLog;
     StreetMap m_StreetMap;
+    MiniMap m_MiniMap;
+    bool m_MapDirty=true;
+    void BuildPlaces(std::vector<MapPlace>& places);
+    void DrawMapRaster(std::vector<unsigned>& pixels,int width,int height,float cx,float cy,float scale) const;
+    void LearnAddress(int resident);
     MapPlace m_Destination{};
     bool m_BagOpen=false;
     float m_FlashlightCharge=0.f;
@@ -1077,6 +1182,8 @@ private:
     static int ItemGroup(int item);
     void OpenWardrobe();
     void RefreshBag(int group);
+    std::vector<Notice> m_Notices;
+    bool m_PickupNotice=false;
     int m_BagPage=0,m_FeedbackItem=-1,m_BagSite=-1;
     unsigned m_BagRevision=0;
     std::vector<BagEntry> m_BagItems;
