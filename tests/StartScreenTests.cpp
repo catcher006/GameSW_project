@@ -30,6 +30,19 @@ static void Capture(HudArtwork& art,const StartScreen::Menu& menu,const char* pa
 
 int main(int argc,char** argv) {
     using namespace StartScreen;
+    for(bool manual:{false,true}) for(bool rest:{false,true}) {
+        Menu slots;slots.setSlots(manual,rest);
+        assert(slots.enabled(1)==(manual || rest));
+        slots.activate(1);
+        assert((slots.choice==Choice::Resume)==(manual || rest));
+        assert(slots.useRest==(!manual && rest));
+        for(bool pickRest:{false,true}) {
+            Menu pick;pick.setSlots(manual,rest);
+            pick.resumeSlot(pickRest);
+            assert((pick.choice==Choice::Resume)==(pickRest?rest:manual));
+            if(pick.choice==Choice::Resume) assert(pick.useRest==pickRest);
+        }
+    }
     Menu m;
     m.activate(1);assert(m.choice==Choice::Waiting);
     m.move(1);assert(m.selected==2);

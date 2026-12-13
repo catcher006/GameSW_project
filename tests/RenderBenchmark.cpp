@@ -120,13 +120,94 @@ bool SaveFrameBitmap(const char* path,const std::vector<unsigned char>& pixels) 
 }
 }
 struct RendererAssetTests {
-    static void CheckPlayerRig(Renderer& renderer,const char* previewPrefix) {
-        // Rendering a real world frame must have selected the skinned player.
+    // Read the ID attachment once for tests only; gameplay reads one pixel per click.
+    static std::vector<unsigned short> PickPixels(Renderer& r) {
+        GLint old=0;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&old);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,r.m_SceneFrameBuffer);
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        std::vector<unsigned short> pixels(r.m_WindowSizeX*r.m_WindowSizeY);
+        glReadPixels(0,0,r.m_WindowSizeX,r.m_WindowSizeY,GL_RED_INTEGER,GL_UNSIGNED_SHORT,pixels.data());
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,old);
+        assert(glGetError()==GL_NO_ERROR);
+        return pixels;
+    }
+    static size_t PickPixel(Renderer& r,Renderer::PickKind kind,int index) {
+        const auto pixels=PickPixels(r);
+        for(size_t n=0;n<pixels.size();++n) {
+            const unsigned id=pixels[n]&0x7fff;
+            if(!id || id>r.m_PickTargets.size()) continue;
+            const auto& entry=r.m_PickTargets[id-1];
+            if(entry.kind==kind && entry.index==index) return n;
+        }
+        return pixels.size();
+    }
+    static void CheckPickCoverage(Renderer& r) {
+        using Kind=Renderer::PickKind;
+        const int owner=1;
+        for(float zoom:{1.f,3.f,5.f}) {
+            r.SetViewZoom(zoom);
+            r.BeginFrame(1.f);
+            r.BeginPicking(&owner,3,0,false);
+            const auto a=r.RegisterPick(Kind::Supply,15,true);
+            r.DrawSupply(ItemArt::Water,0,0,0,a);
+            r.EndFrame();
+            auto pixels=PickPixels(r);
+            const auto first=std::find(pixels.begin(),pixels.end(),a);
+            assert(first!=pixels.end());
+            const int pixel=int(first-pixels.begin());
+            const float x=((pixel%captureWidth)+.5f-captureWidth*.5f)/zoom;
+            const float y=((pixel/captureWidth)+.5f-captureHeight*.5f)/zoom;
+            glPixelStorei(GL_PACK_SKIP_ROWS,1);
+            glPixelStorei(GL_PACK_SKIP_PIXELS,2);
+            glPixelStorei(GL_PACK_SWAP_BYTES,1);
+            const auto picked=r.PickAt(&owner,3,0,x,y);
+            GLint state=0;
+            glGetIntegerv(GL_PACK_SKIP_ROWS,&state);assert(state==1);
+            glGetIntegerv(GL_PACK_SKIP_PIXELS,&state);assert(state==2);
+            glGetIntegerv(GL_PACK_SWAP_BYTES,&state);assert(state==1);
+            glPixelStorei(GL_PACK_SKIP_ROWS,0);
+            glPixelStorei(GL_PACK_SKIP_PIXELS,0);
+            glPixelStorei(GL_PACK_SWAP_BYTES,0);
+            assert(picked.kind==Kind::Supply && picked.index==15);
+            assert(r.PickAt(&owner,3,0,x,y-1.f/zoom).kind==Kind::Empty);
+            assert(r.PickAt(&owner,4,0,x,y).kind==Kind::Empty);
+            assert(r.PickAt(&owner,3,1,x,y).kind==Kind::Empty);
+            assert(r.PickAt(&r,3,0,x,y).kind==Kind::Empty);
+            r.BeginFrame(2.f);
+            r.BeginPicking(&owner,3,0,false);
+            r.DrawSupply(ItemArt::Water,0,0,0,r.RegisterPick(Kind::Supply,15,true));
+            r.DrawRect(x,y,2.f,2.f,1.f,1.f,1.f);
+            r.EndFrame();
+            assert(r.PickAt(&owner,3,0,x,y).kind==Kind::Empty);
+            assert(glGetError()==GL_NO_ERROR);
+        }
+        r.Resize(captureWidth/2,captureHeight/2);
+        assert(r.PickAt(&owner,3,0,0,0).kind==Kind::Empty);
+        r.Resize(captureWidth,captureHeight);
+        r.SetViewZoom(1.f);
+        r.BeginFrame(3.f);
+        r.BeginPicking(&owner,-1,0,false);
+        const auto door=r.RegisterPick(Kind::Door,42,true);
+        for(int dx:{-1,0,1}) {
+            const int dy=dx==0?-1:0;
+            r.DrawBuildingModel(0,dx*300.f,0,dx,dy,{50.f,50.f,0},{},door);
+        }
+        r.EndFrame();
+        const auto ids=PickPixels(r);
+        const auto area=std::count(ids.begin(),ids.end(),door);
+        assert(area>0 && area<10000);
+        std::cout<<"PASS: pixel edge, furniture occlusion, door leaves, stale views, zoom and resize\n";
+    }
+    static void CheckPlayerRig(Renderer& renderer,const char* previewPrefix,bool requireBackpack=false) {
+        // The initial frame must have selected the skinned player.
         assert(renderer.m_PlayerRig.vao && !renderer.m_PlayerRig.pose.empty());
+        assert(!requireBackpack || renderer.m_PlayerRig.backpackShellIndices);
         renderer.SetViewZoom(12.f);
-        auto frame=[&](int motion,float phase) {
+        auto frame=[&](int motion,float phase,BackpackMotion::Visual backpack={},bool ground=false) {
             renderer.BeginFrame(1.f);
-            assert(renderer.DrawPlayerModel(0,-8,0,motion,7,phase,false));
+            assert(renderer.DrawPlayerModel(0,-8,0,motion,7,phase,false,0,0.f,1.f,backpack));
+            if(ground) assert(renderer.DrawGroundBackpack(-7,-11,0,7,false));
             renderer.EndFrame();
             assert(glGetError()==GL_NO_ERROR);
             return ReadFramePixels();
@@ -138,12 +219,46 @@ struct RendererAssetTests {
             assert(start==frame(motion,1.f));
             previous=start;
         }
+        const auto& rig=renderer.m_PlayerRig;
+        if(rig.backpackShellIndices) {
+            const auto worn=frame(0,0.f);
+            const unsigned wornTriangles=renderer.m_TriangleInstancesThisFrame;
+            const auto wornPose=rig.pose;
+            const auto bare=frame(0,0.f,{false});
+            const unsigned bareTriangles=renderer.m_TriangleInstancesThisFrame;
+            assert(wornTriangles-bareTriangles==(rig.indexCount-rig.bodyIndices)/3 && worn!=bare);
+            const auto grounded=frame(0,0.f,{false},true);
+            assert(renderer.m_TriangleInstancesThisFrame>=wornTriangles && grounded!=bare);
+            if(requireBackpack) {
+                assert(rig.actionSamples && rig.strapBuffer && rig.strapCount);
+                const size_t stride=size_t(rig.strapCount)*8;
+                std::vector<float> resting(stride);
+                glBindBuffer(GL_TEXTURE_BUFFER,rig.strapBuffer);
+                glGetBufferSubData(GL_TEXTURE_BUFFER,(rig.actionSamples-1)*stride*sizeof(float),stride*sizeof(float),resting.data());
+                glBindBuffer(GL_TEXTURE_BUFFER,0);
+                for(unsigned side=0;side<2;++side) {
+                    float low=1.f,high=0.f;
+                    for(unsigned vertex=side*rig.strapCount/2;vertex<(side+1)*rig.strapCount/2;++vertex) {
+                        const float z=resting[vertex*8+2];
+                        low=(std::min)(low,z); high=(std::max)(high,z);
+                    }
+                    assert(low>=0.f && low<.01f && high>.25f);
+                }
+                const auto reaching=frame(0,0.f,{false,false,.24f});
+                assert(rig.pose!=wornPose && reaching!=worn);
+                const auto bending=frame(0,0.f,{false,false,.73f});
+                assert(bending!=reaching && bending!=grounded);
+                assert(frame(0,0.f,{false,false,.24f})==reaching);
+            }
+            assert(frame(0,0.f)==worn);
+            std::cout<<"PASS: worn and grounded backpack, reaching, lowering and pickup on GPU\n";
+        }
         if(previewPrefix) for(int i=0;i<60;++i) {
             renderer.BeginFrame(1.f);
             renderer.DrawRect(0,0,renderer.ViewWidth(),renderer.ViewHeight(),.39f,.41f,.43f);
             const float t=i/30.f;
             for(int state=0;state<3;++state) {
-                const float cycles[]={t/3.f,t,t/.45f};
+                const float cycles[]={t/3.f,t/PlayerMotion::WalkCycleSeconds,t/PlayerMotion::RunCycleSeconds};
                 assert(renderer.DrawPlayerModel((state-1)*24.f,-8,0,state,7,cycles[state],false));
             }
             renderer.EndFrame();
@@ -151,6 +266,29 @@ struct RendererAssetTests {
             assert(SaveFrameBitmap((std::string(previewPrefix)+suffix).c_str(),ReadFramePixels()));
         }
         std::cout<<"PASS: game uses 3D player; idle, walk and run animate and wrap on GPU\n";
+    }
+    static void CaptureBackpackAction(Renderer& renderer,const std::string& prefix) {
+        renderer.SetViewZoom(24.f);
+        for(int i=0;i<=50;++i) {
+            const float t=i/50.f;
+            renderer.BeginFrame(1.f);
+            renderer.DrawRect(0,0,renderer.ViewWidth(),renderer.ViewHeight(),.26f,.29f,.32f);
+            for(int facing:{2,5}) {
+                const float x=facing==2?-12.f:12.f,y=-7.f;
+                assert(renderer.DrawPlayerModel(x,y,0,0,facing,0,false,0,0,1,{false,false,t}));
+                if(t>=BackpackMotion::GroundContact) {
+                    float gx,gy;
+                    BackpackMotion::PlacementOffset(facing,gx,gy);
+                    const auto camera=CameraProjection::Fixed35();
+                    const auto point=CameraProjection::Point{gx,gy,0.f};
+                    assert(renderer.DrawGroundBackpack(x+CameraProjection::Dot(camera.right,point)*WorldContent::kPixelsPerMetre,
+                        y+CameraProjection::Dot(camera.up,point)*WorldContent::kPixelsPerMetre,0,facing,false,t));
+                }
+            }
+            renderer.EndFrame();
+            char name[20];std::snprintf(name,sizeof(name),"-%02d.bmp",i);
+            assert(SaveFrameBitmap((prefix+name).c_str(),ReadFramePixels()));
+        }
     }
     static void DisableGroundShadowColor(Renderer& renderer) {
         auto& shadow=renderer.m_BuildingShadowProgram;assert(shadow.id && shadow.opacity>=0);
@@ -1096,14 +1234,14 @@ struct RendererAssetTests {
         const auto foot=camera.Project({0,0,0});
         const auto head=camera.Project({0,0,WorldContent::kPlayerHeightMetres});
         assert(std::abs(head.y-foot.y-WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres))<.0001f);
-        assert(std::abs(PlayerMotion::WalkSpeed*WorldContent::kTileMetres-1.4f)<.0001f);
-        assert(std::abs(PlayerMotion::RunSpeed*WorldContent::kTileMetres-5.f)<.0001f);
+        assert(std::abs(PlayerMotion::WalkSpeed*WorldContent::kTileMetres-1.254f)<.001f);
+        assert(std::abs(PlayerMotion::RunSpeed*WorldContent::kTileMetres-3.956f)<.001f);
         auto frame=[&](bool actor,int item=-1) {
             renderer.BeginFrame(0);
             renderer.ResetWorldLight();
             renderer.DrawRect(0,0,1280,720,.65f,.65f,.65f,1);
             if(actor) renderer.DrawPlayerSprite(0,0,WorldContent::kPlayerScreenHeight);
-            if(item>=0) renderer.DrawGroundItem(item,0,0);
+            if(item>=0) renderer.DrawSupply(item,0,0);
             renderer.EndFrame();glFinish();
             return ReadFramePixels();
         };
@@ -1127,13 +1265,28 @@ struct RendererAssetTests {
                 }
                 return std::array<int,4>{{left,bottom,right,top}};
             };
-            if(level==WorldContent::kClosestZoomLevel) {
-                const auto water=bounds(frame(false,ItemArt::Water)),crate=bounds(frame(false,ItemArt::Crate));
-                const int bottleHeight=water[3]-water[1]+1,crateWidth=crate[2]-crate[0]+1;
-                std::cout<<"Ground item raster: bottle "<<bottleHeight<<" px tall, crate "<<crateWidth<<" px wide\n";
-                assert(std::abs(bottleHeight-WorldContent::ProjectedHeight(.27f)*zoom)<=2);
-                assert(std::abs(crateWidth-WorldContent::kPixelsPerMetre*.8f*zoom)<=2);
-                assert(std::abs(water[1]-360)<=2 && std::abs(crate[1]-360)<=2);
+            // A projected footprint extends below its ground origin and adds
+            // depth to both dimensions. Measure the actual vertices, keeping
+            // the two-pixel raster tolerance at every supported camera scale.
+            for(int item:{ItemArt::Water,ItemArt::Ration,ItemArt::Crate,ItemArt::Chip}) {
+                const auto& mesh=SupplyMesh::asset(item);
+                const auto actual=bounds(frame(false,item));
+                assert(actual[0]<=actual[2] && actual[1]<=actual[3]);
+                CameraProjection::Camera view=camera;
+                view.zoom=zoom;
+                float minX=1280.f,minY=720.f,maxX=0.f,maxY=0.f;
+                for(const auto& vertex:mesh.vertices) {
+                    const auto p=view.Project({vertex.x,vertex.y,vertex.z});
+                    minX=(std::min)(minX,640.f+p.x);maxX=(std::max)(maxX,640.f+p.x);
+                    minY=(std::min)(minY,360.f+p.y);maxY=(std::max)(maxY,360.f+p.y);
+                }
+                const int width=actual[2]-actual[0]+1,height=actual[3]-actual[1]+1;
+                std::cout<<"3D supply "<<item<<" zoom "<<zoom<<" raster "<<width<<"x"<<height
+                    <<" projected "<<maxX-minX<<"x"<<maxY-minY<<std::endl;
+                assert(std::abs(mesh.bounds.minimum.z)<.0001f);
+                assert(std::abs(width-(maxX-minX))<=2 && std::abs(height-(maxY-minY))<=2);
+                assert(std::abs(actual[0]-minX)<=2 && std::abs(actual[1]-minY)<=2);
+                assert(std::abs(actual[2]+1-maxX)<=2 && std::abs(actual[3]+1-maxY)<=2);
             }
             const auto actor=bounds(body);
             const int left=actor[0],bottom=actor[1],right=actor[2],top=actor[3];
@@ -1165,7 +1318,11 @@ struct RendererAssetTests {
         glBindTexture(GL_TEXTURE_2D_ARRAY,renderer.m_PhotoTextureArray);
         GLint depth=0;
         glGetTexLevelParameteriv(GL_TEXTURE_2D_ARRAY,0,GL_TEXTURE_DEPTH,&depth);
-        assert(depth==17 && PhotoSlot(renderer,50)!=PhotoSlot(renderer,51));
+        // 14 world sheets, the contact shadow and the blank fallback. The
+        // inventory-only icon sheet (legacy layer 52) must not be uploaded.
+        assert(depth==16 && PhotoSlot(renderer,16)==depth-2 && PhotoSlot(renderer,52)==depth-1);
+        assert(PhotoSlot(renderer,50)!=PhotoSlot(renderer,51));
+        for(int ground:{50,51}) assert(PhotoSlot(renderer,ground)>=0 && PhotoSlot(renderer,ground)<depth-2);
         GLuint surfaceReadFbo=0;glGenFramebuffers(1,&surfaceReadFbo);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,surfaceReadFbo);
         std::vector<unsigned char> groundPixels(size_t(1024)*1024*4);
@@ -1392,6 +1549,452 @@ struct RendererAssetTests {
     }
 };
 struct WorldExplorationTests {
+    static void CheckWeather(PrototypeWorld& w,Renderer& r,const char* preview) {
+        using namespace DayLighting;
+        const auto seed=w.GetWorldSeed();
+        assert(WeatherAt(seed,0.f).rain==0.f);
+        float peak=0,peakAt=0;
+        bool drying=false,nightRain=false;
+        for(int frame=0;frame<14400;++frame) {
+            const float t=frame*.25f;
+            const auto sky=WeatherAt(seed,t);
+            const auto again=WeatherAt(seed,t);
+            assert(sky.cloud>=0 && sky.cloud<=1 && sky.rain>=0 && sky.rain<=1);
+            assert(sky.rain==again.rain && sky.wetness==again.wetness);
+            assert(std::abs(sky.rain-WeatherAt(seed,t+.25f).rain)<.04f);
+            if(sky.rain>peak && t<300.f) {peak=sky.rain;peakAt=t;}
+            if(sky.rain==0.f && sky.wetness>.1f) drying=true;
+            if(At(WorldHour(t)).lamps>.9f && sky.rain>.25f) nightRain=true;
+        }
+        assert(peak>.6f && drying && nightRain);
+        const auto sky=WeatherAt(seed,peakAt);
+        const auto storm=WithWeather(14.f,sky);
+        assert(storm.strength<At(14.f).strength && WithWeather(0.f,sky).lamps==1.f);
+        r.SetViewZoom(1.f);
+        auto frame=[&](float t,bool raining,bool inside) {
+            r.BeginFrame(1.f);r.BeginPicking(&w,-1,0,false);
+            r.DrawRect(0,0,float(captureWidth),float(captureHeight),.17f,.22f,.19f);
+            const auto id=r.RegisterPick(Renderer::PickKind::Water,0,true);
+            r.SetBatchPick(id);r.DrawRect(0,0,360,240,.15f,.29f,.30f);r.SetBatchPick(0);
+            if(raining) r.DrawRain(sky,t);
+            if(inside) {
+                r.BeginInteriorLayer();
+                r.SetBatchPick(id);r.DrawRect(0,0,360,240,.15f,.29f,.30f);r.SetBatchPick(0);
+            }
+            r.EndFrame();
+            assert(glGetError()==GL_NO_ERROR);
+            return ReadFramePixels();
+        };
+        const auto dry=frame(peakAt,false,false);
+        const auto ids=RendererAssetTests::PickPixels(r);
+        const auto wet=frame(peakAt,true,false);
+        assert(dry!=wet && wet!=frame(peakAt+.1f,true,false) && wet==frame(peakAt,true,false));
+        assert(ids==RendererAssetTests::PickPixels(r));
+        const auto sheltered=frame(peakAt,true,true);
+        assert(sheltered!=wet && sheltered!=dry && ids==RendererAssetTests::PickPixels(r));
+        for(size_t i=0;i<ids.size();++i) for(int ch=0;ch<3;++ch)
+            assert(sheltered[i*3+ch]==(ids[i]?dry:wet)[i*3+ch]);
+        // Hold clock, ambient light and wave phase fixed to isolate impacts.
+        auto water=[&](float rain) {
+            auto light=storm;light.rain=rain;
+            r.SetViewZoom(3.f);
+            r.SetTerrainCamera(WorldContent::kCoastWest-18.f,225.f);
+            r.BeginFrame(2.f);r.SetWorldLight(light);
+            const float plane[]={-640,-360,640,-360,640,360,-640,360};
+            r.DrawWaterQuad(plane,WaterBody::World);
+            r.EndFrame();
+            assert(glGetError()==GL_NO_ERROR);
+            return ReadFramePixels();
+        };
+        const auto calm=water(0.f);
+        assert(calm!=water(1.f) && calm==water(0.f));
+        r.SetViewZoom(1.f);
+        // Same camera, two times of day. Include CPU submission and wait for
+        // GPU completion, skipping warm-up frames at each sun angle.
+        for(float hourSample:{0.f,peakAt}) {
+            w.m_WorldSeconds=hourSample;
+            std::array<double,31> timings{};
+            for(int i=-5;i<int(timings.size());++i) {
+                const auto begin=std::chrono::steady_clock::now();
+                w.Render(3.f+.016f*(i+5));glFinish();
+                if(i>=0) timings[i]=std::chrono::duration<double,std::milli>(
+                    std::chrono::steady_clock::now()-begin).count();
+            }
+            std::sort(timings.begin(),timings.end());
+            std::cout<<"WEATHER rain="<<w.SoundScene().rain<<" median_ms="<<timings[15]
+                <<" p95_ms="<<timings[29]<<"\n";
+        }
+        w.m_WorldSeconds=peakAt;
+        assert(w.SoundScene().rain==peak && !w.SoundScene().inside);
+        w.Render(1.f);
+        if(preview) assert(SaveFrameBitmap(preview,ReadFramePixels()));
+        auto& shop=w.m_CityWorkshops.front();
+        assert(shop.site>=0);
+        w.m_Interior=w.HomeEntrance(shop.site);
+        shop.stage=PrototypeWorld::WorkshopStage::Idle;
+        assert(w.SoundScene().inside && !w.SoundScene().workshop);
+        shop.stage=PrototypeWorld::WorkshopStage::Powered;
+        assert(w.SoundScene().workshop && w.SoundScene().rain==peak);
+        for(auto& city:w.m_CityWorkshops) {
+            assert(city.site>=0);
+            w.m_Interior=w.HomeEntrance(city.site);
+            city.stage=PrototypeWorld::WorkshopStage::Powered;
+            assert(w.SoundScene().workshop);
+        }
+        std::cout<<"PASS: stable weather, night rain, drying, lighting, protected picks and room, powered workshop ambience\n";
+    }
+    static void CheckResidents(PrototypeWorld& w,Renderer& r,const char* preview) {
+        using Kind=Renderer::PickKind;
+        BackpackMotion::Visual noPack;
+        noPack.worn=false;
+        r.SetViewZoom(11.f);
+        std::vector<unsigned char> previous;
+        for(int i=0;i<6;++i) {
+            r.BeginFrame(1.f);r.BeginPicking(&w,-1,0,false);
+            const auto tag=r.RegisterPick(Kind::Resident,i,true);
+            r.SetClothing(4+i,0,false,tag);
+            assert(r.DrawPlayerModel(0,-9,0,0,7,0.f,false,0,0.f,1.f,noPack));
+            r.SetClothing(0,0,false);
+            r.EndFrame();
+            const auto ids=RendererAssetTests::PickPixels(r);
+            assert(std::count(ids.begin(),ids.end(),tag)>500);
+            assert(std::all_of(ids.begin(),ids.end(),[&](unsigned short p){return !p || p==tag;}));
+            auto pixels=ReadFramePixels();
+            assert(pixels!=previous && glGetError()==GL_NO_ERROR);
+            previous.swap(pixels);
+            if(i==0) for(int action:{3,4}) {
+                r.BeginFrame(1.f);r.BeginPicking(&w,-1,0,false);
+                r.SetGesture(action,.45f);
+                r.SetClothing(4,0,false,r.RegisterPick(Kind::Resident,i,true));
+                assert(r.DrawPlayerModel(0,-9,0,0,7,0.f,false,0,0.f,1.f,noPack));
+                r.SetGesture(0,0.f);r.SetClothing(0,0,false);
+                r.EndFrame();
+                assert(RendererAssetTests::PickPixels(r)!=ids && ReadFramePixels()!=previous);
+            }
+        }
+        if(preview) {
+            r.BeginFrame(2.f);
+            for(int i=0;i<6;++i) {
+                r.SetClothing(4+i,0,false);
+                r.SetGesture(i==4?3:i==2?4:0,.45f);
+                assert(r.DrawPlayerModel((i-2.5f)*18.f,-9,0,i%2,7,i*.143f,false,0,0.f,1.f,noPack));
+                r.SetGesture(0,0.f);
+            }
+            r.SetClothing(0,0,false);
+            r.EndFrame();
+            assert(SaveFrameBitmap(preview,ReadFramePixels()));
+        }
+        int index=-1;
+        for(int i=0;i<int(w.m_Residents.size());++i) {
+            auto& npc=w.m_Residents[i];
+            if(!w.CanTalkToResident(i) || npc.interior.model>=0) continue;
+            Position(w,npc.worldX-WorldContent::MetresToTiles(1.45f),npc.worldY,w.ActiveChunkRadius());
+            if(!w.CanWalk(w.m_PlayerX,w.m_PlayerY) || !w.CanClickResident(i)) continue;
+            index=i;break;
+        }
+        assert(index>=0);
+        auto& npc=w.m_Residents[index];
+        const float nearX=w.m_PlayerX;
+        auto click=[&]() {
+            w.Render(2.f);
+            const int p=int(RendererAssetTests::PickPixel(r,Kind::Resident,index));
+            assert(p<captureWidth*captureHeight);
+            w.InteractAt(((p%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom(),
+                ((p/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom());
+        };
+        Position(w,npc.worldX-WorldContent::MetresToTiles(4.f),npc.worldY,w.ActiveChunkRadius());
+        r.SetViewZoom(1.12f);
+        click();assert(w.m_ConversingResident<0);
+        Position(w,nearX,npc.worldY,w.ActiveChunkRadius());
+        r.SetViewZoom(3.f);
+        click();assert(w.m_ConversingResident==index && glGetError()==GL_NO_ERROR);
+        std::cout<<"PASS: six resident outfits, rig pick mask, distance detail and conversation range\n";
+    }
+    static void CheckGuards(PrototypeWorld& w,Renderer& r,const char* preview) {
+        using Kind=Renderer::PickKind;
+        const float metre=WorldContent::kPixelsPerMetre;
+        const float zoom=captureWidth/(7.f*metre);
+        r.SetViewZoom(zoom);
+        const GuardMesh::Motion states[]={
+            {0,0,0,0,0,0,true,false,false}, {1,.3f,0,0,0,0,false,false,false},
+            {2,.6f,.86f,0,0,0,true,true,false}, {2.2f,.6f,1,0,0,0,true,true,false},
+            {3,.6f,0,0,.5f,0,true,false,false}, {4,.6f,0,0,0,.45f,true,false,false},
+            {5,.6f,0,0,0,1,true,false,false}, {6,.6f,0,0,0,1,true,false,true}
+        };
+        std::vector<unsigned short> previous;
+        for(const auto& state:states) {
+            r.BeginFrame(state.seconds);r.BeginPicking(&w,-1,0,false);
+            r.DrawGuard(0,-.74f*metre,0,false,GuardMesh::animate(state),r.RegisterPick(Kind::Wreck,0,true));
+            r.EndFrame();
+            auto pixels=RendererAssetTests::PickPixels(r);
+            assert(glGetError()==GL_NO_ERROR);
+            assert(std::count_if(pixels.begin(),pixels.end(),[](unsigned short n){return n!=0;})>10000);
+            assert(previous!=pixels);
+            previous.swap(pixels);
+        }
+        if(preview) {
+            r.SetViewZoom(captureWidth/(9.f*metre));
+            r.BeginFrame(5.f);
+            for(int i=0;i<8;++i)
+                r.DrawGuard((i%4-1.5f)*2.2f*metre,(i<4?.4f:-1.88f)*metre,0,i%2!=0,GuardMesh::animate(states[i]),0,i==2 || i==5);
+            r.EndFrame();
+            assert(SaveFrameBitmap(preview,ReadFramePixels()));
+        }
+        r.SetViewZoom(3.f);
+        w.m_Resources.fill(0);
+        int index=-1;
+        for(int i=0;i<int(w.m_Guards.size());++i) {
+            auto& g=w.m_Guards[i];
+            const auto pos=g.Position();
+            g.disabled=true;g.health=0;
+            Position(w,pos[0]-WorldContent::MetresToTiles(1.12f),pos[1],w.ActiveChunkRadius());
+            if(w.CanSalvage(i)) {index=i;break;}
+            g.disabled=false;g.health=100;
+        }
+        assert(index>=0);
+        auto& g=w.m_Guards[index];
+        auto visible=[&]() {w.Render(1.f);return int(RendererAssetTests::PickPixel(r,Kind::Wreck,index));};
+        g.collapseRemaining=.8f;
+        assert(visible()==captureWidth*captureHeight);
+        g.collapseRemaining=0;
+        const int pixel=visible();
+        assert(pixel<captureWidth*captureHeight);
+        const float x=((pixel%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom();
+        const float y=((pixel/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom();
+        w.m_PlayerX-=WorldContent::MetresToTiles(1.f);
+        w.InteractAt(x,y);
+        assert(!g.salvaged);
+        w.m_PlayerX+=WorldContent::MetresToTiles(1.f);
+        w.InteractAt(x,y);w.InteractAt(x,y);
+        assert(g.salvaged && w.m_Resources[ItemArt::Scrap]==1 && w.m_Resources[ItemArt::MachinePart]==1);
+        assert(visible()==captureWidth*captureHeight && glGetError()==GL_NO_ERROR);
+        std::cout<<"PASS: guard rig, collapse, exact wreck selection, reach and single salvage\n";
+    }
+    static void CheckNightHome(PrototypeWorld& w,Renderer& r,const char* prefix) {
+        w.StartAtHome();
+        assert(w.StarterItemsVisible());
+        w.m_WorldSeconds=(23.f-DayLighting::WorldStartHour)*DayLighting::SecondsPerHour;
+        w.m_Resources[ItemArt::Flashlight]=1;w.m_FlashlightCharge=80.f;
+        w.m_FlashlightOn=false;
+        w.Render(0.f);
+        auto before=ReadFramePixels();
+        w.m_FlashlightOn=true;
+        bool blocked=false;
+        for(int f=0;f<8;++f) {
+            w.m_PlayerFacing=f;
+            w.m_PlayerYaw=PlayerMotion::FacingAngle(f);
+            w.Render(0.f);
+            const auto hand=r.BeamHand();
+            assert(hand.z>.4f && hand.z<1.95f && std::hypot(hand.x,hand.y)<1.3f);
+            for(int i=0;i<17;++i) {
+                assert(r.BeamLimits()[i]>0.f && r.BeamLimits()[i]<=8.f);
+                blocked|=r.BeamLimits()[i]<7.5f;
+            }
+            if(f==0 || f==4) {
+                const auto frame=ReadFramePixels();
+                assert(frame!=before);
+                if(prefix) assert(SaveFrameBitmap((std::string(prefix)+std::to_string(f)+".bmp").c_str(),frame));
+            }
+        }
+        assert(blocked && glGetError()==GL_NO_ERROR);
+        w.ToggleSleep();
+        assert(w.IsSleeping() && !w.LightOn());
+        w.Render(0.f);
+        auto asleep=ReadFramePixels();
+        if(prefix) assert(SaveFrameBitmap((std::string(prefix)+"rest.bmp").c_str(),asleep));
+        w.ToggleSleep();
+        w.Render(0.f);
+        assert(!w.IsSleeping() && ReadFramePixels()!=asleep);
+        if(prefix) {
+            w.m_WorldSeconds=0.f;w.m_FlashlightOn=false;
+            w.Render(0.f);
+            for(int i=0;i<int(w.m_Loot.size());++i) {
+                const auto at=RendererAssetTests::PickPixel(r,Renderer::PickKind::Ground,i);
+                if(at>=size_t(captureWidth*captureHeight)) continue;
+                r.SetPointer((at%captureWidth+.5)/captureWidth,1.-(at/captureWidth+.5)/captureHeight);
+                w.Render(0.f);
+                assert(r.FocusedLoot(&w,w.HomeAddress(w.m_Interior),0).index==i);
+                assert(SaveFrameBitmap((std::string(prefix)+"pantry.bmp").c_str(),ReadFramePixels()));
+                r.SetPointer(-1,-1);
+                break;
+            }
+        }
+        std::cout<<"PASS: starting home, lamp attached and beam occluded by room geometry"<<std::endl;
+    }
+    static void CheckWorldClicks(PrototypeWorld& w,Renderer& r) {
+        using Kind=Renderer::PickKind;
+        // Locate two unobstructed points on an actual indoor floor.
+        bool ready=false;
+        for(int site=0;site<int(w.m_Facilities.size()) && !ready;++site) {
+            if(w.m_Facilities[site].type!=5) continue;
+            w.m_Interior=w.HomeEntrance(site);
+            w.m_PlayerFloor=0;
+            if(w.SupplyKey()<0) continue;
+            const auto* layout=BuildingInterior::Get(w.m_Interior.model);
+            if(!layout) continue;
+            w.PrepareRoom();
+            w.m_Decor.clear();
+            for(int i=-12;i<=12 && !ready;++i) for(int j=-12;j<=12 && !ready;++j) {
+                float z;int floor;
+                if(!layout->TryMove(float(i),float(j),layout->entry.z,z,0.f,&floor) || floor!=0) continue;
+                w.m_PlayerX=w.m_Interior.x+WorldContent::MetresToTiles(float(i));
+                w.m_PlayerY=w.m_Interior.y+WorldContent::MetresToTiles(float(j));
+                w.m_PlayerElevation=z;w.m_PlayerUsesBuildingSurface=true;
+                w.m_SupplyCache.clear();
+                for(float dx:{-.8f,1.15f}) {
+                    const float x=w.m_PlayerX+WorldContent::MetresToTiles(dx);
+                    w.m_SupplyCache.push_back({{i+dx,float(j),z},x,w.m_PlayerY,
+                        dx<0?ItemArt::Water:ItemArt::Ration});
+                }
+                ready=w.NearbySupply()==0 && w.CanClickSupply(1);
+            }
+        }
+        assert(ready);
+        w.m_Resources.fill(0);
+        w.SyncSceneActors();
+        r.SetViewZoom(3.f);
+        w.Render(1.f);
+        assert(glGetError()==GL_NO_ERROR);
+        const int pixel=int(RendererAssetTests::PickPixel(r,Kind::Supply,1));
+        assert(pixel<captureWidth*captureHeight);
+        const float x=((pixel%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom();
+        const float y=((pixel/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom();
+        const auto pick=[&] { w.InteractAt(x,y); };
+        assert(r.NearLootItem()==ItemArt::Water && w.RenderedPrompt().find(ItemArt::Name(ItemArt::Water))!=std::wstring::npos);
+        const auto nearbyPixels=ReadFramePixels();
+        const auto hover=[&] {
+            const auto at=RendererAssetTests::PickPixel(r,Kind::Supply,1);
+            assert(at<size_t(captureWidth*captureHeight));
+            r.SetPointer((at%captureWidth+.5)/captureWidth,1.-(at/captureWidth+.5)/captureHeight);
+            w.Render(1.f);
+            const auto selected=r.FocusedLoot(&w,w.HomeAddress(w.m_Interior),0);
+            assert(selected.kind==Kind::Supply && selected.index==1);
+            assert(r.FocusedLoot(&w,w.HomeAddress(w.m_Interior),1).kind==Kind::Empty);
+        };
+        hover();
+        const auto hovered=ReadFramePixels();
+        assert(hovered!=nearbyPixels && glGetError()==GL_NO_ERROR);
+        if(std::getenv("REASCEND_CAPTURE_HINTS")) {
+            assert(SaveFrameBitmap("../Release/nearloot.bmp",nearbyPixels));
+            assert(SaveFrameBitmap("../Release/hoverloot.bmp",hovered));
+        }
+        r.SetPointer(-1,-1);
+        w.InteractAt(-r.ViewWidth()*.48f,-r.ViewHeight()*.48f);
+        assert(w.ResourceLoad()==0);
+        w.OpenCrafting();
+        assert(w.CraftingOpen());pick();
+        assert(!w.ResourceLoad() && w.CraftingOpen());
+        w.DismissDialogue();
+        w.ShowResources();
+        assert(w.BagOpen());pick();
+        assert(!w.ResourceLoad() && w.BagOpen());
+        w.DismissDialogue();
+        w.m_PlayerFloor=1;pick();w.m_PlayerFloor=0;
+        assert(w.ResourceLoad()==0);
+        // A is still nearby, B is now too far away. Never substitute A.
+        const float saved=w.m_PlayerX;
+        w.m_PlayerX-=WorldContent::MetresToTiles(.4f);
+        assert(w.NearbySupply()==0 && !w.CanClickSupply(1));
+        pick();assert(w.ResourceLoad()==0);
+        w.Render(1.f);hover();
+        w.CollectFocusedLoot();
+        assert(w.ResourceLoad()==0);
+        if(std::getenv("REASCEND_CAPTURE_HINTS")) assert(SaveFrameBitmap("../Release/farloot.bmp",ReadFramePixels()));
+        w.m_PlayerX=saved;
+        w.Render(1.f);hover();
+        w.CollectFocusedLoot();
+        r.SetPointer(-1,-1);
+        std::cout<<"PASS: proximity key, hovered item priority, out-of-range denial and focused F collection\\n";
+        assert(w.m_Resources[ItemArt::Ration]==1 && !w.m_Resources[ItemArt::Water]);
+        pick();assert(w.ResourceLoad()==1);
+        w.Render(2.f);
+        assert(RendererAssetTests::PickPixel(r,Kind::Supply,1)==size_t(captureWidth*captureHeight));
+        assert(glGetError()==GL_NO_ERROR);
+        std::cout<<"PASS: exact indoor target despite nearer pickup, range, wrong floor, duplicate click and removal\n";
+        w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerElevation=0;w.m_PlayerUsesBuildingSurface=false;
+        w.m_Thirst=10.f;
+        bool clicked=false;
+        for(int i=0;i<int(w.m_NeighborhoodWater.size()) && !clicked;++i) {
+            auto& outlet=w.m_NeighborhoodWater[i];
+            const auto t=outlet.access;
+            if(!outlet.placed || !w.CanWalk(t[0]+.31f,float(t[1]))) continue;
+            w.m_CameraX=w.m_PlayerX=t[0]+.31f;
+            w.m_CameraY=w.m_PlayerY=float(t[1]);
+            if(w.ReachableOutlet(i)!=i) continue;
+            w.SyncSceneActors();w.m_SceneGraph.Cull(w.m_CameraX,w.m_CameraY,16,w.ActiveChunkRadius());
+            w.Render(3.f);
+            const int tap=int(RendererAssetTests::PickPixel(r,Kind::Outlet,i));
+            if(tap>=captureWidth*captureHeight) continue;
+            assert(w.PumpGuide()[1].find(L"급수전")!=std::wstring::npos);
+            const float tx=((tap%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom();
+            const float ty=((tap/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom();
+            w.m_PlayerX=t[0]+.4f;w.InteractAt(tx,ty);
+            assert(!outlet.stock.resourceTaken && !w.m_Resources[ItemArt::Water]);
+            w.m_PlayerX=t[0]+.31f;w.InteractAt(tx,ty);
+            assert(outlet.stock.resourceTaken==2 && w.m_Resources[ItemArt::Water]==2);
+            clicked=true;
+        }
+        assert(clicked && glGetError()==GL_NO_ERROR);
+        auto& shop=w.m_CityWorkshops[w.m_StartCity];
+        using Stage=PrototypeWorld::WorkshopStage;
+        using Order=PrototypeWorld::OreOrder;
+        w.m_Interior=w.HomeEntrance(shop.site);
+        w.PrepareRoom();
+        if(w.m_ProductionDesk<0) {
+            const auto p=w.WorkshopBench(w.m_Interior.model);
+            std::cout<<"Missing production desk "<<shop.site<<" model "<<w.m_Interior.model<<" at "
+                     <<p.x<<","<<p.y<<","<<p.z<<" decor "<<w.m_Decor.size()<<" key "<<w.m_DecorKey<<std::endl;
+        }
+        assert(w.m_ProductionDesk>=0);
+        const auto desk=w.m_Decor[w.m_ProductionDesk];
+        w.m_PlayerUsesBuildingSurface=true;w.m_PlayerElevation=desk.z;
+        w.m_CameraX=w.m_PlayerX=desk.x-WorldContent::MetresToTiles(1.32f);
+        w.m_CameraY=w.m_PlayerY=desk.y;
+        shop.stage=Stage::DrillReady;shop.oreOrder=Order::Ready;
+        w.SyncSceneActors();w.m_SceneGraph.Cull(w.m_CameraX,w.m_CameraY,16,w.ActiveChunkRadius());
+        w.Render(4.f);
+        auto product=[&](int item) {
+            const int n=int(RendererAssetTests::PickPixel(r,Kind::BenchOutput,item));
+            assert(n<captureWidth*captureHeight);
+            w.InteractAt(((n%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom(),
+                         ((n/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom());
+        };
+        assert(w.CanCollectBenchOutput(ItemArt::MachinePart));
+        w.m_PlayerX+=2.f;product(ItemArt::MachinePart);w.m_PlayerX-=2.f;
+        assert(shop.oreOrder==Order::Ready && !w.m_Resources[ItemArt::MachinePart]);
+        product(ItemArt::MachinePart);product(ItemArt::MachinePart);
+        assert(shop.stage==Stage::DrillReady && shop.oreOrder==Order::None &&
+               w.m_Resources[ItemArt::MachinePart]==1 && w.m_Resources[ItemArt::EmptyCell]==1);
+        product(ItemArt::Drill);product(ItemArt::Drill);
+        assert(shop.stage==Stage::DrillCollected && w.HasDrill() && !w.HasBenchOutput(ItemArt::Drill));
+        w.Render(5.f);
+        assert(RendererAssetTests::PickPixel(r,Kind::BenchOutput,ItemArt::Drill)==size_t(captureWidth*captureHeight));
+        assert(glGetError()==GL_NO_ERROR);
+        std::cout<<"PASS: distinct workshop outputs, stale pick, reach and one-time collection"<<std::endl;
+        std::cout<<"PASS: rendered neighborhood outlet, hydration guide, 1.6m refusal and 1.24m shared stock"<<std::endl;
+    }
+    static void CheckPlayerActions(PrototypeWorld& world,Renderer& renderer,const char* previewPrefix) {
+        renderer.SetViewZoom(WorldContent::SceneZoom(captureWidth,captureHeight,WorldContent::kClosestZoomLevel));
+        world.Resize(int(std::lround(renderer.ViewWidth())),int(std::lround(renderer.ViewHeight())));
+        for(int frame=0;frame<183;++frame) {
+            if(frame==10) world.SetMoveKey(1,true);
+            if(frame==24) world.SetRunKey(true);
+            if(frame==35) {world.SetMoveKey(1,false);world.SetMoveKey(3,true);}
+            if(frame==46) {world.SetMoveKey(3,false);world.SetRunKey(false);}
+            if(frame==62) {world.ShowResources();world.ToggleBackpack();assert(world.BackpackBusy());}
+            if(frame==121) {assert(world.BackpackOnGround());world.QuickCollect();assert(world.BackpackBusy());}
+            world.Update(1.f/30.f);
+            world.Render(frame/30.f);
+            assert(glGetError()==GL_NO_ERROR);
+            if(previewPrefix) {
+                char suffix[16];std::snprintf(suffix,sizeof(suffix),"-%03d.bmp",frame);
+                assert(SaveFrameBitmap((std::string(previewPrefix)+suffix).c_str(),ReadFramePixels()));
+            }
+        }
+        assert(world.BackpackEquipped() && !world.BackpackOnGround());
+        std::cout<<"PASS: rendered acceleration, Shift run, cornering, braking, backpack placement and pickup in the world\n";
+    }
+
     static void StandOutsideNeighborhoodShop(PrototypeWorld& world) {
         const PrototypeWorld::BuildingParcel* nearest=nullptr;
         int best=INT_MAX;
@@ -1777,10 +2380,15 @@ struct WorldExplorationTests {
         if(heroFocus) {
             assert(WorldContent::kPlayerScreenHeight==WorldContent::ProjectedHeight(1.8f));
             assert(WorldContent::kNpcScreenHeight==WorldContent::kPlayerScreenHeight);
-            const auto bottle=WorldContent::GroundItem(ItemArt::Water);
-            assert(std::abs(bottle.cellSize*202/229-WorldContent::ProjectedHeight(.27f))<.001f);
-            assert(WorldContent::GroundItem(ItemArt::Chip).cellSize<bottle.cellSize);
-            assert(WorldContent::GroundItem(ItemArt::Crate).cellSize<WorldContent::kPlayerScreenHeight);
+            const auto& bottle=SupplyMesh::asset(ItemArt::Water).bounds;
+            const auto& ration=SupplyMesh::asset(ItemArt::Ration).bounds;
+            const auto& chip=SupplyMesh::asset(ItemArt::Chip).bounds;
+            const auto& crate=SupplyMesh::asset(ItemArt::Crate).bounds;
+            assert(std::abs(bottle.maximum.z-bottle.minimum.z-.65f)<.001f);
+            assert(std::abs(ration.maximum.x-ration.minimum.x-.56f)<.001f);
+            assert(std::abs(crate.maximum.x-crate.minimum.x-.76f)<.001f);
+            assert(chip.maximum.z-chip.minimum.z<bottle.maximum.z-bottle.minimum.z);
+            assert(crate.maximum.x-crate.minimum.x<WorldContent::kPlayerHeightMetres);
             float footX,footY;world.WorldToScreen(playerX,playerY,&footX,&footY);
             assert(std::abs(footX)<.01f && std::abs(footY)<100.f);
             const float originX=world.m_CameraX,originY=world.m_CameraY;
@@ -1887,10 +2495,13 @@ struct WorldExplorationTests {
             return world.m_RoadClasses[cell]>0 &&
                 (terrain==PrototypeWorld::Terrain::Road || terrain==PrototypeWorld::Terrain::Bridge);
         };
-        const auto cityRoads=[&](int city,auto visit) {
+        // Measure links between the declared administrative borders. The
+        // inset used to test internal provincial routes includes city blocks
+        // and can overstate the length of an intercity connection.
+        const auto cityRoads=[&](int city,int inset,auto visit) {
             const auto bounds=WorldContent::CityBounds(city);
-            for(int y=int(bounds.minY)+2;y<int(bounds.maxY)-1;++y)
-                for(int x=int(bounds.minX)+2;x<int(bounds.maxX)-1;++x) {
+            for(int y=int(bounds.minY)+inset;y<=int(bounds.maxY)-inset;++y)
+                for(int x=int(bounds.minX)+inset;x<=int(bounds.maxX)-inset;++x) {
                     const int cell=index(x,y);
                     if(motorRoad(cell)) visit(cell);
                 }
@@ -1910,7 +2521,7 @@ struct WorldExplorationTests {
             if(distanceOrigin!=from) {
                 std::fill(distance.begin(),distance.end(),-1);
                 pending.clear();
-                cityRoads(from,[&](int cell) {distance[cell]=0;pending.push_back(cell);});
+                cityRoads(from,0,[&](int cell) {distance[cell]=0;pending.push_back(cell);});
                 assert(!pending.empty());
                 for(size_t head=0;head<pending.size();++head) {
                     const int cell=pending[head];
@@ -1935,13 +2546,13 @@ struct WorldExplorationTests {
             smallestGap=(std::min)(smallestGap,edgeGap);
             largestGap=(std::max)(largestGap,edgeGap);
             int closest=-1,steps=total;
-            cityRoads(to,[&](int cell) {
+            cityRoads(to,0,[&](int cell) {
                 if(distance[cell]>=0 && distance[cell]<steps) {closest=cell;steps=distance[cell];}
             });
             assert(closest>=0 && steps>0 && steps<total);
             const float roadMetres=WorldContent::TilesToMetres(float(steps));
             if(roadMetres>600.f) std::cerr<<"City link "<<from<<" -> "<<to<<": road "<<roadMetres<<" m, boundary gap "<<edgeGap<<" m\n";
-            assert(roadMetres<=600.f);
+            assert(roadMetres>=edgeGap-.001f && roadMetres<=600.f);
             if(boundaryCell<0) {
                 int cell=closest;
                 while(distance[cell]>steps/2) {
@@ -1970,7 +2581,7 @@ struct WorldExplorationTests {
             }
             const int origin=1+province*3;
             std::fill(distance.begin(),distance.end(),-1);pending.clear();
-            cityRoads(origin,[&](int cell) {
+            cityRoads(origin,2,[&](int cell) {
                 assert(!blocked[cell]);distance[cell]=0;pending.push_back(cell);
             });
             assert(!pending.empty());
@@ -1995,6 +2606,7 @@ struct WorldExplorationTests {
         }
         metrics<<"]}";metrics.close();
         assert(metrics.good() && checkedLinks==16);
+        assert(smallestGap==240.f && largestGap==448.f);
         std::ofstream snapshot(prefix+"-snapshot.json",std::ios::binary);
         snapshot<<world.GetMonitoringJson();snapshot.close();assert(snapshot.good());
         CheckMetricScale(world,renderer,true,provinceMode?"province-world":nullptr);
@@ -3174,7 +3786,16 @@ struct WorldExplorationTests {
                     const int at=int(std::floor(cut+.5f));
                     const int x=alongX?at:mid,y=alongX?mid:at;
                     const int cell=(y+world.kWorldExtent)*world.kWorldSide+x+world.kWorldExtent;
-                    const bool junction=offset>0.f && world.m_JunctionTiles[cell];
+                    // An approach can itself be the first row of a junction.
+                    // Inspect the actual road arm on each side of this cut.
+                    const bool junction=world.m_JunctionTiles[cell]!=0;
+                    auto openArm=[&](int lateral) {
+                        const int ax=alongX?at:lateral,ay=alongX?lateral:at;
+                        const int side=(ay+world.kWorldExtent)*world.kWorldSide+ax+world.kWorldExtent;
+                        return junction && world.GetTerrain(ax,ay)==Terrain::Road &&
+                            world.m_RoadClasses[side] && !world.m_BridgeApproachPaving[side];
+                    };
+                    const bool openLow=openArm(int(std::floor(low))),openHigh=openArm(int(std::ceil(high)));
                     const auto asphalt=SurfaceIntervalsAt(world,alongX,cut,26);
                     const auto actual=std::find_if(asphalt.begin(),asphalt.end(),[&](const auto& interval) {
                         return interval.first<=center && interval.second>=center;
@@ -3183,9 +3804,9 @@ struct WorldExplorationTests {
                     if(junction) ++junctionCuts;
                     // A real intersecting road stays open. At that seam the
                     // complete deck width must still land within the junction.
-                    const bool matches=actual!=asphalt.end() && (junction?
-                        actual->first<=low+.004f && actual->second>=high-.004f:
-                        std::abs(actual->first-low)<.004f && std::abs(actual->second-high)<.004f);
+                    const bool matches=actual!=asphalt.end() &&
+                        (openLow?actual->first<=low-.996f:std::abs(actual->first-low)<.004f) &&
+                        (openHigh?actual->second>=high+.996f:std::abs(actual->second-high)<.004f);
                     if(!matches) {
                         ++asphaltFailures;
                         std::cerr<<"Asphalt slice at "<<(alongX?'X':'Y')<<" "<<cut<<" near "<<center
@@ -3207,7 +3828,7 @@ struct WorldExplorationTests {
                                 <<" near "<<center<<", present at expected low/high edge "<<lowCurb<<"/"<<highCurb<<"\n";
                         }
                     }
-                    if(!junction && std::abs(offset)==.375f) {
+                    if(std::abs(offset)==.375f) {
                         const auto trim=SurfaceIntervalsAt(world,alongX,cut,29);
                         const auto beltAt=[&](float lateral) {
                             return std::any_of(trim.begin(),trim.end(),[&](const auto& interval) {
@@ -3216,7 +3837,12 @@ struct WorldExplorationTests {
                         };
                         // The inner steel band of the service belt sits .82m
                         // in from the asphalt boundary, clear of deck rails.
-                        if(!beltAt(low+.205f) || !beltAt(high-.205f)) {
+                        // The tiled road intentionally clears metal strips
+                        // across pedestrian ramps and intersections. On the
+                        // deck only the shoulder facing a live arm opens.
+                        const bool plain=offset<0.f || (!junction && !world.m_BackgroundCrossings[cell]);
+                        if(beltAt(low+.205f)!=(plain && !openLow) ||
+                           beltAt(high-.205f)!=(plain && !openHigh)) {
                             ++beltFailures;
                             std::cerr<<"Misplaced service belt at "<<(alongX?'X':'Y')<<" "<<cut<<" near "<<center<<"\n";
                         }
@@ -3578,6 +4204,9 @@ int main(int argc, char** argv) {
     if(livingDiagnostics)GlDiagnostics::enabled=true;
     const bool ownedVao=argc>1 && std::strcmp(argv[argc-1],"--owned-vao")==0;
     if(ownedVao) --argc;
+    const bool backpackCheck=argc>=2 && std::strcmp(argv[1],"player-backpack")==0;
+    const bool locomotionCheck=argc>=2 && std::strcmp(argv[1],"player-locomotion")==0;
+    const bool playerActions=argc>=2 && std::strcmp(argv[1],"player-actions")==0;
     const bool publicMaps=argc>1 && std::strcmp(argv[1],"public-maps")==0;
     const bool researchMaps=argc>1 && std::strcmp(argv[1],"research-maps")==0;
     const bool infrastructureMaps=argc>1 && std::strcmp(argv[1],"infrastructure-maps")==0;
@@ -3597,7 +4226,7 @@ int main(int argc, char** argv) {
     std::cout<<"OpenGL GPU: "<<glGetString(GL_RENDERER)<<std::endl;
     const auto startup=std::chrono::steady_clock::now();
     GlDiagnostics::Stage("renderer.construct");
-    Renderer renderer(captureWidth,captureHeight,ownedVao?Renderer::VertexArrayState::Owned:Renderer::VertexArrayState::Preserve);
+    Renderer renderer(captureWidth,captureHeight,(ownedVao || backpackCheck || locomotionCheck || playerActions)?Renderer::VertexArrayState::Owned:Renderer::VertexArrayState::Preserve);
     GlDiagnostics::Check("renderer.construct.complete");
     GlDiagnostics::Stage("renderer.ready");
     const auto assetsReady=std::chrono::steady_clock::now();
@@ -3605,6 +4234,84 @@ int main(int argc, char** argv) {
     if(!renderer.HasPhotoAssets()) {
         std::cerr<<"Photo assets failed to load"<<std::endl;
         return 5;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-outfit")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        renderer.SetViewZoom(10.f);
+        auto capture=[&](int outfit,int bandage,bool beam,int facing,int tool=-1) {
+            renderer.BeginFrame(1.f);
+            renderer.SetClothing(outfit,bandage,beam);
+            renderer.SetHandTool(tool);
+            assert(renderer.DrawPlayerModel(0,-8,0,0,facing,0.f,false));
+            renderer.EndFrame();
+            assert(glGetError()==GL_NO_ERROR);
+            return ReadFramePixels();
+        };
+        auto base=capture(0,0,false,7);
+        for(int i=1;i<=3;++i) {
+            auto worn=capture(i,0,false,7);
+            assert(worn!=base && worn!=capture(i,i,false,7));
+            if(argc==3) assert(SaveFrameBitmap((std::string(argv[2])+std::to_string(i)+".bmp").c_str(),worn));
+        }
+        for(int action=1;action<=7;++action) {
+            renderer.SetGesture(action,.46f);
+            assert(capture(0,0,false,7)!=base);
+        }
+        renderer.SetGesture(0,0);
+        assert(capture(17,0,false,7)!=capture(1,0,false,7));
+        const auto dual=capture(18,0,true,7,ItemArt::Drill);
+        assert(dual!=capture(18,0,true,7) && dual!=capture(18,0,true,7,ItemArt::Pick));
+        if(argc==3) assert(SaveFrameBitmap((std::string(argv[2])+"dual.bmp").c_str(),dual));
+        auto on=capture(0,0,true,7);
+        if(argc==3) assert(SaveFrameBitmap((std::string(argv[2])+"beam.bmp").c_str(),on));
+        assert(on!=base && base==capture(0,0,false,7));
+        assert(capture(0,0,true,3)!=capture(0,0,false,3));
+        std::cout<<"PASS: three outfits, wraps, rotating light and off frame\n";
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-weather")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckWeather(world,renderer,argc>=3?argv[2]:nullptr);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-residents")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckResidents(world,renderer,argc>=3?argv[2]:nullptr);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"night-home")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckNightHome(world,renderer,argc>=3?argv[2]:nullptr);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-guard")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckGuards(world,renderer,argc>=3?argv[2]:nullptr);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-click")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        RendererAssetTests::CheckPickCoverage(renderer);
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckWorldClicks(world,renderer);
+        return 0;
+    }
+    if(backpackCheck || locomotionCheck) {
+        renderer.BeginFrame(1.f);
+        assert(renderer.DrawPlayerModel(0,-8,0,0,7,0.f,false));
+        renderer.EndFrame();
+        RendererAssetTests::CheckPlayerRig(renderer,locomotionCheck && argc==3?argv[2]:nullptr,true);
+        if(backpackCheck && argc==3) RendererAssetTests::CaptureBackpackAction(renderer,argv[2]);
+        return 0;
+    }
+    if(playerActions) {
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckPlayerActions(world,renderer,argc==3?argv[2]:nullptr);
+        return 0;
     }
     if(argc>=2 && std::strcmp(argv[1],"player-rig")==0) {
         PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
@@ -3779,6 +4486,12 @@ int main(int argc, char** argv) {
                 const auto layout=GameLayout::ForWindow(w,h,inspection);
                 for(const auto& r:{layout.status,layout.equipment,layout.logo,layout.dialogue}) {
                     assert(r.x>=0 && r.y>=0 && r.x+r.width<=w && r.y+r.height<=h);
+                }
+                const auto panelWidth=int(std::lround(layout.equipment.width/layout.scale));
+                for(int i=0;i<GameLayout::MaxActions;++i) {
+                    const auto b=GameLayout::MenuButton(i,2,panelWidth,119);
+                    assert(b.x>=0 && b.x+b.width<=panelWidth && b.y+b.height<=GameLayout::MenuHeight);
+                    assert(layout.equipment.y+layout.equipment.height+std::lround((8+b.y+b.height)*layout.scale)<=h);
                 }
                 assert(layout.status.x+layout.status.width<=layout.logo.x);
                 assert(layout.logo.x+layout.logo.width<=layout.equipment.x);

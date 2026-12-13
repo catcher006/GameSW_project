@@ -8,11 +8,24 @@ if not exist Release mkdir Release
 for /f "usebackq tokens=*" %%i in ("Release\terrain-toolchain-path.txt") do set "terrainVsRoot=%%i"
 del Release\terrain-toolchain-path.txt
 if not defined terrainVsRoot exit /b 1
+rem Build before vcvarsall. Custom material rules initialise their own compiler
+rem and composing developer shell environments can exceed the cmd PATH limit.
+"%terrainVsRoot%\MSBuild\Current\Bin\MSBuild.exe" SimpleGame.sln /p:Configuration=Release /p:Platform=x86 /p:PreferredToolArchitecture=x64 /m /v:minimal
+if errorlevel 1 exit /b 1
 call "%terrainVsRoot%\VC\Auxiliary\Build\vcvarsall.bat" amd64_x86 >nul
 if errorlevel 1 exit /b 1
-msbuild SimpleGame.sln /p:Configuration=Release /p:Platform=x86 /p:PreferredToolArchitecture=x64 /m /v:minimal
+rem Offline input, menu and audio checks. No window or sound device.
+if not "%~1"=="" goto benchmark
+cl /nologo /EHsc /MD /O2 /std:c++14 /utf-8 tests\GameSoundTests.cpp /FoRelease\GameSoundTests.obj /FeRelease\GameSoundTests.exe
 if errorlevel 1 exit /b 1
-cl /nologo /EHsc /MD /O2 /DNDEBUG /std:c++14 /utf-8 tests\RenderBenchmark.cpp SimpleGame\Release\PrototypeWorld.obj SimpleGame\Release\WorldRendering.obj SimpleGame\Release\WorldMonitoring.obj SimpleGame\Release\ModularBuildingData.obj SimpleGame\Release\ModularBuildingModel.obj SimpleGame\Release\WorldExploration.obj SimpleGame\Release\Renderer.obj SimpleGame\Release\PlayerModelRenderer.obj SimpleGame\Release\BackgroundRenderer.obj SimpleGame\Release\Actor.obj SimpleGame\Release\SceneGraph.obj SimpleGame\Release\stdafx.obj /FoRelease\RenderBenchmark.obj /FeRelease\RenderBenchmark.exe /link /LTCG /LARGEADDRESSAWARE /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
+Release\GameSoundTests.exe
+if errorlevel 1 exit /b 1
+cl /nologo /EHsc /MD /O2 /std:c++14 /utf-8 tests\StartScreenTests.cpp SimpleGame\Release\HudArtwork.obj SimpleGame\Release\stdafx.obj /FoRelease\StartScreenTests.obj /FeRelease\StartScreenTests.exe /link /LTCG gdiplus.lib gdi32.lib user32.lib ole32.lib
+if errorlevel 1 exit /b 1
+Release\StartScreenTests.exe
+if errorlevel 1 exit /b 1
+:benchmark
+cl /nologo /EHsc /MD /O2 /DNDEBUG /std:c++14 /utf-8 tests\RenderBenchmark.cpp SimpleGame\Release\PrototypeWorld.obj SimpleGame\Release\WorldRendering.obj SimpleGame\Release\WorldMonitoring.obj SimpleGame\Release\ModularBuildingData.obj SimpleGame\Release\ModularBuildingModel.obj SimpleGame\Release\WorldExploration.obj SimpleGame\Release\WorldSave.obj SimpleGame\Release\Renderer.obj SimpleGame\Release\PlayerModelRenderer.obj SimpleGame\Release\BackgroundRenderer.obj SimpleGame\Release\Actor.obj SimpleGame\Release\SceneGraph.obj SimpleGame\Release\stdafx.obj /FoRelease\RenderBenchmark.obj /FeRelease\RenderBenchmark.exe /link /LTCG /LARGEADDRESSAWARE /OPT:NOREF /OPT:NOICF /LIBPATH:SimpleGame\Dependencies opengl32.lib glew32.lib /LIBPATH:SimpleGame\Dependencies\GLFW\Win32 glfw3dll.lib user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
 cd SimpleGame
 ..\Release\RenderBenchmark.exe %*

@@ -17,14 +17,20 @@ PYTHON = {
     "doc-tests": ["tests/test_document_policy.py"],
     "monitoring": ["tools/monitoring/test_server.py"],
     "asset-audit": ["tools/audit_building_assets.py"],
+    "runtime-assets": ["tools/audit_building_assets.py", "--runtime-only"],
     "background-catalog": ["tools/validate_background_asset_catalog.py", "--check-ready"],
 }
 OFFICIAL = ("exploration-tests", "terrain-tests", "render-benchmark", "render-benchmark-release",
             "camera-preview-tests", "junction-ground-tests", "living-model-tests")
 EXPLORATION = ("street-view", "item-controls", "workshop-research", "starter-loop",
-               "ordinary-workshop", "resident-day", "world-exploration", "combat-reload")
+               "ordinary-workshop", "resident-day", "world-exploration", "combat-reload",
+               "settlement", "room-supplies", "first-pump", "rebuild-day", "household", "social-memory",
+               "resident-threat", "home-visits", "player-survival", "material-barter",
+               "resident-conversation", "powered-workshop", "succession", "resident-supplies",
+               "ore-refining", "home-layout", "food-production", "farming-trade", "player-industry")
 SCENES = ("city", "bridge", "coast", "industrial")
-RENDER = """world-interior world-interior-close player-rig player-shadow surfaces vao-state resize
+RENDER = """world-click world-guard world-weather world-residents world-outfit night-home
+world-interior world-interior-close profile-interior player-rig player-shadow surfaces vao-state resize
 model-counts living-model-sample living-diagnostics building-models industrial-map house-world
 metric-scale hero-focus compact-world province-world world-background world-road-mark-visibility
 ground-lighting district-block world-cohesion world-block-alleys world-finish world-rebuild
@@ -78,6 +84,12 @@ def launch(name, work, output, built):
         suite = name
     elif name in EXPLORATION:
         suite, args, cwd = "exploration-tests", ["--"+name], work
+        if name in ("settlement", "room-supplies", "first-pump", "rebuild-day"):
+            args.extend(("20260915", "2779643124"))
+        if name == "first-pump":
+            # The short trip crosses an active patrol, the two long walks
+            # need food. The emergency HUD must return to the repair step.
+            args.extend(("101", "1", "20261015"))
     elif name == "camera-verify":
         suite, args = "camera-preview-tests", ["--verify"]
     elif name.startswith("capture-"):
@@ -150,7 +162,7 @@ def main():
             if name not in PYTHON and os.name != "nt":
                 raise OSError("Windows and the project's MSVC toolchain are required")
             if platform=="x64" and name not in ("junction-ground-tests","living-model-tests"):
-                raise OSError("This official executable is Win32-only; use Win32 for the 57-case baseline")
+                raise OSError("This official executable is Win32-only; use Win32 for the Win32 baseline")
             if name not in PYTHON and Path(args[0]).suffix.lower()==".cmd":
                 finder=Path(os.environ.get("ProgramFiles(x86)", ""))/"Microsoft Visual Studio/Installer/vswhere.exe"
                 if not finder.is_file() or not subprocess.check_output([str(finder),"-latest","-version","[18.0,19.0)",
