@@ -268,11 +268,17 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     for(int index=0;index<int(m_Residents.size());++index) {
         const auto& n=m_Residents[index];
         if(!n.IsAutonomous()) continue;
-        addActor(m_ResidentActors[index],2,index);
+        if(n.car<0) addActor(m_ResidentActors[index],2,index);
         if(n.interior.model>=0 && n.rest!=ResidentRest::Sleeping) m_Occupied.push_back(HomeAddress(n.interior));
     }
     std::sort(m_Occupied.begin(),m_Occupied.end());
-    if(!m_WorldEnded) addActor(m_PlayerActor,4,0);
+    if(!m_WorldEnded && !Riding()) addActor(m_PlayerActor,4,0);
+    constexpr int vehicle=12;
+    for(int i=0;i<int(m_Cars.size());++i) {
+        const auto& car=m_Cars[i];
+        if(std::abs(car.X()-centerX)<=radius && std::abs(car.Y()-centerY)<=radius)
+            actors.push_back({car.X(),car.Y(),vehicle,i,actors.size()});
+    }
     if(BackpackOnGround() && ((m_BackpackGround.interior.model<0) ||
         (m_Interior.model==m_BackpackGround.interior.model && m_Interior.index==m_BackpackGround.interior.index &&
          m_Interior.facility==m_BackpackGround.interior.facility && m_PlayerFloor==m_BackpackGround.floor))) {
@@ -638,7 +644,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             const RenderActor& entry=actors[nextActor++];
             if(!roomPass && entry.x+entry.y>farEdge) continue;
             paintAt(entry.x,entry.y,[&](float sx,float sy) {
-                if(entry.kind==9) {
+                if(entry.kind==vehicle) {
+                    const auto& car=m_Cars[entry.index];
+                    const unsigned pick=car.passenger==EmptyCar?m_Renderer->RegisterPick(Pick::Transit,entry.index,CanBoard(entry.index)):0;
+                    // A lane change moves laterally, but the chassis stays parallel to traffic.
+                    const auto heading=(TrafficAt(car.tile)&Flow)?LaneHeading(car.tile):car.direction;
+                    m_Renderer->DrawTransit(sx,sy,heading[0],heading[1],car.passenger!=EmptyCar,pick);
+                } else if(entry.kind==9) {
                     const auto& guard=m_Guards[entry.index];
                     const bool charging=guard.state==GuardState::Windup;
                     const bool alert=charging || guard.state==GuardState::Pursuit || guard.state==GuardState::Warning;
@@ -871,7 +883,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->ResetWorldLight();
     InteractionFocus focus;
     const int closeItem=m_Renderer->NearLootItem();
-    m_RenderedPrompt=closeItem==ItemArt::Count?L"E  고철 · 기계부품 회수":
+    m_RenderedPrompt=Riding()?GetInteractionPrompt(&focus):closeItem==ItemArt::Count?L"E  고철 · 기계부품 회수":
         closeItem>=0?std::wstring(L"E  ")+ItemArt::Name(closeItem)+(closeItem==ItemArt::Cache?L" 열기":L" 줍기"):GetInteractionPrompt(&focus);
     if(focus.width>0) {
         float x,y;
@@ -1519,6 +1531,8 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
             const float alpha=.73f+wear*.16f;
             const float edge=road.halfWidth-0.30f;
             if(road.crossingDirection) {
+                const bool negativeSide=(road.crossingDirection>0)==road.alongX;
+                const float from=negativeSide?-edge:.13f,to=negativeSide?-.13f:edge;
                 if(detailedRoad) {
                     // Twin inset strips and short threshold marks delimit the pedestrian zone.
                     paint(road,-.52f,-.44f,-edge,edge,RoadMark::MineralInlay,alpha);
@@ -1528,8 +1542,6 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
                         paint(road,-.27f,.27f,lateral-.028f,lateral+.028f,RoadMark::MineralInlay,.64f);
                     }
                     const float stop=road.crossingDirection>0?-.89f:.89f;
-                    const float from=road.crossingDirection>0?-edge:.13f;
-                    const float to=road.crossingDirection>0?-.13f:edge;
                     paint(road,stop-.033f,stop+.033f,from,to,RoadMark::MineralInlay,alpha);
                     return;
                 }
@@ -1543,8 +1555,8 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
                 // Stop lines are outside the crossing, one per incoming half-road.
                 // Only the incoming carriageway gets a stop line, behind its crossing.
                 if(road.crossingDirection>0)
-                    paint(road,-0.92f,-0.85f,-edge,-0.13f,RoadMark::WhitePaint,alpha);
-                else paint(road,0.85f,0.92f,0.13f,edge,RoadMark::WhitePaint,alpha);
+                    paint(road,-0.92f,-0.85f,from,to,RoadMark::WhitePaint,alpha);
+                else paint(road,0.85f,0.92f,from,to,RoadMark::WhitePaint,alpha);
                 return;
             }
             if(road.nearJunction) return;

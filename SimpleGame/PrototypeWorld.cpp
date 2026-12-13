@@ -230,6 +230,7 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     if(expandPopulation) ClearHomePatrols();
     PlaceWaterStation();
     PlaceOutletFixtures();
+    InitializeTransit();
 	RebuildSceneGraph();
 	RecordMonitorEvent(m_StartCity,"world_started","월드 생성 및 정착 시작");
 }
@@ -589,6 +590,7 @@ void PrototypeWorld::FinishResidentDeath(int resident,DeathReason reason)
 {
     auto& npc=m_Residents[resident];
     if(npc.diedAt>=0.f || npc.wasPlayer || npc.health>0.f) return;
+    if(npc.car>=0) ReleaseCar(npc.car,false);
     npc.deathCause=reason;
     m_MapDirty=true;
     npc.cropDue=-1.f;npc.debtOverdue=false;
@@ -642,7 +644,9 @@ void PrototypeWorld::FinishResidentDeath(int resident,DeathReason reason)
 void PrototypeWorld::ResolvePlayerDeath()
 {
     if(!IsIncapacitated() || m_WorldEnded) return;
+    if(Riding()) ReleaseCar(m_Riding,false);
     const int successor=FindSuccessor();
+    if(successor>=0 && m_Residents[successor].car>=0) ReleaseCar(m_Residents[successor].car,false);
     Remains body;
     body.resident=m_ControlledResident;
     body.body={m_PlayerX,m_PlayerY,m_PlayerElevation,m_PlayerFloor,m_PlayerUsesBuildingSurface,m_Interior};
@@ -1053,6 +1057,7 @@ void PrototypeWorld::Update(float deltaTime)
     if(m_WorldEnded) return;
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
     AdvanceDoors(motionDt);
+    UpdateTransit(motionDt);
     if(m_Bleeding) ApplyPlayerDamage(kBleedingPerSecond*motionDt);
     const bool incapacitated=IsIncapacitated();
     const bool handlingBackpack=BackpackBusy();
@@ -1082,8 +1087,8 @@ void PrototypeWorld::Update(float deltaTime)
 
 	if (m_MoveDown) screenMoveY -= 1.f;
     const float inputLength=std::hypot(screenMoveX,screenMoveY);
-    const bool hasMovementInput=!incapacitated && !handlingBackpack && inputLength>0.f;
-    if(incapacitated || handlingBackpack) {
+    const bool hasMovementInput=!incapacitated && !handlingBackpack && !Riding() && !TransitOpen() && inputLength>0.f;
+    if(incapacitated || handlingBackpack || Riding() || TransitOpen()) {
         m_PlayerVelocity={};
     } else if(hasMovementInput || m_PlayerVelocity.Speed()>0.f) {
         PlayerMotion::GroundVelocity target;
@@ -1253,7 +1258,7 @@ void PrototypeWorld::Update(float deltaTime)
         const float restRate=(seated?.65f:1.f)*(resting && DoorProgress(npc.interior.facility,npc.interior.index)>.5f?.90f:1.f);
         npc.fatigue=UpdateHumanFatigue(npc.fatigue,resting?motionDt*restRate:motionDt,npc.walking,resting);
         UpdateResidentHealth(int(i),motionDt);
-        if(!npc.IsAutonomous()) continue;
+        if(!npc.IsAutonomous() || npc.car>=0) continue;
         // After the first retreat a resident knows which part of the route is exposed.
         // If basic needs leave no time for another detour, run to water or shelter.
         // This does not grant immunity. Injury still interrupts the trip.
@@ -1289,6 +1294,8 @@ void PrototypeWorld::Update(float deltaTime)
            npc.hydration<35.f) TryResidentPumpDrink(int(i));
         if(!suspended && (int(i)!=m_HomeVisitor.resident || !UpdateHomeVisitor(npc))) UpdateResidentRoutine(i,motionDt);
 
+        if(!suspended && motionDt>0.f) TryResidentRide(int(i));
+        if(npc.car>=0) continue;
         // A long shift can span several districts. A worker who would miss the
         // next meal, water or rest stop walks back and forth without ever arriving.
         // Jog long stretches, then slow for the doorway. All needs still advance.
@@ -1829,6 +1836,7 @@ std::string PrototypeWorld::ResidentTaskNote(int index) const
     if(npc.hungryTime>0.f) return "끼니를 거름 · 식량 필요";
     if(npc.machineRecovery>0.f) return "부상 회복 중";
     if(npc.threatWait>0.f) return "위험을 피해 대기 중";
+    if(npc.car>=0) return "공공 자율주행차로 이동 중";
     if(npc.rest==ResidentRest::Sleeping) return "자택 침대에서 수면 중";
     if(npc.rest==ResidentRest::Sitting) return "자택 소파에서 휴식 중";
     if(npc.rest==ResidentRest::LeavingBed || npc.rest==ResidentRest::LeavingSofa) return "외출 준비 중";
@@ -1924,7 +1932,7 @@ std::string PrototypeWorld::SocialSummary(int resident,bool details) const
 bool PrototypeWorld::CanTalkToResident(int resident) const
 {
     const auto& npc=m_Residents[resident];
-    return npc.IsAutonomous() && npc.relationship>-25 && npc.rest!=ResidentRest::Sleeping &&
+    return npc.car<0 && npc.IsAutonomous() && npc.relationship>-25 && npc.rest!=ResidentRest::Sleeping &&
         npc.machineRecovery<=0.f && npc.threatWait<=0.f &&
         (size_t(resident)>=m_ResidentThreats.size() || m_ResidentThreats[resident]<0);
 }
@@ -2150,6 +2158,8 @@ bool PrototypeWorld::HandleHomeVisitor(bool trade,bool chooseBarterItem)
 
 void PrototypeWorld::ContextAction()
 {
+    if(Riding()) {StopTransit();return;}
+    if(TransitOpen()) {DismissDialogue();return;}
     if(IsIncapacitated() || BackpackBusy()) return;
     if(m_Sleeping) {ToggleSleep();return;}
     if(m_ResidentPanel) {
@@ -2161,6 +2171,8 @@ void PrototypeWorld::ContextAction()
     if(m_Renderer && m_Renderer->FocusedLoot(this,HomeAddress(m_Interior),m_PlayerFloor).kind!=Renderer::PickKind::Empty) {
         CollectFocusedLoot();return;
     }
+    const int vehicle=NearbyCar();
+    if(vehicle>=0) {BoardCar(vehicle);return;}
     if(BackpackWithinReach() || FindNearbyRemains().index>=0) { QuickCollect();return; }
     if(CollectDrop()) return;
     if(m_Interior.model<0) for(int i=0;i<int(m_Guards.size());++i)
@@ -2882,7 +2894,7 @@ void PrototypeWorld::SetDialogue(const std::wstring& text,int speaker)
 {
     m_Investigating=false;
     m_PlaceItem=m_MoveDecor=m_PlaceRoom=-1;
-    m_MapOpen=false;m_VitalsOpen=false;
+    m_Boarding=-1;m_MapOpen=false;m_VitalsOpen=false;
     m_ResidentPanel=0;
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
@@ -3000,6 +3012,7 @@ void PrototypeWorld::OfferFirstAid(int resident)
 
 void PrototypeWorld::InteractAt(float screenX,float screenY,bool aid)
 {
+    if(Riding() || TransitOpen()) return;
     if(!m_Renderer || IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
     // A world click is an explicit choice, never an implicit keyboard action.
     // Check current reach again: the player or target may have moved since presentation.
@@ -3045,6 +3058,8 @@ void PrototypeWorld::InteractAt(float screenX,float screenY,bool aid)
     case Kind::Dropped:
         if(CollectDrop(hit.index)) return;
         break;
+    case Kind::Transit:
+        BoardCar(hit.index);return;
     case Kind::Furniture:
         InteractFurniture(hit.index);
         return;
@@ -4226,6 +4241,21 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         return L"1 한 시간    2 네 시간    3 오전 7시    E 기상";
     }
     if(IsIncapacitated() || BackpackBusy() || m_BagOpen) return L"";
+    if(Riding()) {
+        const auto& car=m_Cars[m_Riding];
+        const int metres=int(std::ceil(4.f*(car.route.size()-car.progress)));
+        if(car.yielding) return L"보행자 양보 중";
+        if(car.stopping) return L"도로 가장자리에 정차 중";
+        if(car.waitingForCar) return L"차량 양보 중  ·  E 정차 요청";
+        if(car.retry>0.f) return L"우회 경로 확인 중  ·  E 정차 요청";
+        return L"자율주행  "+std::to_wstring(metres)+L" m  ·  E 정차";
+    }
+    const int vehicle=NearbyCar();
+    if(vehicle>=0) {
+        const auto& car=m_Cars[vehicle];
+        if(focus) *focus={car.X(),car.Y(),14.f};
+        return car.fuel<4.f?L"E 공공차 탑승 · 주유 필요":L"E 공공 자율주행차 탑승";
+    }
     if(BackpackWithinReach()) {
         if(focus) *focus={m_BackpackGround.x,m_BackpackGround.y,10.f};
         return L"E 바닥의 배낭 다시 메기";
@@ -5153,7 +5183,7 @@ void PrototypeWorld::DismissDialogue()
 {
     m_Investigating=false;
     m_PlaceItem=m_MoveDecor=m_PlaceRoom=-1;
-    m_MapOpen=false;m_VitalsOpen=false;
+    m_Boarding=-1;m_MapOpen=false;m_VitalsOpen=false;
     m_ResidentPanel=0;
     m_CraftingOpen=false;
     m_PendingBarter={};

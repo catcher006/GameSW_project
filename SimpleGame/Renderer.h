@@ -59,7 +59,7 @@ public:
 	void BeginFrame(float elapsedSeconds);
     void BeginInteriorLayer();
     // IDs identify one rendered frame, never inventory types or proximity ranks.
-    enum class PickKind { Empty, Ground, Cache, Resident, Water, Door, Supply, Dropped, Furniture, Wreck, Backpack, Outlet, BenchOutput, EstateBag, Memorial };
+    enum class PickKind { Empty, Ground, Cache, Resident, Water, Door, Supply, Dropped, Furniture, Wreck, Backpack, Outlet, BenchOutput, EstateBag, Memorial, Transit };
     struct Pick { PickKind kind=PickKind::Empty; int index=-1; };
     void BeginPicking(const void* owner,int site,int floor,bool canPickBackpack);
     unsigned RegisterPick(PickKind kind,int index,bool inReach);
@@ -154,6 +154,7 @@ public:
     void EndRoom() { m_RoomActive=false; }
     void DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey=false);
     void DrawSupply(int item,float x,float ground,float elevation=0.f,unsigned pick=0);
+    void DrawTransit(float x,float y,int dx,int dy,bool occupied,unsigned pick);
     bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
         CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={},unsigned pick=0);

@@ -131,18 +131,22 @@ public:
     void QuickCollect(bool includeNearbyLoot=true);
     void CollectFocusedLoot();
     struct BagEntry { int item,count,stored; std::wstring action; bool lowCondition=false; };
-    enum MapKind { Landmark, Residence, Neighbor, WaterSource, Survey };
+    enum MapKind { Landmark, Residence, Neighbor, WaterSource, Survey, Shuttle };
     struct MapPlace {
         float x,y,metres;
         std::wstring name,address;
         MapKind kind=Landmark;
+        int site=-1; // Building identity is independent of the navigation point at its entrance.
     };
     struct StreetMap {
         static constexpr int Width=504, Height=324, Rows=6;
         std::vector<unsigned> pixels;
         std::vector<MapPlace> places;
+        std::vector<MapPlace> records; // Unfiltered discoveries for map picking during a search.
+        std::vector<int> buildingAt;
         int first=0;
         float tileScale=1.f;
+        bool choosing=false;
         float x=0.f,y=0.f;
     };
     struct MiniMap {
@@ -152,6 +156,30 @@ public:
         float x=0,y=0;
         float scale=2.35f,originX=0,originY=0;
     };
+    struct TripPlan {
+        MapPlace destination{};
+        std::wstring notice;
+        int metres=0,walk=0;
+        bool ready=false;
+    };
+    bool TransitOpen() const {return m_Boarding>=0 && m_MapOpen;}
+    bool Riding() const {return m_Riding>=0;}
+    const TripPlan& TransitPlan() const {return m_Trip;}
+    int TransitRange() const;
+    int FuelInBag() const;
+    void SearchTransit(const std::wstring& address);
+    void SelectTransit(int row);
+    enum class MapZoom { Nearby,World,In,Out,Fit,Refresh };
+    void ShowTransitMap(MapZoom zoom);
+    bool MapCanvasOpen() const {return m_MapOpen && (!TransitOpen() || m_StreetMap.choosing);}
+    void MoveMap(float du,float dv);
+    void ZoomMapAt(float u,float v,float steps);
+    void CenterMap();
+    void SelectMapPoint(float u,float v);
+    void ClearTransitPin();
+    void RefuelTransit();
+    void DepartTransit();
+    void StopTransit();
     bool UpdateMiniMap();
     const MiniMap& LocalMap() const {return m_MiniMap;}
     const MapPlace& Destination() const {return m_Destination;}
@@ -326,6 +354,8 @@ private:
         static constexpr float MealHunger=DayLighting::SecondsPerDay/2.f;
         float hunger=0.f;
         int mealsToday=0;
+        int car=-1;
+        float nextRideCheck=0.f;
         int activity=0;
         float activityStart=-10.f;
         float fatigue=0.f, restThreshold=70.f;
@@ -701,6 +731,51 @@ private:
     bool SiteInspected(int index) const;
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
+    static constexpr int EmptyCar=-1, PlayerPassenger=-2;
+    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=12.f, LocalStreetSpeed=8.f;
+    struct PublicCar {
+        WalkTile tile{},direction{{0,-1}},destination{};
+        int passenger=EmptyCar;
+        float fuel=FuelRange,progress=0.f;
+        bool stopping=false;
+        float speed=0.f,retry=0.f,blockedFor=0.f;
+        // Recomputed from all active routes before anyone moves this tick.
+        float pace=TransitSpeed;
+        bool yielding=false,waitingForCar=false;
+        std::vector<WalkTile> route; // next road cell is at the back
+        float X() const {return tile[0]+direction[0]*progress;}
+        float Y() const {return tile[1]+direction[1]*progress;}
+    };
+    std::vector<PublicCar> m_Cars;
+    int m_Boarding=-1,m_Riding=-1;
+    TripPlan m_Trip{};
+    std::vector<WalkTile> m_TripRoute;
+    std::vector<std::wstring> m_TransitAddresses;
+    // One byte per cell, derived from the same cross-sections used by the road renderer.
+    enum Traffic { East=1,West=2,North=4,South=8,Flow=15,Divider=16,Crossing=32,Junction=64,Curb=128 };
+    std::vector<unsigned char> m_Traffic;
+    int TrafficAt(WalkTile p) const;
+    void BuildTraffic();
+    bool TrafficStep(WalkTile from,WalkTile to) const;
+    WalkTile LaneHeading(WalkTile p) const;
+    std::vector<int> m_DrivingCars;
+    void CoordinateTransit();
+    float PedestrianDistance(const PublicCar& car) const;
+    int BlockingCar(WalkTile tile,int except) const;
+    void InitializeTransit();
+    bool MotorRoad(WalkTile tile) const;
+    bool CarAt(WalkTile tile,int except) const;
+    bool ParkingNear(WalkTile site,int except,WalkTile& stop) const;
+    std::vector<WalkTile> DriveRoute(int car,WalkTile destination,int limit,bool nearestCurb=false) const;
+    void AlignParkedCar(int index);
+    int NearbyCar() const;
+    bool CanBoard(int car) const;
+    void BoardCar(int car);
+    void PlanTrip(const MapPlace& place);
+    void UpdateTransit(float dt);
+    void ReleaseCar(int index,bool arrived);
+    void TryResidentRide(int resident);
+    template<class Archive> bool ArchiveTransit(Archive& a);
     int HomeAddress(const InteriorTarget& target) const;
     int PlayerHome() const;
     void AssignStarterHome();
@@ -1202,6 +1277,10 @@ private:
     MiniMap m_MiniMap;
     bool m_MapDirty=true;
     void BuildPlaces(std::vector<MapPlace>& places);
+    void RefreshMapCanvas();
+    void DrawBuildingLayer(const MapPlace& selected);
+    void DrawMapPin(const MapPlace& selected);
+    MapPlace BuildingPin(int site);
     void DrawMapRaster(std::vector<unsigned>& pixels,int width,int height,float cx,float cy,float scale) const;
     void LearnAddress(int resident);
     MapPlace m_Destination{};

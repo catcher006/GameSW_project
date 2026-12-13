@@ -1681,6 +1681,28 @@ struct WorldExplorationTests {
         }
         std::cout<<"PASS: stable weather, night rain, drying, lighting, protected picks and room, powered workshop ambience\n";
     }
+    static void CheckCar(PrototypeWorld& w,Renderer& r)
+    {
+        auto& car=w.m_Cars.front();
+        w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerElevation=0;w.m_PlayerUsesBuildingSurface=false;
+        r.SetViewZoom(5.f);
+        for(float dx:{2.f,.5f}) {
+            Position(w,car.X()+dx,car.Y(),w.ActiveChunkRadius());
+            w.Render(.1f);
+            const int p=int(RendererAssetTests::PickPixel(r,Renderer::PickKind::Transit,0));
+            assert(p>=0 && p<captureWidth*captureHeight);
+            w.InteractAt(((p%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom(),
+                ((p/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom());
+            assert(w.TransitOpen()==(dx<1.f));
+        }
+        assert(SaveFrameBitmap("../Release/car41.bmp",ReadFramePixels()));
+        for(int row=0;row<PrototypeWorld::StreetMap::Rows && !w.TransitPlan().ready;++row) w.SelectTransit(row);
+        assert(w.TransitPlan().ready);
+        w.DepartTransit();w.Update(.20f);w.Render(.2f);
+        assert(w.Riding() && glGetError()==GL_NO_ERROR);
+        assert(SaveFrameBitmap("../Release/ride41.bmp",ReadFramePixels()));
+        std::cout<<"PASS: vehicle mesh reach, boarding, driving and camera"<<std::endl;
+    }
     static void CheckResidents(PrototypeWorld& w,Renderer& r,const char* preview) {
         using Kind=Renderer::PickKind;
         BackpackMotion::Visual noPack;
@@ -4412,6 +4434,12 @@ int main(int argc, char** argv) {
         assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
         PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
         WorldExplorationTests::CheckWeather(world,renderer,argc>=3?argv[2]:nullptr);
+        return 0;
+    }
+    if(argc>=2 && std::strcmp(argv[1],"world-transit")==0) {
+        assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
+        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        WorldExplorationTests::CheckCar(world,renderer);
         return 0;
     }
     if(argc>=2 && std::strcmp(argv[1],"world-residents")==0) {

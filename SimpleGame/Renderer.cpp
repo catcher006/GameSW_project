@@ -1602,6 +1602,12 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
     m_LivingStats.marksMs=SubmissionMilliseconds(roomBegin,SubmissionClock::now());
 }
 
+void Renderer::DrawTransit(float x,float y,int dx,int dy,bool occupied,unsigned pick)
+{
+    DrawMeshAt(ModularBuildings::ModelCount+(occupied?SupplyMesh::CarActive:SupplyMesh::Car),
+        x,y,dx,dy,{0,0,0},{},0.f,pick);
+}
+
 void Renderer::DrawSupply(int item,float x,float ground,float elevation,unsigned pick)
 {
     if(item>=0 && item<SupplyMesh::AssetCount)

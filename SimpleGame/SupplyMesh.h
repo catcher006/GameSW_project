@@ -8,7 +8,7 @@
 namespace SupplyMesh {
 using namespace ModularBuildings;
 enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, AssetCount=FridgeOn+1;
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, Car=FridgeOn+1, CarActive=Car+1, AssetCount=CarActive+1;
 inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
 inline int kind(int id) {
     return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
@@ -74,6 +74,85 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
+        if(item==Car || item==CarActive) {
+            // Lenticular canopy, continuous light belt and enclosed hub motors.
+            // Local -Y faces forward. Rings taper into the windscreen and tail.
+            const unsigned shell=0xe9f2ef,carbon=0x101d2a,glass=0x163446,alloy=0x91acb7;
+            const unsigned signal=item==Car?0x48ffdb:0xffbe48;
+            struct Ring {float z,width,nose,tail,corner;};
+            auto ringPoint=[](Ring r,int i) {
+                const float a=(i%24)*.261799388f;
+                const float x=cosf(a),y=sinf(a);
+                const float end=y<0?r.nose:r.tail;
+                return Point{r.width*copysignf(powf(fabsf(x),r.corner),x),
+                             end*copysignf(powf(fabsf(y),r.corner),y),r.z};
+            };
+            auto belt=[&](Ring low,Ring high,unsigned color,bool lamp=false) {
+                for(int i=0;i<24;++i) {
+                    const auto a=ringPoint(low,i),b=ringPoint(low,i+1),c=ringPoint(high,i+1),d=ringPoint(high,i);
+                    const float nx=(b.y-a.y)*(d.z-a.z),ny=(a.x-b.x)*(d.z-a.z);
+                    const float nz=(b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x);
+                    const float l=1.f/sqrtf(nx*nx+ny*ny+nz*nz);
+                    unsigned ink=color;
+                    if(lamp && i>=3 && i<=8) ink=0xff4e48;
+                    if(lamp && i>=15 && i<=20) ink=0xc5ffff;
+                    quad(a,b,c,d,{nx*l,ny*l,nz*l},ink);
+                }
+            };
+            const Ring keel{.16f,.75f,1.48f,1.41f,.60f},sill{.33f,.94f,1.80f,1.69f,.58f};
+            const Ring lip{.47f,.97f,1.86f,1.73f,.55f},band{.59f,.98f,1.85f,1.74f,.55f};
+            const Ring beam{.665f,.98f,1.85f,1.74f,.55f},waist{.82f,.96f,1.76f,1.67f,.61f};
+            const Ring base{.91f,.926f,1.62f,1.59f,.66f},visor{1.02f,.915f,1.53f,1.55f,.66f};
+            const Ring crown{1.47f,.80f,1.04f,1.26f,.75f},cap{1.55f,.74f,.93f,1.19f,.77f};
+            const Ring roof{1.60f,.67f,.83f,1.09f,.77f},sky{1.64f,.51f,.64f,.90f,.77f};
+            belt(keel,sill,carbon);belt(sill,lip,alloy);belt(lip,band,carbon);
+            belt(band,beam,signal,true);belt(beam,waist,shell);belt(waist,base,0xbcd1d7);
+            belt(base,visor,carbon);belt(visor,crown,glass);belt(crown,cap,0x3b6376);
+            belt(cap,roof,shell);belt(roof,sky,shell);
+            belt(sky,{1.665f,.455f,.58f,.84f,.78f},carbon);
+            for(int i=0;i<24;++i) {
+                const Ring top{1.665f,.455f,.58f,.84f,.78f};
+                for(auto p:{ringPoint(top,i),ringPoint(top,i+1),Point{0,0,top.z}})
+                    vertex(p,{0,0,1},0x26495c);
+            }
+            round(0,.48f,1.67f,.19f,.037f,carbon);
+            round(0,.48f,1.707f,.164f,.055f,signal);
+            round(0,.48f,1.762f,.115f,.02f,carbon);
+            for(float side:{-1.f,1.f}) {
+                // Narrow white canopy rails curve over the tinted glass.
+                const int i=side>0?23:13;
+                for(int k=0;k<2;++k) {
+                    const Ring low=k?visor:base,high=k?crown:visor;
+                    auto rail=[&](Ring r,float shift) {
+                        auto p=ringPoint(r,i);
+                        p.x+=side*.014f;p.y+=shift;return p;
+                    };
+                    quad(rail(low,-.046f*side),rail(low,.046f*side),rail(high,.046f*side),
+                         rail(high,-.046f*side),{side,0,.18f},shell);
+                }
+                box(.97f*side,0,.32f,.04f,1.32f,.095f,carbon);
+                box(.99f*side,0,.36f,.02f,1.04f,.04f,signal);
+                for(float end:{-1.f,1.f}) {
+                    const float cy=end*1.105f;
+                    auto wheel=[&](float x,float radius,float depth,unsigned color) {
+                        auto rim=[&](float a,float offset) {
+                            return Point{side*(x+offset),cy+radius*cosf(a),.377f+radius*sinf(a)};
+                        };
+                        for(int k=0;k<16;++k) {
+                            float a=side*k*.39269908f,b=a+side*.39269908f;
+                            quad(rim(a,0),rim(b,0),rim(b,depth),rim(a,depth),
+                                {0,cosf(a),sinf(a)},color);
+                            for(auto p:{Point{side*(x+depth),cy,.377f},rim(a,depth),rim(b,depth)}) vertex(p,{side,0,0},color);
+                        }
+                    };
+                    wheel(.70f,.375f,.29f,carbon);
+                    wheel(.99f,.277f,.017f,signal);
+                    wheel(1.007f,.23f,.012f,carbon);
+                    wheel(1.019f,.162f,.009f,alloy);
+                }
+            }
+            return finish();
+        }
         if(item==Fridge || item==FridgeOn) {
             // Enamel doors, gasket, recessed grille, handles and power lamp.
             box(0,0,.045f,.694f,.60f,1.67f,0x566461);

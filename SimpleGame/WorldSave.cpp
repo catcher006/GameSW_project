@@ -44,7 +44,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 57;
+constexpr int kCurrentSaveVersion = 58;
 constexpr int kMaxSaveBytes=16*1024*1024;
 constexpr int kMaxStoredCount=1000000;
 
@@ -94,6 +94,52 @@ bool ReadSaveFile(const std::wstring& path,int& format,std::string& data) {
     format=parsed;
     return true;
 }
+}
+
+template<class Archive> bool PrototypeWorld::ArchiveTransit(Archive& a)
+{
+    int count=int(m_Cars.size());
+    a(count);
+    if(!a.good() || count<0 || count>1024) return false;
+    if(a.reading()) {m_Cars.assign(count,PublicCar{});m_Riding=-1;}
+    for(int i=0;i<count;++i) {
+        auto& c=m_Cars[i];
+        int steps=int(c.route.size());
+        a(c.tile[0],c.tile[1],c.direction[0],c.direction[1],c.fuel,c.passenger,
+          c.destination[0],c.destination[1],c.progress,c.stopping,steps);
+        if(!a.good() || !MotorRoad(c.tile) || !(c.fuel>=0 && c.fuel<=TankRange) ||
+           !(c.progress>=0 && c.progress<1.f) || steps<0 || steps>int(TankRange/4) ||
+           c.passenger<PlayerPassenger || c.passenger>=int(m_Residents.size()) ||
+           (c.passenger==EmptyCar)!=(steps==0) || (!steps && c.progress!=0.f) ||
+           c.direction[0]< -1 || c.direction[0]>1 || c.direction[1]< -1 || c.direction[1]>1 ||
+           abs(c.direction[0])+abs(c.direction[1])!=1) return false;
+        if(!steps) continue;
+        if(c.destination[0]<-kWorldExtent || c.destination[0]>kWorldExtent ||
+           c.destination[1]<-kWorldExtent || c.destination[1]>kWorldExtent ||
+           4.f*(steps-c.progress)>c.fuel+.1f) return false;
+        if(a.reading()) c.route.resize(steps);
+        auto prev=c.tile;
+        for(auto it=c.route.rbegin();it!=c.route.rend();++it) {
+            auto& p=*it;
+            a(p[0],p[1]);
+            if(!a.good() || !MotorRoad(p) || abs(p[0]-prev[0])+abs(p[1]-prev[1])!=1) return false;
+            if(it==c.route.rbegin() && c.progress>0.f &&
+               (p[0]-prev[0]!=c.direction[0] || p[1]-prev[1]!=c.direction[1])) return false;
+            prev=p;
+        }
+        if(!a.reading()) continue;
+        if(c.passenger==PlayerPassenger) {
+            if(Riding() || m_Interior.model>=0 || std::hypot(m_PlayerX-c.X(),m_PlayerY-c.Y())>.01f) return false;
+            m_Riding=i;
+            m_Destination={float(c.destination[0]),float(c.destination[1]),0,L"입력한 목적지",L"",Landmark};
+        } else {
+            auto& n=m_Residents[c.passenger];
+            if(n.car>=0 || !n.IsAutonomous() || n.interior.model>=0 ||
+               std::hypot(n.worldX-c.X(),n.worldY-c.Y())>.01f) return false;
+            n.car=i;
+        }
+    }
+    return a.good();
 }
 
 template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
@@ -950,6 +996,8 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
         if(!ArchiveLots(archive)) return false;
         payload<<"\nCONTAINERS ";
         if(!ArchiveContainers(archive)) return false;
+        payload<<"\nTRANSIT ";
+        if(!ArchiveTransit(archive)) return false;
         return archive.good() && WriteSaveFile(path,payload.str());
     };
     const bool ok=write();
@@ -1482,6 +1530,13 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=56) {
         std::string marker;
         if(!(input>>marker) || marker!="CONTAINERS" || !world->ArchiveContainers(archive)) return {};
+    }
+    if(format>=58) {
+        std::string marker;
+        if(!(input>>marker) || marker!="TRANSIT" || !world->ArchiveTransit(archive)) return {};
+        // Early v58 saves predate lane-aware parking. Occupied cars keep their
+        // interpolated position and revalidate the route at the next cell.
+        for(int i=0;i<int(world->m_Cars.size());++i) world->AlignParkedCar(i);
     }
     if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;

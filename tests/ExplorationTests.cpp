@@ -71,7 +71,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==55?payload.rfind("\nCONTAINERS "):version==54?payload.rfind("\nLOTS "):version==53?payload.rfind("\nDETAILS "):version==52?payload.rfind("\nLIFE_LOG "):version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version>=56?payload.rfind("\nTRANSIT "):version==55?payload.rfind("\nCONTAINERS "):version==54?payload.rfind("\nLOTS "):version==53?payload.rfind("\nDETAILS "):version==52?payload.rfind("\nLIFE_LOG "):version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -3472,6 +3472,348 @@ struct WorldExplorationTests
         assert(sites>=2 && doors>=2 && residents>=1 && newGap<previousGap);
     }
 
+    static void CheckTrafficPriority(PrototypeWorld& w)
+    {
+        using W=PrototypeWorld;
+        using P=W::WalkTile;
+        // Isolated streets. Run the real coordinator, stepper and release logic.
+        w.m_Cars.assign(2,W::PublicCar{});
+        w.m_PlayerX=w.m_PlayerY=30;
+        auto cell=[](int x,int y){return (y+W::kWorldExtent)*W::kWorldSide+x+W::kWorldExtent;};
+        for(int x=-12;x<=12;++x) for(int y=-12;y<=12;++y) {
+            const int at=cell(x,y);
+            w.m_RoadClasses[at]=2;
+            w.m_Traffic[at]=(abs(x)<=1 && abs(y)<=1)?W::Junction:W::Curb;
+            if(x==-3 || y==-3) w.m_Traffic[at]=W::Crossing;
+        }
+        auto drive=[&](int id,P from,P to,float speed) {
+            auto& c=w.m_Cars[id];c={};c.tile=from;c.destination=to;c.speed=speed;c.passenger=id;
+            auto& n=w.m_Residents[id];n.car=id;n.interior={};n.worldX=float(from[0]);n.worldY=float(from[1]);
+            c.direction={{(to[0]>from[0])-(to[0]<from[0]),(to[1]>from[1])-(to[1]<from[1])}};
+            for(auto pos=to;pos!=from;pos[0]-=c.direction[0],pos[1]-=c.direction[1]) c.route.push_back(pos);
+        };
+        auto& a=w.m_Cars[0];auto& b=w.m_Cars[1];
+        auto tick=[&](float dt) {
+            w.UpdateTransit(dt);
+            assert(a.tile!=b.tile);
+            if(a.progress>0.f) assert(a.route.back()!=b.tile);
+            if(b.progress>0.f) assert(b.route.back()!=a.tile);
+            if(a.progress>0.f && b.progress>0.f) assert(a.route.back()!=b.route.back());
+            assert(std::hypot(a.X()-b.X(),a.Y()-b.Y())>=.999f);
+        };
+        auto finish=[&](float dt) {
+            int stopped=0;
+            for(int step=0;step<500 && (!a.route.empty() || !b.route.empty());++step) {
+                tick(dt);
+                if((!a.route.empty() && a.speed==0) || (!b.route.empty() && b.speed==0)) ++stopped;
+            }
+            assert(a.route.empty() && b.route.empty() && a.tile==a.destination && b.tile==b.destination);
+            return stopped;
+        };
+        for(float dt:{.05f,.25f}) {
+            drive(0,{-6,0},{9,0},10.f);drive(1,{0,-6},{0,9},10.f);
+            tick(dt);
+            assert(a.speed>b.speed && b.speed>0.f);
+            const int stopped=finish(dt);
+            assert(stopped==0);
+            std::cout<<"TRAFFIC simultaneous dt="<<dt<<" stationary="<<stopped*dt<<std::endl;
+            // The second car is already in the junction. No priority for index 0.
+            drive(0,{-2,0},{9,0},8.f);drive(1,{0,-1},{0,9},8.f);
+            tick(dt);assert(a.speed<b.speed);
+            finish(dt);
+            drive(0,{-5,0},{9,0},10.f);drive(1,{-5,1},{9,1},10.f);
+            tick(dt);assert(a.speed==b.speed);
+            assert(finish(dt)==0);
+            drive(0,{-7,0},{6,0},12.f);drive(1,{-5,0},{10,0},6.f);
+            tick(dt);assert(a.speed<=b.speed);
+            assert(finish(dt)==0);
+            // Crossing at different times needs neither a brake nor a stop.
+            drive(0,{-2,0},{9,0},10.f);drive(1,{0,-8},{0,9},10.f);
+            tick(dt);assert(a.speed==b.speed);
+            assert(finish(dt)==0);
+            // A genuine immediate conflict must wait, then resume automatically.
+            drive(0,{-1,0},{9,0},8.f);drive(1,{0,-1},{0,9},8.f);
+            tick(dt);
+            assert(a.progress>0.f && b.progress==0.f && b.waitingForCar && b.fuel==W::FuelRange);
+            finish(dt);
+        }
+        std::cout<<"TRAFFIC PASS: crossing priority, simultaneous arrivals, parallel lanes, following, restart"<<std::endl;
+    }
+
+    static void CheckTrafficFlow(unsigned seed)
+    {
+        using W=PrototypeWorld;
+        auto ptr=std::make_unique<W>(nullptr,1280,720,seed);
+        auto& w=*ptr;
+        auto& car=w.m_Cars.front();
+        w.m_Interior={};w.m_PlayerUsesBuildingSurface=false;w.m_PlayerFloor=0;
+        w.m_PlayerX=car.X()+.35f;w.m_PlayerY=car.Y();
+        w.BoardCar(0);
+        assert(w.TransitOpen());
+        const auto goal=w.WorkAccess(w.m_LocalWorkshop);
+        w.PlanTrip({float(goal[0]),float(goal[1]),0,L"공방",L"",W::Landmark});
+        assert(w.m_Trip.ready);
+        const auto stop=w.m_TripRoute.front();
+        const int length=w.m_Trip.metres;
+        int crossings=0,junctions=0;
+        for(auto p:w.m_TripRoute) {
+            crossings+=!!(w.TrafficAt(p)&W::Crossing);
+            junctions+=!!(w.TrafficAt(p)&W::Junction);
+        }
+        w.DepartTransit();assert(w.Riding());
+        // Freeze the generated world apart from the car and clear the road of walkers.
+        for(auto& walker:w.m_Residents) walker.interior.model=0;
+        int ticks=0,stopped=0,pauses=0;
+        bool moving=true;
+        while(w.Riding() && ticks<10000) {
+            const auto before=car.fuel;
+            w.UpdateTransit(.05f);++ticks;
+            if(w.Riding() && car.fuel==before) {
+                ++stopped;if(moving) ++pauses;
+                moving=false;
+            } else moving=true;
+        }
+        assert(!w.Riding() && car.tile==stop);
+        assert(std::abs(car.fuel-(W::FuelRange-length))<.1f);
+        std::cout<<"FLOW seed="<<seed<<" metres="<<length<<" crossings="<<crossings
+            <<" junctionCells="<<junctions<<" seconds="<<ticks*.05f<<" pauses="<<pauses
+            <<" stationary="<<stopped*.05f<<std::endl;
+        assert(pauses==0 && stopped==0);
+        CheckTrafficPriority(w);
+    }
+
+    static void CheckTransit(unsigned seed)
+    {
+        using W=PrototypeWorld;
+        auto ptr=std::make_unique<W>(nullptr,1280,720,seed);
+        auto& w=*ptr;
+        assert(w.m_Cars.size()>20);
+        for(const auto& c:w.m_Cars) {
+            assert(w.TrafficAt(c.tile)&W::Curb);
+            assert(c.direction==w.LaneHeading(c.tile));
+            assert(!(w.TrafficAt(c.tile)&(W::Crossing|W::Junction)));
+        }
+        auto& car=w.m_Cars.front();
+        w.m_Interior={};w.m_PlayerUsesBuildingSurface=false;w.m_PlayerFloor=0;
+        w.m_PlayerElevation=0;w.m_PlayerX=car.X()+2;w.m_PlayerY=car.Y();
+        w.BoardCar(0);assert(!w.TransitOpen());
+        w.m_PlayerX=car.X()+.35f;
+        w.ContextAction();assert(w.TransitOpen());
+        assert(w.MapView().choosing);
+        auto checkPanZoom=[&]() {
+            const auto& view=w.MapView();
+            const float u=.713f,v=.291f;
+            auto point=[&](float a,float b) {
+                float right=(a-.5f)*view.Width*.5f/view.tileScale,up=(.5f-b)*view.Height*.5f/view.tileScale;
+                return std::array<float,2>{{view.x+up+right,view.y+up-right}};
+            };
+            const auto origin=point(u,v);
+            const float scale=view.tileScale;
+            auto verify=[&](float a,float b) {
+                const auto p=point(a,b);
+                assert(std::hypot(p[0]-origin[0],p[1]-origin[1])<.001f);
+            };
+            w.ZoomMapAt(u,v,1.5f);verify(u,v);
+            assert(view.tileScale>scale);
+            w.MoveMap(-.15f,.1f);verify(u-.15f,v+.1f);
+            w.MoveMap(.15f,-.1f);verify(u,v);
+            w.ZoomMapAt(u,v,-1.5f);verify(u,v);
+            assert(fabsf(view.tileScale-scale)<.0001f);
+            w.ZoomMapAt(.5f,.5f,100.f);assert(view.tileScale<=16.f);
+            w.MoveMap(500.f,-500.f);
+            assert(fabsf(view.x)<=W::kWorldExtent && fabsf(view.y)<=W::kWorldExtent);
+            w.CenterMap();assert(view.x==w.m_PlayerX && view.y==w.m_PlayerY);
+        };
+        checkPanZoom();
+        const auto start=car.tile;
+        const auto heading=w.LaneHeading(start);
+        const W::WalkTile front{{start[0]+heading[0],start[1]+heading[1]}};
+        assert(w.TrafficStep(start,front) && !w.TrafficStep(front,start));
+        w.ShowTransitMap(W::MapZoom::World);
+        w.SelectMapPoint(.5f,.5f);
+        assert(w.m_Trip.destination.x==0 && w.m_Trip.destination.y==0);
+        w.ShowTransitMap(W::MapZoom::Nearby);
+        w.SelectMapPoint(.75f,.5f);
+        assert(w.m_Trip.destination.x==car.X()+21 && w.m_Trip.destination.y==car.Y()-21);
+        // Select a rendered pixel of an unknown building and verify that its
+        // door is used without disclosing its address, owner, or contents.
+        const auto& map=w.MapView();
+        const int width=W::StreetMap::Width,height=W::StreetMap::Height;
+        auto click=[&](int pos) {
+            w.SelectMapPoint((pos%width+.5f)/width,(pos/width+.5f)/height);
+        };
+        auto pixel=[&](int site) {
+            return int(std::find(map.buildingAt.begin(),map.buildingAt.end(),site)-map.buildingAt.begin());
+        };
+        int hidden=-1;
+        for(int site:map.buildingAt) {
+            if(site<0 || w.SiteInspected(site)) continue;
+            if(std::none_of(map.records.begin(),map.records.end(),[&](const W::MapPlace& p){return p.site==site;})) {
+                hidden=site;break;
+            }
+        }
+        assert(hidden>=0);
+        click(pixel(hidden));
+        const auto unknown=w.WorkAccess(hidden);
+        assert(w.m_Trip.destination.site==hidden && w.m_Trip.destination.name==L"미확인 건물");
+        assert(w.m_Trip.destination.x==unknown[0] && w.m_Trip.destination.y==unknown[1]);
+        assert(!w.SiteInspected(hidden));
+        w.ShowTransitMap(W::MapZoom::In);
+        const int distanceBeforePan=w.m_Trip.metres;
+        w.MoveMap(.1f,.12f);
+        w.ZoomMapAt(.6f,.62f,.75f);
+        assert(w.m_Trip.destination.site==hidden && w.m_Trip.metres==distanceBeforePan);
+        assert(pixel(hidden)<width*height);
+        click(pixel(hidden));
+        assert(w.m_Trip.destination.site==hidden && w.m_Trip.destination.x==unknown[0]);
+        // A street pixel right next to the footprint must not snap to the building.
+        const int edge=pixel(hidden);
+        assert(edge>=width && map.buildingAt[edge-width]<0);
+        click(edge-width);
+        assert(w.m_Trip.destination.site<0 && w.m_Trip.destination.name==L"지도 지정 지점");
+        w.ClearTransitPin();
+        assert(!w.m_Trip.ready && w.m_Trip.destination.name.empty() && w.m_TripRoute.empty());
+        w.DismissDialogue();
+        w.OpenStreetMap();
+        checkPanZoom();
+        w.MoveMap(.08f,.04f);
+        const auto home=w.PlayerHome();
+        assert(home>=0 && pixel(home)<width*height);
+        click(pixel(home));
+        assert(!w.MapOpen() && w.Destination().site==home && w.Destination().name==L"내 거처");
+        w.BoardCar(0);
+        assert(w.TransitOpen() && w.m_Trip.destination.site==home);
+        w.ClearTransitPin();
+        assert(w.Destination().name.empty());
+        w.SearchTransit(L"없는주소9999999");
+        w.DepartTransit();assert(!w.Riding() && w.MapView().places.empty());
+        bool longRoute=false;
+        for(int i=0;i<int(w.m_Facilities.size());++i) {
+            auto p=w.WorkAccess(i);
+            if(std::hypot(car.X()-p[0],car.Y()-p[1])<1010.f) continue;
+            const auto address=w.WorkSiteAddress(i);
+            std::wstring street(200,0);
+            street.resize(MultiByteToWideChar(CP_UTF8,0,address.data(),int(address.size()),&street[0],200));
+            w.SearchTransit(street);
+            if(w.m_Trip.metres<=W::FuelRange) continue;
+            assert(!w.m_Trip.ready && w.m_Trip.destination.address==street);
+            auto pos=start;
+            for(auto it=w.m_TripRoute.rbegin();it!=w.m_TripRoute.rend();++it) {
+                assert(w.MotorRoad(*it) && w.TrafficStep(pos,*it));
+                pos=*it;
+            }
+            assert(w.TrafficAt(pos)&W::Curb);
+            longRoute=true;break;
+        }
+        assert(longRoute);
+        car.fuel=0;
+        w.m_Resources[ItemArt::Fuel]=1;
+        int selected=-1;
+        for(int i=0;i<int(w.m_Facilities.size());++i) {
+            auto p=w.WorkAccess(i);
+            const float d=std::hypot(car.X()-p[0],car.Y()-p[1]);
+            if(d<20 || d>80) continue;
+            const auto address=w.WorkSiteAddress(i);
+            std::wstring name(200,0);
+            name.resize(MultiByteToWideChar(CP_UTF8,0,address.data(),int(address.size()),&name[0],200));
+            w.SearchTransit(name);
+            if(w.m_Trip.metres>=60 && w.m_Trip.metres<=600) {selected=i;break;}
+        }
+        assert(selected>=0 && !w.m_Trip.ready);
+        w.ShowTransitMap(W::MapZoom::Fit);
+        assert(pixel(selected)<width*height);
+        click(pixel(selected));
+        const auto access=w.WorkAccess(selected);
+        assert(w.m_Trip.destination.site==selected && w.m_Trip.destination.x==access[0] &&
+               w.m_Trip.destination.y==access[1]);
+        const int distance=w.m_Trip.metres;
+        const auto landing=w.m_TripRoute.front();
+        w.DepartTransit();assert(!w.Riding());
+        w.RefuelTransit();assert(w.m_Trip.ready && !w.FuelInBag());
+        w.DepartTransit();assert(w.Riding() && !w.TransitOpen());
+        assert(car.destination==access && w.Destination().site==selected);
+        {
+            auto& walker=w.m_Residents.front();
+            const auto saved=walker;
+            walker.interior={};walker.walking=false;
+            walker.worldX=float(car.route.back()[0]);walker.worldY=float(car.route.back()[1]);
+            for(int tick=0;tick<12;++tick) w.UpdateTransit(.25f);
+            assert(car.yielding && car.progress==0.f && car.tile==start && car.fuel==W::FuelRange);
+            walker=saved;
+            const auto target=car.route.back();
+            auto& flags=w.m_Traffic[(target[1]+W::kWorldExtent)*W::kWorldSide+target[0]+W::kWorldExtent];
+            const auto before=flags;
+            flags|=W::Crossing;
+            w.UpdateTransit(.25f);
+            assert(!car.yielding && !car.waitingForCar && car.progress>0.f && car.speed>0.f);
+            flags=before;
+        }
+        w.Update(.1f);
+        assert(car.progress>0 && car.fuel<W::FuelRange);
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path,true));
+        auto reload=W::LoadGame(path,nullptr,1280,720);
+        assert(reload && reload->Riding() && reload->m_Cars.front().route==car.route);
+        auto& r=*reload;
+        r.m_MoveLeft=true;
+        for(int frame=0;frame<1000 && r.Riding();++frame) {
+            r.Update(.1f);
+            const auto& c=r.m_Cars.front();
+            if(r.Riding()) assert(c.X()==r.m_PlayerX && c.Y()==r.m_PlayerY && r.MotorRoad(c.tile));
+        }
+        auto& parked=r.m_Cars.front();
+        assert(parked.direction==r.LaneHeading(landing));
+        assert(!r.Riding() && parked.tile==landing && parked.passenger==W::EmptyCar && r.CanBoard(0));
+        assert(std::abs(parked.fuel-(W::FuelRange-distance))<.12f);
+        r.m_MoveLeft=false;
+        r.BoardCar(0);r.SearchTransit(L"내 거처");assert(r.m_Trip.ready);
+        r.DepartTransit();r.Update(.1f);r.StopTransit();
+        for(int i=0;i<1000 && r.Riding();++i) r.Update(.1f);
+        assert((r.TrafficAt(parked.tile)&W::Curb) && parked.direction==r.LaneHeading(parked.tile));
+        assert(!r.Riding() && parked.fuel>0 && parked.fuel<W::FuelRange-distance);
+        w.StopTransit();
+        for(int i=0;i<1000 && w.Riding();++i) w.Update(.1f);
+        assert(!w.Riding());
+        auto& npc=w.m_Residents.front();
+        npc.interior={};npc.usesBuildingSurface=false;npc.rest=W::ResidentRest::Awake;
+        w.m_PlayerX=car.X()+4;
+        npc.worldX=car.X();npc.worldY=car.Y();npc.workRoute.assign(150,w.WorkAccess(selected));
+        npc.nextRideCheck=0;npc.threatWait=npc.machineRecovery=0;npc.jobSite=-1;
+        w.TryResidentRide(0);
+        assert(npc.car==0 && car.passenger==0 && !w.CanBoard(0));
+        const float before=car.fuel;
+        w.Update(.1f);
+        assert(w.SaveGame(path,true));
+        reload.reset();
+        reload=W::LoadGame(path,nullptr,1280,720);
+        assert(reload && reload->m_Residents.front().car==0);
+        for(int f=0;f<1000 && reload->m_Residents.front().car>=0;++f) reload->Update(.1f);
+        assert(reload->m_Cars.front().passenger==W::EmptyCar && reload->m_Cars.front().fuel<before);
+        // Exercise an old v58 vehicle parked across the street centreline.
+        auto& legacy=reload->m_Cars.front();
+        auto oldTile=legacy.tile;
+        const auto lateral=reload->LaneHeading(oldTile);
+        for(int i=0;i<6;++i) {
+            oldTile[0]-=lateral[1];oldTile[1]+=lateral[0];
+            if(reload->MotorRoad(oldTile) && !(reload->TrafficAt(oldTile)&W::Curb) && !reload->CarAt(oldTile,-1)) break;
+        }
+        assert(reload->MotorRoad(oldTile) && !(reload->TrafficAt(oldTile)&W::Curb));
+        legacy.tile=oldTile;legacy.direction={{lateral[1],-lateral[0]}};
+        const float oldFuel=legacy.fuel;
+        assert(reload->SaveGame(path,true));
+        reload.reset();
+        reload=W::LoadGame(path,nullptr,1280,720);
+        assert(reload);
+        const auto& aligned=reload->m_Cars.front();
+        assert((reload->TrafficAt(aligned.tile)&W::Curb) && aligned.direction==reload->LaneHeading(aligned.tile));
+        assert(std::abs(aligned.fuel-oldFuel)<.01f);
+        WriteOlderSave(path,57);
+        auto old=W::LoadGame(path,nullptr,1280,720);
+        assert(old && !old->Riding() && old->m_Cars.size()==w.m_Cars.size());
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: public cars "<<w.m_Cars.size()<<" seed "<<seed<<" trip "<<distance<<" m, exact address, fuel, stop, NPC reuse, v57/v58"<<std::endl;
+    }
+
     static void CheckResidentLounge(unsigned seed)
     {
         using Rest=PrototypeWorld::ResidentRest;
@@ -3626,7 +3968,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-57 ")==0);
+        assert(header.find("REASCEND-58 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         assert(loaded->m_Monitor.RecentChanges(town,48)==chronicle);
@@ -6142,6 +6484,14 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
         WorldExplorationTests::CheckInteriorLinks();return 0;
     }
+    if(argc>=3 && std::strcmp(argv[1],"--flow")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckTrafficFlow(std::stoul(argv[i]));
+        return 0;
+    }
+    if(argc>=3 && std::strcmp(argv[1],"--transit")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckTransit(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc>=3 && std::strcmp(argv[1],"--lounge")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckResidentLounge(std::stoul(argv[i]));
         return 0;
@@ -6293,7 +6643,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --lounge seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --lounge seeds... | --transit seeds... | --flow seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);

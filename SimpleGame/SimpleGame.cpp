@@ -646,6 +646,7 @@ COLORREF PlaceColor(PrototypeWorld::MapKind kind)
         case PrototypeWorld::Residence: return RGB(255,204,111);
         case PrototypeWorld::Neighbor: return RGB(207,174,255);
         case PrototypeWorld::WaterSource: return RGB(102,206,255);
+        case PrototypeWorld::Shuttle: return RGB(60,240,231);
         case PrototypeWorld::Survey: return RGB(129,235,189);
         default: return RGB(195,207,200);
     }
@@ -694,6 +695,9 @@ void DrawMiniMap(HDC dc)
             }
             POINT diamond[]={{x,y-7},{x+7,y},{x,y+7},{x-7,y}};
             Polygon(dc,diamond,4);
+        } else if(p.kind==PrototypeWorld::Shuttle) {
+            RoundRect(dc,x-7,y-4,x+8,y+5,5,5);
+            SetDCBrushColor(dc,RGB(18,60,69));Rectangle(dc,x-4,y-2,x+5,y+2);
         } else if(p.kind==PrototypeWorld::Residence || p.kind==PrototypeWorld::Neighbor) {
             POINT house[]={{x-6,y},{x,y-6},{x+6,y},{x+5,y+5},{x-5,y+5}};
             Polygon(dc,house,5);
@@ -755,11 +759,118 @@ void VitalsPanel(HDC dc,int width)
     HudLabel(dc,{18,389,width-12,415},L"매시간 자동 기록    /    증감은 가장 오래된 기록 기준입니다. 수분이나 포만이 바닥나면 체력이 줄어듭니다.",muted,g_LabelFont);
 }
 
-void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
+namespace {
+using MapImage=PrototypeWorld::StreetMap;
+RECT MapBounds(int width,bool transit)
+{
+    if(transit) return {14,103,width*55/100-4,368};
+    const int end=width/2-12,w=(std::min)(end-14,MapImage::Width);
+    const int x=14+(end-14-w)/2;
+    return {x,48,x+w,48+MapImage::Height};
+}
+
+// GDI and mouse input must sample the exact same texel, even at non-integral UI scales.
+int MapSample(int screen,int span,int resolution)
+{
+    return ((2*screen+1)*resolution)/(2*span);
+}
+int hoveredBuilding=-1;
+
+std::wstring MapHoverLabel(const MapImage& m,const wchar_t* fallback)
+{
+    if(hoveredBuilding<0) return fallback;
+    for(const auto& p:m.records) if(p.site==hoveredBuilding) return p.name+L"  ·  클릭해 핀 찍기";
+    return L"미확인 건물  ·  클릭해 핀 찍기";
+}
+
+void PaintMap(HDC dc,RECT area,const MapImage& m)
+{
+    POINT corners[]={{area.left,area.top},{area.right,area.bottom}};
+    LPtoDP(dc,corners,2);
+    const int w=corners[1].x-corners[0].x,h=corners[1].y-corners[0].y;
+    if(w<=0 || h<=0 || m.pixels.empty()) return;
+    static std::vector<unsigned> image;
+    static std::vector<int> columns;
+    image.resize(w*h);
+    if(int(columns.size())!=w) {
+        columns.resize(w);
+        for(int x=0;x<w;++x) columns[x]=MapSample(x,w,MapImage::Width);
+    }
+    for(int y=0;y<h;++y) {
+        const int base=MapSample(y,h,MapImage::Height)*MapImage::Width;
+        auto* dst=image.data()+y*w;
+        for(int x=0;x<w;++x) {
+            const int at=base+columns[x];
+            const unsigned fill=m.pixels[at];
+            dst[x]=hoveredBuilding>=0 && m.buildingAt[at]==hoveredBuilding ?
+                ((fill&0xfefefe)>>1)+0x497f73:fill;
+        }
+    }
+    BITMAPINFO info{};
+    auto& b=info.bmiHeader;
+    b.biSize=sizeof(b);b.biWidth=w;b.biHeight=-h;
+    b.biPlanes=1;b.biBitCount=32;b.biCompression=BI_RGB;
+    const int saved=SaveDC(dc);
+    SetMapMode(dc,MM_TEXT);
+    SetDIBitsToDevice(dc,corners[0].x,corners[0].y,w,h,0,0,0,h,image.data(),&info,DIB_RGB_COLORS);
+    RestoreDC(dc,saved);
+}
+
+struct MapTransform {
+    RECT bounds{};
+    int logicalWidth=0,logicalHeight=0;
+    RECT client{};
+    explicit MapTransform(HWND window) {
+        GetClientRect(window,&client);
+        logicalWidth=(std::max)(1,int(std::lround(client.right/g_UiScale)));
+        logicalHeight=(std::max)(1,int(std::lround(client.bottom/g_UiScale)));
+        bounds=MapBounds(logicalWidth,g_World->TransitOpen());
+        bounds.left=MulDiv(bounds.left,client.right,logicalWidth);
+        bounds.right=MulDiv(bounds.right,client.right,logicalWidth);
+        bounds.top=MulDiv(bounds.top,client.bottom,logicalHeight);
+        bounds.bottom=MulDiv(bounds.bottom,client.bottom,logicalHeight);
+    }
+    int width() const {return bounds.right-bounds.left;}
+    int height() const {return bounds.bottom-bounds.top;}
+    POINT sample(POINT p) const {
+        return {MapSample(p.x-bounds.left,width(),MapImage::Width),
+                MapSample(p.y-bounds.top,height(),MapImage::Height)};
+    }
+    POINT logical(POINT p) const {
+        return {MapSample(p.x,client.right,logicalWidth),MapSample(p.y,client.bottom,logicalHeight)};
+    }
+};
+void MapHover(HWND window,int site)
+{
+    if(hoveredBuilding==site) return;
+    hoveredBuilding=site;
+    if(site>=0) {
+        TRACKMOUSEEVENT leave{sizeof(leave),TME_LEAVE,window,0};
+        TrackMouseEvent(&leave);
+    }
+    InvalidateRect(window,nullptr,FALSE);
+}
+
+void MapHoverAt(HWND window,const MapTransform& view,POINT p)
+{
+    const auto& m=g_World->MapView();
+    if(!PtInRect(&view.bounds,p) || m.buildingAt.empty()) {MapHover(window,-1);return;}
+    const auto sample=view.sample(p);
+    MapHover(window,m.buildingAt[sample.y*MapImage::Width+sample.x]);
+}
+
+void SelectMapPixel(POINT pixel)
+{
+    g_World->SelectMapPoint((pixel.x+.5f)/MapImage::Width,(pixel.y+.5f)/MapImage::Height);
+}
+}
+
+void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr,const POINT* pixel=nullptr)
 {
     using Map=PrototypeWorld::StreetMap;
     const auto& m=g_World->MapView();
-    const int x=width/2-12,top=48;
+    const auto mapArea=MapBounds(width,false);
+    const int x=width/2-12,top=mapArea.top,left=mapArea.left,size=mapArea.right-left;
     const auto button=[&](RECT r,const wchar_t* name) {
         if(dc) DrawActionButton(dc,r,name);
         return hit && PtInRect(&r,*hit);
@@ -774,18 +885,15 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         DrawTextW(dc,s.c_str(),-1,&r,align|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
     };
     const COLORREF green=RGB(139,235,208),muted=RGB(170,198,198),gold=RGB(250,201,122);
-    const int size=(std::min)(x-14,Map::Width),left=14+(x-14-size)/2;
+    if(button({left,378,left+91,413},L"내 위치")) {g_World->CenterMap();return;}
+    const auto player=g_World->GetFrameProfilePositions();
+    const float px=player[0]-m.x,py=player[1]-m.y;
+    const int cx=left+size/2+int(std::lround((px-py)*m.tileScale*size/Map::Width));
+    const int cy=top+Map::Height/2-int(std::lround((px+py)*m.tileScale));
     if(dc) {
-        label({14,7,width-260,41},L"생활권 지도    /    목적지를 선택하세요",green,g_TitleFont);
-        BITMAPINFO info{};
-        auto& h=info.bmiHeader;
-        h.biSize=sizeof(h);h.biWidth=Map::Width;h.biHeight=-Map::Height;
-        h.biPlanes=1;h.biBitCount=32;h.biCompression=BI_RGB;
-        StretchDIBits(dc,left,top,size,Map::Height,0,0,Map::Width,Map::Height,m.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
-        const wchar_t* keys[]={L"내 집",L"주민",L"급수",L"조사"};
-        const PrototypeWorld::MapKind kinds[]={PrototypeWorld::Residence,PrototypeWorld::Neighbor,PrototypeWorld::WaterSource,PrototypeWorld::Survey};
-        for(int i=0;i<4;++i)
-            label({left+i*size/4,377,left+(i+1)*size/4,416},keys[i],PlaceColor(kinds[i]),g_LabelFont,DT_CENTER);
+        label({14,7,width-260,41},MapHoverLabel(m,L"생활권 지도    /    건물에 핀 찍기"),green,g_TitleFont);
+        PaintMap(dc,mapArea,m);
+        label({left+98,378,left+size,413},L"드래그 이동   ·   휠 확대/축소",muted,g_LabelFont,DT_CENTER);
         label({x+14,377,width-230,416},std::to_wstring(m.first/Map::Rows+1)+L" / "+
             std::to_wstring((m.places.size()+Map::Rows-1)/Map::Rows),muted,g_DetailFont);
     }
@@ -795,25 +903,36 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         const float dx=p.x-m.x,dy=p.y-m.y;
         int u=left+size/2+int(std::lround((dx-dy)*m.tileScale*size/Map::Width));
         int v=top+Map::Height/2-int(std::lround((dx+dy)*m.tileScale));
-        const int cx=left+size/2,cy=top+Map::Height/2;
-        // Keep numbers legible when several entrances share a street corner.
+        // Keep a dragged-off marker out of the list and the rest of the HUD.
+        const bool inView=PtInRect(&mapArea,POINT{u,v})!=FALSE;
         RECT tag={u-12,v-12,u+12,v+12};
-        for(int attempt=0;attempt<48;++attempt) {
+        bool placed=false;
+        for(int attempt=0;inView && attempt<48;++attempt) {
             const int ring=1+attempt/8;
             const float angle=.78539816f*(attempt%8);
             bool busy=std::abs(tag.left+12-cx)<25 && std::abs(tag.top+12-cy)<25;
             for(int j=0;j<row;++j)
                 busy|=std::abs(tags[j].left-tag.left)<25 && std::abs(tags[j].top-tag.top)<25;
-            if(!busy && tag.left>=left && tag.right<=left+size && tag.top>=top && tag.bottom<=top+Map::Height) break;
+            if(!busy && tag.left>=left && tag.right<=left+size && tag.top>=top && tag.bottom<=top+Map::Height) {
+                // Leave selectable roofs exposed, including those next to a numbered stop.
+                for(int ty=tag.top;ty<tag.bottom && !busy;++ty) {
+                    const int base=(ty-top)*Map::Width;
+                    for(int tx=tag.left;tx<tag.right;++tx) {
+                        if(m.buildingAt[base+MapSample(tx-left,size,Map::Width)]>=0) {busy=true;break;}
+                    }
+                }
+                if(!busy) {placed=true;break;}
+            }
             const int a=u+int(std::lround(cosf(angle)*ring*28.f)),b=v+int(std::lround(sinf(angle)*ring*28.f));
             tag={a-12,b-12,a+12,b+12};
         }
+        if(!placed) tag={};
         tags[row]=tag;
         const int y=top+row*54;
         RECT entry={x+14,y,width-14,y+50};
         if(hit && (PtInRect(&entry,*hit) || PtInRect(&tag,*hit))) {g_World->SelectMapPlace(row);return;}
         if(!dc) continue;
-        if(tag.left+12!=u || tag.top+12!=v) {
+        if(placed && (tag.left+12!=u || tag.top+12!=v)) {
             const auto old=SelectObject(dc,GetStockObject(DC_PEN));SetDCPenColor(dc,green);
             MoveToEx(dc,u,v,nullptr);LineTo(dc,tag.left+12,tag.top+12);SelectObject(dc,old);
         }
@@ -824,15 +943,21 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit=nullptr)
         label({x+60,y+25,width-24,y+48},p.address,muted,g_LabelFont);
         label({width-108,y+1,width-24,y+25},std::to_wstring(int(std::ceil(p.metres)))+L" m",green,g_DetailFont,DT_RIGHT);
     }
+    if(pixel) SelectMapPixel(*pixel);
     if(!dc) return;
     for(int j=0;j<Map::Rows && j+m.first<int(m.places.size());++j) {
+        if(IsRectEmpty(&tags[j])) continue;
         const auto ink=PlaceColor(m.places[m.first+j].kind);
         SetDCBrushColor(dc,ink);
         FillRect(dc,&tags[j],(HBRUSH)GetStockObject(DC_BRUSH));
         label(tags[j],std::to_wstring(j+1),RGB(15,29,36),g_TitleFont,DT_CENTER);
     }
-    const int cx=left+size/2,cy=top+Map::Height/2;
-    label({cx-14,cy-15,cx+14,cy+15},L"◆",gold,g_TitleFont,DT_CENTER);
+    if(PtInRect(&mapArea,POINT{cx,cy})) {
+        const int saved=SaveDC(dc);
+        IntersectClipRect(dc,mapArea.left,mapArea.top,mapArea.right,mapArea.bottom);
+        label({cx-14,cy-15,cx+14,cy+15},L"◆",gold,g_TitleFont,DT_CENTER);
+        RestoreDC(dc,saved);
+    }
 }
 
 void ResidentPanel(HDC dc,int width,const POINT* hit=nullptr)
@@ -1062,12 +1187,196 @@ void DrawBagPanel(HDC dc,int width)
 }
 
 #include "SessionPanel.h"
+
+namespace {
+HWND addressEdit=nullptr;
+bool addressChanged=false;
+constexpr COLORREF AddressBackground=RGB(34,56,63);
+WNDPROC oldAddressProc=nullptr;
+
+void LookupAddress()
+{
+    if(!addressEdit || !g_World || !g_World->TransitOpen()) return;
+    wchar_t text[100]{};
+    GetWindowTextW(addressEdit,text,ARRAYSIZE(text));
+    g_World->SearchTransit(text);
+    addressChanged=false;
+    SetFocus(GetParent(g_DialogueWindow));
+    InvalidateRect(g_DialogueWindow,nullptr,FALSE);
+}
+
+LRESULT CALLBACK AddressProc(HWND window,UINT message,WPARAM key,LPARAM data)
+{
+    if(message==WM_KEYDOWN && (key==VK_RETURN || key==VK_ESCAPE)) {
+        if(key==VK_RETURN) LookupAddress();
+        else {SetFocus(GetParent(g_DialogueWindow));if(g_World) g_World->DismissDialogue();}
+        return 0;
+    }
+    if(message==WM_CHAR && (key==VK_RETURN || key==VK_ESCAPE)) return 0;
+    return CallWindowProcW(oldAddressProc,window,message,key,data);
+}
+
+void SyncAddressEdit()
+{
+    if(!g_World || !g_World->TransitOpen() || g_World->MapView().choosing || Session::paused()) {
+        addressChanged=false;
+        if(addressEdit) {
+            if(GetFocus()==addressEdit) SetFocus(GetParent(g_DialogueWindow));
+            DestroyWindow(addressEdit);addressEdit=nullptr;
+        }
+        return;
+    }
+    if(!addressEdit) {
+        addressEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,
+            0,0,1,1,g_DialogueWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!addressEdit) return;
+        addressChanged=false;
+        oldAddressProc=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(addressEdit,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(AddressProc)));
+        SendMessageW(addressEdit,EM_SETLIMITTEXT,96,0);
+        SendMessageW(addressEdit,WM_SETFONT,reinterpret_cast<WPARAM>(g_DetailFont),TRUE);
+        SendMessageW(addressEdit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(8,8));
+        SendMessageW(addressEdit,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"도로명과 건물 번호 또는 기록한 장소 이름"));
+    }
+    RECT r{};GetClientRect(g_DialogueWindow,&r);
+    auto px=[](int v){return int(std::lround(v*g_UiScale));};
+    SetWindowPos(addressEdit,HWND_TOP,px(102),px(60),r.right-px(324),px(24),SWP_NOACTIVATE);
+}
+
+void TransitPanel(HDC dc,int width,const POINT* hit=nullptr)
+{
+    const auto& m=g_World->MapView();
+    const auto& trip=g_World->TransitPlan();
+    const int split=width*55/100;
+    const auto paper=RGB(235,231,209),mint=RGB(135,233,205),muted=RGB(168,193,201),gold=RGB(252,200,117);
+    auto label=[&](RECT r,const std::wstring& s,COLORREF ink,HFONT font,UINT align=DT_LEFT) {
+        if(dc) HudLabel(dc,r,s,ink,font,align);
+    };
+    auto button=[&](RECT r,const wchar_t* s,bool active=false) {
+        if(dc) {SelectObject(dc,g_LabelFont);DrawActionButton(dc,r,s,active);}
+        return hit && PtInRect(&r,*hit);
+    };
+    label({16,5,width-268,43},L"공공 자율주행차",paper,g_TitleFont);
+    if(m.choosing) label({193,6,width-272,42},L"드래그 이동   ·   휠 확대/축소",muted,g_LabelFont);
+    using Zoom=PrototypeWorld::MapZoom;
+    if(button({width-264,9,width-134,40},m.choosing?L"기록 · 검색":L"건물 지도")) {
+        if(m.choosing) g_World->SearchTransit(L"");
+        else g_World->ShowTransitMap(Zoom::Fit);
+        return;
+    }
+    if(button({width-124,9,width-14,40},L"내리기 Esc")) {g_World->DismissDialogue();return;}
+    if(m.choosing) {
+        label({16,50,split,77},MapHoverLabel(m,L"건물을 클릭해 핀을 찍으세요"),hoveredBuilding>=0?mint:paper,g_DetailFont);
+        const int step=(split-20)/4;
+        const wchar_t* types[]={L"미확인",L"기록됨",L"내 집",L"목적지"};
+        const COLORREF colors[]={RGB(148,168,175),RGB(227,217,184),mint,gold};
+        for(int k=0;k<4;++k) {
+            const int left=16+step*k;
+            if(dc) {
+                RECT chip{left,83,left+10,93};
+                SetDCBrushColor(dc,colors[k]);
+                FillRect(dc,&chip,(HBRUSH)GetStockObject(DC_BRUSH));
+            }
+            label({left+16,76,left+step,99},types[k],muted,g_LabelFont);
+        }
+        if(!trip.destination.name.empty() && button({width-116,54,width-14,89},L"핀 해제")) {
+            g_World->ClearTransitPin();return;
+        }
+    } else {
+        label({16,53,98,90},L"주소",mint,g_LabelFont);
+        if(dc) {
+            RECT field{96,53,width-215,90};
+            SetDCBrushColor(dc,AddressBackground);
+            FillRect(dc,&field,(HBRUSH)GetStockObject(DC_BRUSH));
+            field.top=field.bottom-2;
+            SetDCBrushColor(dc,mint);
+            FillRect(dc,&field,(HBRUSH)GetStockObject(DC_BRUSH));
+        }
+        if(button({width-207,53,width-124,90},L"검색",true)) {LookupAddress();return;}
+        if(button({width-117,53,width-14,90},L"기록 목록")) {
+            if(addressEdit) SetWindowTextW(addressEdit,L"");
+            addressChanged=false;
+            g_World->SearchTransit(L"");return;
+        }
+    }
+    const int rows=PrototypeWorld::StreetMap::Rows;
+    const int x=split+17;
+    if(m.choosing) {
+        const auto area=MapBounds(width,true);
+        const int w=area.right-area.left;
+        if(dc) PaintMap(dc,area,m);
+        const int part=w/4;
+        if(button({14,378,10+part,411},L"내 위치")) {g_World->ShowTransitMap(Zoom::Nearby);return;}
+        if(button({14+part,378,10+2*part,411},L"전체")) {g_World->ShowTransitMap(Zoom::World);return;}
+        if(button({14+2*part,378,10+3*part,411},L"축소")) {g_World->ShowTransitMap(Zoom::Out);return;}
+        if(button({14+3*part,378,14+w,411},L"확대")) {g_World->ShowTransitMap(Zoom::In);return;}
+        if(trip.destination.name.empty()) {
+            label({x,224,width-14,254},L"건물 핀은 출입구로 안내합니다",mint,g_LabelFont);
+            label({x,256,width-14,282},L"청록  주행 경로    흰색  하차",gold,g_LabelFont);
+        }
+    } else {
+        for(int i=0;i<rows && m.first+i<int(m.places.size());++i) {
+            const auto& p=m.places[m.first+i];
+            const int y=103+45*i;
+            RECT row{14,y,split-4,y+42};
+            if(hit && PtInRect(&row,*hit)) {g_World->SelectTransit(i);return;}
+            if(!dc) continue;
+            const bool selected=!trip.destination.name.empty() && p.x==trip.destination.x && p.y==trip.destination.y;
+            SetDCBrushColor(dc,selected?RGB(34,75,71):RGB(26,42,49));
+            FillRect(dc,&row,(HBRUSH)GetStockObject(DC_BRUSH));
+            label({17,y,49,y+42},std::to_wstring(i+1),mint,g_DetailFont,DT_CENTER);
+            label({52,y,split-90,y+22},p.name,selected?mint:paper,g_LabelFont);
+            label({split-90,y,split-13,y+22},std::to_wstring(int(p.metres))+L" m",muted,g_LabelFont,DT_RIGHT);
+            label({52,y+20,split-12,y+42},p.address,muted,g_LabelFont);
+        }
+        if(button({14,379,85,411},L"이전")) {g_World->ChangeMapPage(-1);return;}
+        if(button({split-76,379,split-4,411},L"다음")) {g_World->ChangeMapPage(1);return;}
+        const auto pages=std::to_wstring(m.places.empty()?0:1+m.first/rows)+L" / "+std::to_wstring((m.places.size()+rows-1)/rows);
+        label({85,379,split-76,411},pages,muted,g_LabelFont,DT_CENTER);
+    }
+    label({x,102,width-115,131},L"주행 가능  "+std::to_wstring(g_World->TransitRange())+L" m",mint,g_DetailFont);
+    label({x,130,width-117,155},L"배낭 연료  "+std::to_wstring(g_World->FuelInBag())+L"개",muted,g_LabelFont);
+    if(button({width-116,106,width-14,150},L"1개 주유")) {g_World->RefuelTransit();return;}
+    label({x,155,width-14,182},L"연료 1개당 4 km  ·  공용 연료통",muted,g_LabelFont);
+    label({x,192,width-14,218},trip.destination.name.empty()?L"목적지를 선택하세요":trip.destination.name,paper,g_DetailFont);
+    label({x,220,width-14,247},trip.destination.address,muted,g_LabelFont);
+    if(trip.metres>0) {
+        label({x,255,width-14,283},L"차량  "+std::to_wstring(trip.metres)+L" m    도보  "+std::to_wstring(trip.walk)+L" m",mint,g_DetailFont);
+    }
+    if(dc && !trip.notice.empty()) {
+        RECT note{x,286,width-14,350};
+        SetTextColor(dc,gold);SelectObject(dc,g_LabelFont);
+        DrawTextW(dc,trip.notice.c_str(),-1,&note,DT_WORDBREAK|DT_NOPREFIX);
+    } else if(m.choosing && trip.metres>0) {
+        label({x,288,width-14,318},trip.destination.site>=0?L"흰 점에서 하차 후 입구까지 도보":L"흰 점에서 하차 후 목적지까지 도보",muted,g_LabelFont);
+        label({x,318,width-14,346},L"E  주행 중 정차 요청",muted,g_LabelFont);
+    } else label({x,288,width-14,326},L"E  가까운 도로변에 정차 요청",muted,g_LabelFont);
+    if(button({x,361,width-14,411},addressChanged?L"주소 검색":L"자율주행 출발",addressChanged || trip.ready)) {
+        if(addressChanged) LookupAddress();
+        else if(trip.ready) g_World->DepartTransit();
+    }
+}
+}
+
 LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	if(message==WM_ERASEBKGND) return 1;
     const bool actionMenu=window==g_ActionWindow;
     const bool equipment=window==g_EquipmentWindow;
     const bool dialogue=window==g_DialogueWindow;
+    if(dialogue && addressEdit && reinterpret_cast<HWND>(lParam)==addressEdit) {
+        if(message==WM_CTLCOLOREDIT) {
+            HDC edit=reinterpret_cast<HDC>(wParam);
+            SetTextColor(edit,RGB(230,242,238));
+            SetBkColor(edit,AddressBackground);
+            SetDCBrushColor(edit,AddressBackground);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
+        if(message==WM_COMMAND && HIWORD(wParam)==EN_CHANGE) {
+            addressChanged=true;
+            InvalidateRect(window,nullptr,FALSE);
+            return 0;
+        }
+    }
     if(Session::paused() && message!=WM_PAINT) {
         if(message==WM_NCHITTEST) return HTCLIENT;
         if(message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
@@ -1162,10 +1471,20 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         auto cell=BagCell(drag.slot,width);
         if(!PtInRect(&cell,point)) return 0;
     }
+    if(g_World && g_World->TransitOpen() && dialogue && message==WM_SIZE) SyncAddressEdit();
+    if(g_World && g_World->Riding() && message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) return 0;
     if(clickable && message==WM_LBUTTONUP) {
         RECT area;GetClientRect(window,&area);
         POINT point={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
         const int width=int(std::lround(area.right/g_UiScale));
+        if(g_World && g_World->TransitOpen()) {
+            if(dialogue) {
+                TransitPanel(nullptr,width,&point);
+                SyncAddressEdit();
+                InvalidateRect(window,nullptr,FALSE);
+            }
+            return 0;
+        }
         if(actionMenu) {ClickActionMenu(width,point);return 0;}
         if(window==g_GuideWindow) {g_ShowGuide=false;return 0;}
         if(window==g_StatusWindow || window==g_MiniWindow) {
@@ -1308,7 +1627,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             }
 		}
 		else if(actionMenu) DrawActionMenu(dc,logicalWidth);
-		else if(dialogue && g_World && g_World->MapOpen()) StreetMapPanel(dc,logicalWidth);
+		else if(dialogue && g_World && g_World->TransitOpen()) TransitPanel(dc,logicalWidth);
+        else if(dialogue && g_World && g_World->MapOpen()) StreetMapPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->VitalsOpen()) VitalsPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->ResidentMenuOpen()) ResidentPanel(dc,logicalWidth);
         else if(bag && g_World->StorageOpen()) StoragePanel(dc,logicalWidth);
@@ -1404,7 +1724,7 @@ void UpdateHudWindows()
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
 	const auto& equipment=g_World->GetEquipmentText();
     static const std::wstring noAction;
-    const auto action=g_Renderer && g_Renderer->NearLootItem()>=0?noAction:ControlHint(g_World->RenderedPrompt());
+    const auto action=!g_World->Riding() && g_Renderer && g_Renderer->NearLootItem()>=0?noAction:ControlHint(g_World->RenderedPrompt());
     if(equipment!=g_EquipmentText || action!=g_NearbyAction) {
         const int previous=EquipmentHeight(g_UiScale);
         g_EquipmentText=equipment;
@@ -1430,6 +1750,10 @@ void SetDialogueVisibility(bool visible)
 
 void UpdateDialogueWindow()
 {
+    if(!g_World || !g_World->MapCanvasOpen() || Session::paused()) {
+        hoveredBuilding=-1;
+    }
+    if(addressEdit && (!g_World || !g_World->TransitOpen() || Session::paused())) SyncAddressEdit();
     if(Session::paused()) return;
 	if (g_DialogueWindow == nullptr || g_World == nullptr) return;
 	const auto dialogue=ControlHint(g_World->GetDialogueText());
@@ -1455,6 +1779,7 @@ void UpdateDialogueWindow()
 		SetWindowPos(g_DialogueWindow,nullptr,panel.x,panel.y,panel.width,panel.height,SWP_NOZORDER|SWP_NOACTIVATE);
 	}
 	if(!wasVisible) SetDialogueVisibility(true);
+    if(g_World->TransitOpen()) SyncAddressEdit();
 	InvalidateRect(g_DialogueWindow, nullptr, FALSE);
 }
 
@@ -1473,7 +1798,19 @@ void RunGameShortcut(int key, int mods)
     if(!g_World) return;
     if(key==GLFW_KEY_EQUAL || key==GLFW_KEY_KP_ADD) {ChangeViewZoom(1);return;}
     if(key==GLFW_KEY_MINUS || key==GLFW_KEY_KP_SUBTRACT) {ChangeViewZoom(-1);return;}
+    if(g_World->TransitOpen()) {
+        if(key==GLFW_KEY_ESCAPE || key==GLFW_KEY_E) g_World->DismissDialogue();
+        else if(key==GLFW_KEY_M) g_World->ShowTransitMap(PrototypeWorld::MapZoom::Fit);
+        else if(key==GLFW_KEY_ENTER) {
+            if(addressChanged) LookupAddress();
+            else g_World->DepartTransit();
+        }
+        else if(key>=GLFW_KEY_1 && key<=GLFW_KEY_6) g_World->SelectTransit(key-GLFW_KEY_1);
+        else if(key==GLFW_KEY_LEFT || key==GLFW_KEY_RIGHT) g_World->ChangeMapPage(key==GLFW_KEY_LEFT?-1:1);
+        return;
+    }
     if(key==GLFW_KEY_E && !(mods&GLFW_MOD_SHIFT)) {g_World->ContextAction();return;}
+    if(g_World->Riding() && key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if(key==GLFW_KEY_N) {Session::Request(Session::Op::Restart);return;}
     if(key==GLFW_KEY_ESCAPE && g_World->GetDialogueText().empty() && !g_World->CraftInProgress()) {
         Session::Change(Session::View::Menu);return;
@@ -1620,6 +1957,7 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
 {
     if(action!=GLFW_PRESS) return;
     if(Session::paused()) {Session::Key(key);return;}
+    if(g_World && (g_World->TransitOpen() || g_World->Riding())) {RunGameShortcut(key,mods);return;}
     for(int i=0;!Session::simple && i<6;++i) if(key==Session::extras[Session::bindings[i]]) {
         key=Session::commands[i];mods=i==4?GLFW_MOD_CONTROL:0;break;
     }
@@ -1694,7 +2032,7 @@ bool WorldPointer(GLFWwindow* window,double& u,double& v)
 
 void MouseInput(GLFWwindow* window, int button, int action, int mods)
 {
-    if(Session::paused() || action!=GLFW_RELEASE || !g_World) return;
+    if(Session::paused() || action!=GLFW_RELEASE || !g_World || g_World->Riding() || g_World->TransitOpen()) return;
     if(button==GLFW_MOUSE_BUTTON_RIGHT) {SetActionMenu(!g_ActionMenuOpen);return;}
     if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
     if(g_ActionMenuOpen) SetActionMenu(false);
