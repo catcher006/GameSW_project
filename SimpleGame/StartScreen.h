@@ -10,6 +10,15 @@ namespace StartScreen {
 enum class Choice { Waiting, NewGame, Resume, Exit };
 struct Menu {
     bool saved=false, intro=false, failed=false;
+    bool manual=false, rested=false, useRest=false;
+    void setSlots(bool hasManual,bool hasRest) {
+        manual=hasManual;rested=hasRest;saved=manual || rested;
+        selected=saved?1:0;
+    }
+    void resumeSlot(bool rest) {
+        if(choice!=Choice::Waiting || intro || !(rest?rested:manual)) return;
+        useRest=rest;choice=Choice::Resume;
+    }
     int selected=0;
     Choice choice=Choice::Waiting;
 
@@ -31,7 +40,10 @@ struct Menu {
             else back();
         } else if(row==0) {
             intro=true;selected=0;
-        } else choice=row==1?Choice::Resume:Choice::Exit;
+        } else {
+            useRest=row==1 && !manual && rested;
+            choice=row==1?Choice::Resume:Choice::Exit;
+        }
     }
     void loadFailed() {
         choice=Choice::Waiting;failed=true;selected=0;
@@ -107,13 +119,13 @@ inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork,const
         text(L"한때 이 도시의 기계들은 밤낮없이 돌아갔다.",17,line(119,30),paper);
         text(L"지금도 건물은 남아 있지만 전기는 끊겼다.",17,line(150,30),paper);
         text(L"당신은 이곳에서 살아가는 주민이다.",17,line(181,30),paper);
-        text(L"먼저 식수를 구하고 이웃에게 말을 걸어 보자.",16,line(235,27),mint);
-        text(L"시설에 남은 기록에서 수리 방법을 찾을 수 있다.",16,line(262,27),muted);
+        text(L"집 안 선반에서 물병을 챙기고 E로 현관을 열자.",16,line(235,27),mint);
+        text(L"공방에서 수리법을 배워 마을의 물을 되찾자.",16,line(262,27),muted);
     } else {
         text(L"다시, 도시로",36,line(48,61),paper,true);
         text(L"폐허를 탐험하고 이웃과 함께 기술을 되찾으세요.",16,line(111,31),muted);
     }
-    const wchar_t* home[]={L"새 게임",L"이어하기",L"종료"};
+    const wchar_t* home[]={L"새 게임",m.rested && !m.manual?L"수면 저장 이어하기":L"이어하기",L"종료"};
     const wchar_t* story[]={L"탐험 시작",L"돌아가기"};
     for(int i=0;i<(m.intro?2:3);++i) {
         auto r=l.button(m.intro,i);
@@ -128,6 +140,8 @@ inline void paint(HDC dc,const Layout& l,const Menu& m,HudArtwork& artwork,const
     }
     if(m.failed && !m.intro)
         text(L"저장 기록을 읽지 못했습니다. 원본은 유지됩니다.",16,line(376,32),RGB(255,178,134));
+    else if(!m.intro && m.rested)
+        text(m.manual?L"F9  직접 저장     Shift+F9  수면 저장":L"Shift+F9  마지막 기상 시점부터 계속",16,line(376,32),mint);
     if(audioLabel) text(audioLabel,15,line(407,29),muted);
     text(m.intro?L"Enter  시작     Esc  돌아가기":L"↑ ↓  선택     Enter  확인     마우스 클릭",15,line(447,32),muted);
     RestoreDC(dc,state);

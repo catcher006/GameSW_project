@@ -259,7 +259,7 @@ void Renderer::InitializeUniforms()
 	glUniform2f(location("u_RiverBounds"), WorldContent::kRiverMinX, WorldContent::kRiverMaxX);
 	m_SceneUniforms = {
 		location("u_TerrainCamera"), location("u_TerrainHalfHeight"), location("u_TerrainProjection"), location("u_UseIsolatedGround"),
-		location("u_WorldSun"), location("u_WorldSunStrength"), location("u_WaterAmbient"), location("u_WaterSunColor"),
+		location("u_WorldSun"), location("u_WorldSunStrength"), location("u_WaterAmbient"), location("u_WaterSunColor"), location("u_Rain"),
 		location("u_Viewport"), location("u_SurfaceTime"), location("u_LandCoverMapping"),
 		location("u_HasLandLight"), location("u_LandLightMapping"),
 		location("u_PlayerNextFrame"), location("u_PlayerFrameBlend"),
@@ -267,6 +267,13 @@ void Renderer::InitializeUniforms()
 	};
 	glUseProgram(m_PostProcessShader);
 	glUniform1i(glGetUniformLocation(m_PostProcessShader, "u_Scene"), 0);
+    glUniform1i(glGetUniformLocation(m_PostProcessShader,"u_Targets"),1);
+    m_BeamLimitsLocation=glGetUniformLocation(m_PostProcessShader,"u_BeamLimits[0]");
+    m_BeamLocation=glGetUniformLocation(m_PostProcessShader,"u_Beam");
+    m_PointerLocation=glGetUniformLocation(m_PostProcessShader,"u_Pointer");
+    m_LootHintLocation=glGetUniformLocation(m_PostProcessShader,"u_LootHint");
+    glUniform1i(glGetUniformLocation(m_PostProcessShader,"u_LootAtlas"),2);
+    m_BatchPickLocation=location("u_Pick");
 	glUseProgram(previousProgram);
 }
 
@@ -333,7 +340,6 @@ bool Renderer::LoadPhotoAssets()
         {36,L"nature-trees-future-ruin.png",true},
         {50,L"terrain-built-photoreal-v4.png",false},
         {51,L"terrain-natural-photoreal-v4.png",false},
-        {ItemArt::Layer,ItemArt::Filename,false},
     };
     wchar_t modulePath[MAX_PATH]={};
     GetModuleFileNameW(nullptr,modulePath,MAX_PATH);
@@ -607,6 +613,15 @@ bool Renderer::LoadPhotoAssets()
     return loaded;
 }
 
+void Renderer::ResizePickTexture()
+{
+    m_PickOwner=nullptr;
+    glBindTexture(GL_TEXTURE_2D,m_PickTexture);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_R16UI,m_WindowSizeX,m_WindowSizeY,0,GL_RED_INTEGER,GL_UNSIGNED_SHORT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+}
+
 bool Renderer::CreateFrameBuffer()
 {
 	glGenFramebuffers(1, &m_SceneFrameBuffer);
@@ -620,6 +635,12 @@ bool Renderer::CreateFrameBuffer()
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_SceneTexture, 0);
+    // One extra 16-bit output shares the real visibility, animation and depth pass.
+    glGenTextures(1,&m_PickTexture);
+    ResizePickTexture();
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,m_PickTexture,0);
+    const GLenum outputs[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+    glDrawBuffers(2,outputs);
 
 	glGenRenderbuffers(1, &m_DepthBuffer);
 	glBindRenderbuffer(GL_RENDERBUFFER, m_DepthBuffer);
@@ -674,6 +695,8 @@ void Renderer::DeleteGraphicsResources()
 	if (m_SceneTexture != 0) glDeleteTextures(1, &m_SceneTexture);
 
 	if (m_SceneFrameBuffer != 0) glDeleteFramebuffers(1, &m_SceneFrameBuffer);
+    if(m_PickTexture) glDeleteTextures(1,&m_PickTexture);
+    if(m_LootAtlas) glDeleteTextures(1,&m_LootAtlas);
 	if (m_SceneVao != 0) glDeleteVertexArrays(1, &m_SceneVao);
 	if (m_FullscreenVao != 0) glDeleteVertexArrays(1, &m_FullscreenVao);
 
@@ -708,6 +731,7 @@ void Renderer::Resize(int width,int height)
     m_BatchUsesSceneTextures=m_BatchUsesPlayerFrames=false;
     glBindTexture(GL_TEXTURE_2D,m_SceneTexture);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);
+    ResizePickTexture();
     glBindRenderbuffer(GL_RENDERBUFFER,m_DepthBuffer);
     glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,width,height);
     glBindRenderbuffer(GL_RENDERBUFFER,0);
@@ -757,7 +781,7 @@ void Renderer::UpdateLandLightBounds(float originX,float originY) {
     m_LandLightBounds[3]=1.f/field.extentY;
 }
 void Renderer::DrawWorldBackground(const Background::RenderMesh* changedMesh,const CameraProjection::Camera& camera,float hour,
-    bool surfaceReflections) {
+    bool surfaceReflections,DayLighting::Weather weather) {
     if(changedMesh) UploadWorldBackground(*changedMesh,0.f,0.f);
     else FlushBatch();
     if(!m_WorldBackground) return;
@@ -770,7 +794,7 @@ void Renderer::DrawWorldBackground(const Background::RenderMesh* changedMesh,con
     if(m_BackgroundGpuQueries) glQueryCounter(m_BackgroundGpuQueries[0],GL_TIMESTAMP);
     auto viewCamera=camera;
     viewCamera.zoom*=m_ViewZoom;
-    m_WorldBackground->RenderToTexture(viewCamera,DayLighting::At(hour),options);
+    m_WorldBackground->RenderToTexture(viewCamera,DayLighting::WithWeather(hour,weather),options);
     if(m_BackgroundGpuQueries) glQueryCounter(m_BackgroundGpuQueries[1],GL_TIMESTAMP);
     // This renderer owns the complete frame. Only the draw state used by its
     // following 2D batch needs restoration, while the standalone module Render
@@ -791,6 +815,7 @@ void Renderer::SetWorldLight(const DayLighting::State& state) {
     m_WorldTint={brightness*(.8f+.2f*state.sunColor.x),brightness*(.8f+.2f*state.sunColor.y),brightness*(.8f+.2f*state.sunColor.z)};
     m_WorldSun=CameraProjection::Unit(state.direction);m_WorldSunStrength=state.strength;m_WorldShadows=true;
     m_WaterAmbient=state.ambient;
+    m_Rain=state.rain;
     m_WaterSunColor=state.sunColor;
 }
 
@@ -803,8 +828,162 @@ void Renderer::SetWorldLayout(WorldContent::LayoutVersion version)
     glUniform2f(glGetUniformLocation(m_SolidShader,"u_Coast"),WorldContent::CoastWest(version),WorldContent::CoastSouth(version));
 }
 
+void Renderer::BeginPicking(const void* owner,int site,int floor,bool canPickBackpack)
+{
+    m_PickOwner=owner;
+    m_PickSite=site;
+    m_PickFloor=floor;
+    m_CanPickBackpack=canPickBackpack;
+}
+
+unsigned Renderer::RegisterPick(PickKind kind,int index,bool inReach)
+{
+    // Zero belongs to scenery. 32767 is reserved for the ground backpack.
+    if(!m_PickOwner || m_PickTargets.size()>=32766) return 0;
+    m_PickTargets.push_back({kind,index});
+    return unsigned(m_PickTargets.size())|(inReach?0x8000u:0u);
+}
+
+void Renderer::TagLoot(unsigned pick,int item,float distance,float x,float y)
+{
+    const unsigned id=pick&32767u;
+    if(!id || id>m_PickTargets.size() || item<0 || item>ItemArt::Count) return;
+    if(m_LootRows.size()<=id) m_LootRows.resize(id+1);
+    m_LootRows[id]=static_cast<unsigned char>(item+1);
+    if((pick&32768u) && (!m_ClosePick || distance<m_CloseDistance)) {
+        m_CloseItem=item;m_ClosePick=id;m_CloseDistance=distance;
+        m_CloseX=m_WindowSizeX*.5f+x*m_ViewZoom;
+        m_CloseY=m_WindowSizeY*.5f+y*m_ViewZoom;
+    }
+}
+
+Renderer::Pick Renderer::FocusedLoot(const void* owner,int site,int floor) const
+{
+    if(!owner || owner!=m_PickOwner || site!=m_PickSite || floor!=m_PickFloor || m_LootRows.empty()) return {};
+    if(m_PointerX>=0 && m_PointerY>=0 && m_PointerX<1 && m_PointerY<1) {
+        const auto hit=PickAt(owner,site,floor,float((m_PointerX-.5)*ViewWidth()),float((.5-m_PointerY)*ViewHeight()));
+        for(size_t i=1;i<m_LootRows.size();++i)
+            if(m_LootRows[i] && m_PickTargets[i-1].kind==hit.kind && m_PickTargets[i-1].index==hit.index) return hit;
+    }
+    return m_ClosePick?m_PickTargets[m_ClosePick-1]:Pick{};
+}
+
+// One byte per pick ID followed by cached Korean glyph masks. Hover never
+// stalls the render loop with a synchronous read of the selection buffer.
+void Renderer::BindLootLabels(bool hover)
+{
+    const bool mouse=hover && !m_LootRows.empty();
+    glUniform4i(m_LootHintLocation,m_CloseItem+1,int(m_CloseX),int(m_CloseY),mouse?int(m_LootRows.size()):0);
+    if(!mouse && !m_ClosePick) return;
+    glActiveTexture(GL_TEXTURE2);
+    if(!m_LootAtlas) {
+        constexpr int w=256,h=32*(ItemArt::Count+2);
+        BITMAPINFO info={};
+        info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;
+        info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
+        unsigned char* bits=nullptr;
+        HDC dc=CreateCompatibleDC(nullptr);
+        HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,reinterpret_cast<void**>(&bits),nullptr,0);
+        HFONT font=CreateFontW(-16,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"맑은 고딕");
+        if(!dc || !bitmap || !font || !bits) {
+            if(font) DeleteObject(font);
+            if(bitmap) DeleteObject(bitmap);
+            if(dc) DeleteDC(dc);
+            glUniform4i(m_LootHintLocation,0,0,0,0);glActiveTexture(GL_TEXTURE0);return;
+        }
+        auto prevBitmap=SelectObject(dc,bitmap),prevFont=SelectObject(dc,font);
+        PatBlt(dc,0,0,w,h,BLACKNESS);
+        SetTextColor(dc,RGB(255,255,255));SetBkMode(dc,TRANSPARENT);
+        for(int i=0;i<=ItemArt::Count+1;++i) {
+            RECT key={0,i*32,32,i*32+32},name={41,i*32,251,i*32+32};
+            DrawTextW(dc,L"F",1,&key,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+            const wchar_t* label=i>ItemArt::Count?L"가까이 다가가세요":i==ItemArt::Count?L"고철 · 기계부품":ItemArt::Name(i);
+            DrawTextW(dc,label,-1,&name,
+                DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+            if(i<=ItemArt::Count) {
+                RECT action={151,i*32,193,i*32+32};
+                DrawTextW(dc,i==ItemArt::Cache?L"열기":i==ItemArt::Count?L"회수":L"줍기",-1,&action,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+            }
+        }
+        GdiFlush();
+        std::vector<unsigned char> mask(w*h);
+        for(int i=0;i<w*h;++i) mask[i]=bits[4*i];
+        SelectObject(dc,prevFont);SelectObject(dc,prevBitmap);
+        DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
+        glGenTextures(1,&m_LootAtlas);
+        glBindTexture(GL_TEXTURE_2D,m_LootAtlas);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_R8,w,128+h,0,GL_RED,GL_UNSIGNED_BYTE,nullptr);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,128,w,h,GL_RED,GL_UNSIGNED_BYTE,mask.data());
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    } else glBindTexture(GL_TEXTURE_2D,m_LootAtlas);
+    if(mouse) {
+        const auto count=m_LootRows.size();
+        const int rows=(int(count)+255)/256;
+        m_LootRows.resize(rows*256);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,rows,GL_RED,GL_UNSIGNED_BYTE,m_LootRows.data());
+        m_LootRows.resize(count);
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
+
+void Renderer::SetBatchPick(unsigned id)
+{
+    if(id==m_BatchPick) return;
+    FlushBatch();
+    m_BatchPick=id;
+}
+
+Renderer::Pick Renderer::PickAt(const void* owner,int site,int floor,float x,float y) const
+{
+    if(!owner || owner!=m_PickOwner || site!=m_PickSite || floor!=m_PickFloor) return {};
+    const double u=double(x)/ViewWidth()+.5,v=.5-double(y)/ViewHeight();
+    if(!(u>=0 && v>=0 && u<1 && v<1)) return {};
+    // Only deliberate input (click or F) reads a pixel. Hover stays on the GPU.
+    GLint previous=0,pack=0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&previous);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+    if(pack) glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+    // Pixel pack skips are global. Never let a capture reader redirect
+    // this one-pixel read past our four-byte destination.
+    GLint rows=0,pixels=0,swap=0;
+    glGetIntegerv(GL_PACK_SKIP_ROWS,&rows);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS,&pixels);
+    glGetIntegerv(GL_PACK_SWAP_BYTES,&swap);
+    if(rows) glPixelStorei(GL_PACK_SKIP_ROWS,0);
+    if(pixels) glPixelStorei(GL_PACK_SKIP_PIXELS,0);
+    if(swap) glPixelStorei(GL_PACK_SWAP_BYTES,0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,m_SceneFrameBuffer);
+    GLint sceneReadBuffer=0;
+    glGetIntegerv(GL_READ_BUFFER,&sceneReadBuffer);
+    glReadBuffer(GL_COLOR_ATTACHMENT1);
+    GLuint id=0;
+    glReadPixels(int(u*m_WindowSizeX),int(m_WindowSizeY)-1-int(v*m_WindowSizeY),
+        1,1,GL_RED_INTEGER,GL_UNSIGNED_INT,&id);
+    glReadBuffer(sceneReadBuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,previous);
+    if(rows) glPixelStorei(GL_PACK_SKIP_ROWS,rows);
+    if(pixels) glPixelStorei(GL_PACK_SKIP_PIXELS,pixels);
+    if(swap) glPixelStorei(GL_PACK_SWAP_BYTES,swap);
+    if(pack) glBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
+    id&=0x7fffu;
+    if(id==32767) return {PickKind::Backpack,0};
+    return id && id<=m_PickTargets.size()?m_PickTargets[id-1]:Pick{};
+}
+
 void Renderer::BeginFrame(float elapsedSeconds)
 {
+    m_PickOwner=nullptr;
+    m_BatchPick=0;
+    m_PickTargets.clear();
+    m_LootRows.clear();
+    m_CloseItem=-1;m_ClosePick=0;
+    m_Beam[2]=m_Beam[3]=0;
+    m_BeamHand={};
+    std::fill_n(m_BeamLimits,17,8.f);
+    SetClothing(0,0,false);
 	if (m_SubmissionProfile) *m_SubmissionProfile = {};
     m_LivingStats={};
     m_BuildingLightingStats={};
@@ -846,7 +1025,56 @@ void Renderer::BeginFrame(float elapsedSeconds)
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glClearColor(0.012f, 0.023f, 0.032f, 1.f);
     glDepthMask(GL_TRUE);glClearDepth(1.0);
-	glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+	const GLfloat clearScene[]={.012f,.023f,.032f,1.f};
+    const GLuint clearTargets[]={0,0,0,0};
+    glClearBufferfv(GL_COLOR,0,clearScene);
+    glClearBufferuiv(GL_COLOR,1,clearTargets);
+    glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+void Renderer::DrawRain(DayLighting::Weather weather,float seconds)
+{
+    if(weather.rain<.002f) return;
+    FlushBatch();
+    // The streaks are translucent and cannot become a target or erase the ID
+    // of a resident, door or item behind them.
+    glColorMaski(1,GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+    const float w=ViewWidth(),h=ViewHeight(),pixel=1.f/ViewZoom();
+    const float glint=1.f+.9f*(1.f-m_WorldSunStrength);
+    const float cx=(m_TerrainCameraX-m_TerrainCameraY)*m_TerrainHalfWidth;
+    const float cy=(m_TerrainCameraX+m_TerrainCameraY)*m_TerrainHalfHeight;
+    const float t=std::fmod(seconds,6.f*DayLighting::SecondsPerHour);
+    const float wind=std::copysign(.24f*t-.065f/.23f*std::cos(.23f*t),weather.drift);
+    const int count=(std::min)(1500,int(m_WindowSizeX*m_WindowSizeY/1850.f));
+    unsigned seed=0xbf0ae4c5u;
+    auto random=[&]() {
+        seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+        return float(seed>>8)/16777216.f;
+    };
+    auto wrap=[](float value,float span) {
+        return value-span*std::floor(value/span)-span*.5f;
+    };
+    for(int i=0;i<count;++i) {
+        const float plane=random(),u=random(),v=random(),weight=random();
+        const float alpha=DayLighting::Smooth(weight*.73f,weight*.73f+.26f,weather.rain);
+        if(alpha<=0.f) continue;
+        const float fall=137.f+plane*119.f;
+        const float length=(6.f+plane*8.f)*pixel;
+        const float depth=.74f+.36f*plane;
+        const float x=wrap(u*w+fall*wind*pixel-cx*depth,w+length);
+        const float y=wrap(v*h-fall*t*pixel-cy*depth,h+length*2.f);
+        DrawLine(x,y,x+weather.drift*length,y-length,(.75f+plane*.44f)*pixel,
+            .73f*glint,.86f*glint,glint,(.13f+.24f*plane)*alpha);
+    }
+    FlushBatch();
+    glColorMaski(1,GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+}
+
+void Renderer::BeginInteriorLayer()
+{
+    FlushBatch();
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
 }
 
 void Renderer::EndFrame()
@@ -861,6 +1089,15 @@ void Renderer::EndFrame()
 	glUseProgram(m_PostProcessShader);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, m_SceneTexture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D,m_PickTexture);
+    glActiveTexture(GL_TEXTURE0);
+    const bool hover=m_PickOwner && m_PointerX>=0 && m_PointerY>=0 && m_PointerX<1 && m_PointerY<1;
+    BindLootLabels(hover);
+    glUniform4fv(m_BeamLocation,1,m_Beam);
+    if(m_Beam[2]!=0.f || m_Beam[3]!=0.f) glUniform1fv(m_BeamLimitsLocation,17,m_BeamLimits);
+    glUniform3i(m_PointerLocation,hover?int(m_PointerX*m_WindowSizeX):-1,
+        hover?int(m_WindowSizeY)-1-int(m_PointerY*m_WindowSizeY):-1,m_CanPickBackpack);
 	const bool preserveVao = m_VertexArrayState == VertexArrayState::Preserve;
 	const auto queryStart = SubmissionStamp(profiling);
 	GLint previousVao = 0;
@@ -968,6 +1205,10 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.surfaceEffects=uniform("u_SurfaceEffects");
             program.skipPartOpacity=uniform("u_SkipPartOpacity");
             program.useDoorMotion=uniform("u_UseDoorMotion");
+            program.held=uniform("u_HandPose");
+            program.pick=uniform("u_Pick");
+            program.guard=uniform("u_Guard");
+            program.joints=uniform("u_Joints[0]");
             glUseProgram(program.id);
             glUniform1i(uniform("u_RoomMap"),7);
             glUniform1i(uniform("u_BaseColor"),kBuildingAlbedoTextureUnit);
@@ -1223,9 +1464,9 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
 }
 
 bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
-    CameraProjection::Point player,ModularBuildings::Visibility visibility)
+    CameraProjection::Point player,ModularBuildings::Visibility visibility,unsigned pick)
 {
-    return id>=0 && id<ModularBuildings::ModelCount && DrawMeshAt(id,sx,sy,facingX,facingY,player,visibility,0);
+    return id>=0 && id<ModularBuildings::ModelCount && DrawMeshAt(id,sx,sy,facingX,facingY,player,visibility,0,pick);
 }
 
 // The two channels hold local furniture contact and the spill from surviving
@@ -1233,10 +1474,10 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
 void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks)
 {
     m_RoomActive=!marks.empty();
-    if(!m_RoomActive || (m_RoomMap && key==m_RoomKey && seed==m_RoomSeed && model==m_RoomModel)) return;
+    if(!m_RoomActive) return;
     m_RoomKey=key;m_RoomSeed=seed;m_RoomModel=model;
     constexpr int side=512;
-    std::vector<unsigned char> data(side*side*2);
+    std::vector<unsigned char> data(side*side*4);
     m_RoomExtent=8;
     for(const auto& m:marks)
         m_RoomExtent=(std::max)(m_RoomExtent,(std::max)(std::abs(m.x),std::abs(m.y))+4.f);
@@ -1244,23 +1485,45 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
     for(const auto& m:marks) {
         const float cx=side*.5f+m.x*scale,cy=side*.5f+m.y*scale;
         const int span=int((m.light>0?3.7f:2.2f)*scale)+1;
-        for(int y=(std::max)(0,int(cy)-span);y<(std::min)(side,int(cy)+span+1);++y)
-            for(int x=(std::max)(0,int(cx)-span);x<(std::min)(side,int(cx)+span+1);++x) {
-                const float dx=(x+.5f-cx)/scale,dy=(y+.5f-cy)/scale;
-                const float ax=(std::max)(0.f,std::abs(dx)-m.w*.87f);
-                const float ay=(std::max)(0.f,std::abs(dy)-m.d*.87f);
+        const int left=(std::max)(0,int(cx)-span),right=(std::min)(side,int(cx)+span+1);
+        float offsets[side],edges[side];
+        for(int x=left;x<right;++x) {
+            offsets[x]=(x+.5f-cx)/scale;
+            edges[x]=(std::max)(0.f,std::abs(offsets[x])-m.w*.87f);
+        }
+        for(int y=(std::max)(0,int(cy)-span);y<(std::min)(side,int(cy)+span+1);++y) {
+            const float dy=(y+.5f-cy)/scale;
+            const float ay=(std::max)(0.f,std::abs(dy)-m.d*.87f);
+            for(int x=left;x<right;++x) {
+                const float dx=offsets[x],ax=edges[x];
                 const float falloff=1.f/(1+13*(ax*ax+ay*ay));
-                auto* v=&data[(y*side+x)*2];
+                auto* v=&data[(y*side+x)*4];
                 v[0]=(std::max)(v[0],static_cast<unsigned char>(255*falloff));
+                if(!m.light && !m.textile) continue;
                 const float light=m.light*(std::max)(0.f,1.f-(dx*dx+dy*dy)/12.f);
                 v[1]=(std::max)(v[1],static_cast<unsigned char>(255*light*light*light));
+                // Woven mats are floor finishes, never pickable geometry.
+                if(m.textile && m.floorZ>=0.f && m.floorZ<25.f) {
+                    const bool entryMat=m.textile==3;
+                    const float u=std::abs(dx),vOffset=std::abs(dy+(entryMat?.43f:.34f));
+                    const float edge=(std::min)((entryMat?.78f:1.35f)-u,(entryMat?.38f:.96f)-vOffset);
+                    if(edge>0.f) {
+                        const float diamond=std::abs(std::fmod(u,.52f)-.26f)+std::abs(std::fmod(vOffset,.52f)-.26f);
+                        const bool stripe=edge<.045f || (edge>.11f && edge<.16f) ||
+                            (!entryMat && edge>.24f && std::abs(diamond-.185f)<.03f);
+                        const int dye=stripe?4:1+int((seed+unsigned(key)+m.textile)%3);
+                        v[2]=static_cast<unsigned char>(dye*60);
+                        v[3]=static_cast<unsigned char>(m.floorZ*10.f+.5f);
+                    }
+                }
             }
+        }
     }
     if(!m_RoomMap) glGenTextures(1,&m_RoomMap);
     glActiveTexture(GL_TEXTURE7);
     GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
     glBindTexture(GL_TEXTURE_2D,m_RoomMap);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RG8,side,side,0,GL_RG,GL_UNSIGNED_BYTE,data.data());
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,data.data());
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
@@ -1268,18 +1531,26 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
     glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(GL_TEXTURE0);
 }
 
-void Renderer::DrawSupply(int item,float x,float ground,float elevation)
+void Renderer::DrawSupply(int item,float x,float ground,float elevation,unsigned pick)
 {
     if(item>=0 && item<SupplyMesh::AssetCount)
-        DrawMeshAt(ModularBuildings::ModelCount+item,x,ground,0,-1,{0,0,0},{},elevation);
+        DrawMeshAt(ModularBuildings::ModelCount+item,x,ground,0,-1,{0,0,0},{},elevation,pick);
+}
+
+void Renderer::DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey)
+{
+    static_assert(GuardMesh::Count==10,"Update LivingBuilding.vs joint count");
+    const int model=ModularBuildings::ModelCount+SupplyMesh::AssetCount+(survey?2:int(patrol));
+    DrawMeshAt(model,x,ground,0,-1,{0,0,0},{},elevation,pick,&pose);
 }
 
 bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
-    CameraProjection::Point player,ModularBuildings::Visibility visibility,float elevation)
+    CameraProjection::Point player,ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose)
 {
     if(std::abs(facingX)+std::abs(facingY)!=1) return false;
     const bool supply=id>=ModularBuildings::ModelCount;
-    const auto* model=supply?&SupplyMesh::asset(id-ModularBuildings::ModelCount):ModularBuildings::Get(id);
+    const auto* model=pose?&GuardMesh::asset(id-ModularBuildings::ModelCount-SupplyMesh::AssetCount):
+        supply?&SupplyMesh::asset(id-ModularBuildings::ModelCount):ModularBuildings::Get(id);
     if(!model) return false;
 
     const auto* door=visibility.doorProgress>0.f?BuildingDoors::Get(id):nullptr;
@@ -1427,9 +1698,17 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         glUseProgram(program.id);
         if(program.skipPartOpacity>=0) glUniform1i(program.skipPartOpacity,!usePartOpacity);
         glUniform1i(program.useDoorMotion,useDoorMotion);
+        if(m_DrawingHand) glUniform3f(program.held,1.f,cosf(m_HandTilt),sinf(m_HandTilt));
+        else glUniform3f(program.held,0.f,1.f,0.f);
+        glUniform1i(program.pick,supply?int(pick):-int(pick));
+        glUniform1i(program.guard,pose!=nullptr);
+        if(pose) glUniformMatrix4fv(program.joints,GuardMesh::Count,GL_FALSE,pose->matrix.data());
         glUniform2f(program.viewport,width,height);
         glUniform2f(program.origin,originX,originY);
-        glUniform2f(program.facing,float(facingX),float(facingY));
+        if(m_DrawingHand) {
+            const float angle=m_HandYaw;
+            glUniform2f(program.facing,sinf(angle),-cosf(angle));
+        } else glUniform2f(program.facing,float(facingX),float(facingY));
         glUniform1f(program.pixelsPerMetre,pixelsPerMetre);
         // Every ground origin uses one camera and elevation. Convert its projected
         // Y back to ground depth, preserving the same basis across separate meshes.
@@ -1446,14 +1725,15 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         }
         const int assetId=id-ModularBuildings::ModelCount;
         float finish=0.f;
-        if(assetId>=SupplyMesh::Bed) {
+        if(!pose && assetId>=SupplyMesh::Bed) {
             finish=1.f;
             if(assetId<SupplyMesh::Scatter && SupplyMesh::lamp(assetId)>0.f) {
                 const int kind=SupplyMesh::Bed+(assetId-SupplyMesh::Bed)%SupplyMesh::StyleSize;
                 finish=kind==SupplyMesh::SideTable?2.f:kind==SupplyMesh::ReadingTable?3.f:4.f;
             }
         }
-        glUniform3f(program.room,room?.5f/m_RoomExtent:0.f,finish,float(m_RoomSeed%113u)+finish*assetId*.73f);
+        const float roomFactor=room?.5f/m_RoomExtent:(supply && m_RoomActive && !pose?-1.f:0.f);
+        glUniform3f(program.room,roomFactor,finish,float(m_RoomSeed%113u)+finish*assetId*.73f);
         glUniform1f(program.sunStrength,m_WorldSunStrength);
         glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
@@ -1549,6 +1829,7 @@ void Renderer::FlushBatch()
 	++m_SceneBatchFlushesThisFrame;
 
 	glUseProgram(m_SolidShader);
+    glUniform1ui(m_BatchPickLocation,m_BatchPick);
     if(m_BatchUsesSceneTextures) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D_ARRAY,m_PhotoTextureArray);
@@ -1565,6 +1846,7 @@ void Renderer::FlushBatch()
         glBindTexture(GL_TEXTURE_2D,m_GroundReflectionReady?m_WorldBackground->ReflectionTexture():0);
         glUniform3f(m_SceneUniforms.worldSun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
         glUniform1f(m_SceneUniforms.worldSunStrength,m_WorldSunStrength);
+        glUniform1f(m_SceneUniforms.rain,m_Rain);
         glUniform3f(m_SceneUniforms.waterAmbient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);
         glUniform3f(m_SceneUniforms.waterSunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform2f(m_SceneUniforms.viewport,ViewWidth(),ViewHeight());
@@ -1792,22 +2074,6 @@ void Renderer::DrawTerrainQuad(const float* points,const float* uv,int layer,
             points[(index+1)*2]*scaleX,points[(index+1)*2+1]*scaleY,
             tint,tint,tint,1.f,uv[0],uv[1],uv[index*2],uv[index*2+1],
             uv[(index+1)*2],uv[(index+1)*2+1],encodedLayer);
-}
-
-void Renderer::DrawGroundItem(int item,float x,float groundY)
-{
-    const auto art=WorldContent::GroundItem(item);
-    if(art.cellSize>0.f) DrawItemIcon(item,x,groundY-art.bottomMargin*art.cellSize,art.cellSize);
-}
-
-void Renderer::DrawItemIcon(int item,float x,float y,float size)
-{
-    if(!m_PhotoAssetsReady || item<0 || item>=ItemArt::Count) return;
-    const float left=float(item%ItemArt::Columns)/ItemArt::Columns,top=float(item/ItemArt::Columns)/ItemArt::Rows;
-    const float right=left+1.f/ItemArt::Columns,bottom=top+1.f/ItemArt::Rows;
-    const float corners[]={x-size*.5f,y,x+size*.5f,y,x+size*.5f,y+size,x-size*.5f,y+size};
-    const float uv[]={left+.001f,bottom-.001f,right-.001f,bottom-.001f,right-.001f,top+.001f,left+.001f,top+.001f};
-    DrawTexturedQuad(corners,uv,ItemArt::Layer,.97f,.985f,1.f,1.f);
 }
 
 void Renderer::DrawSprite(int layer,int quadrant,float centerX,float groundY,

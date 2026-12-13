@@ -1,4 +1,5 @@
-﻿#pragma once
+#pragma once
+#include "Backpack.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -8,11 +9,12 @@
 #include <vector>
 
 #include "Dependencies\glew.h"
+#include "DayLighting.h"
 #include "BackgroundRenderer.h"
 #include "WorldScale.h"
 #include "WorldLayout.h"
 #include "ModularBuildingModel.h"
-#include "SupplyMesh.h"
+#include "GuardMesh.h"
 
 struct SubmissionProfile;
 
@@ -51,6 +53,18 @@ public:
     float ViewWidth() const { return m_WindowSizeX/m_ViewZoom; }
     float ViewHeight() const { return m_WindowSizeY/m_ViewZoom; }
 	void BeginFrame(float elapsedSeconds);
+    void BeginInteriorLayer();
+    // IDs identify one rendered frame, never inventory types or proximity ranks.
+    enum class PickKind { Empty, Ground, Cache, Resident, Water, Door, Supply, Dropped, Furniture, Wreck, Backpack, Outlet, BenchOutput };
+    struct Pick { PickKind kind=PickKind::Empty; int index=-1; };
+    void BeginPicking(const void* owner,int site,int floor,bool canPickBackpack);
+    unsigned RegisterPick(PickKind kind,int index,bool inReach);
+    void SetBatchPick(unsigned id);
+    void TagLoot(unsigned pick,int item,float distance,float x,float y);
+    Pick FocusedLoot(const void* owner,int site,int floor) const;
+    int NearLootItem() const {return m_CloseItem;}
+    Pick PickAt(const void* owner,int site,int floor,float screenX,float screenY) const;
+    void SetPointer(double x,double y) {m_PointerX=x;m_PointerY=y;} // window fraction, top left origin
     void SetWorldLayout(WorldContent::LayoutVersion version);
 	void EndFrame();
 	void SetSubmissionProfile(SubmissionProfile* profile) { m_SubmissionProfile = profile; }
@@ -69,7 +83,8 @@ public:
     void CommitWorldBackground(float originX,float originY);
     void SetLandLighting(bool enabled) { m_LandLighting=enabled; }
     void DrawWorldBackground(const Background::RenderMesh* changedMesh,const CameraProjection::Camera& camera,float hour,
-        bool surfaceReflections=false);
+        bool surfaceReflections=false,DayLighting::Weather weather={});
+    void DrawRain(DayLighting::Weather weather,float seconds);
     Background::RendererStats WorldBackgroundStats() const { return m_WorldBackground?m_WorldBackground->Stats():Background::RendererStats{}; }
     void SetWorldLight(const DayLighting::State& state);
     void ResetWorldLight() {m_WorldTint={1,1,1};m_WorldShadows=false;m_DetailedGroundShadows=false;}
@@ -93,9 +108,6 @@ public:
     // Edge bits follow the projected tile: +X, -Y, -X, +Y.
     void DrawTerrainQuad(const float* points, const float* uv, int layer,
         int edgeMask, float seed, float tint);
-    // The visible alpha bounds, rather than the PNG canvas, touch groundY.
-    void DrawGroundItem(int item,float x,float groundY);
-    void DrawItemIcon(int item,float x,float y,float size);
     void DrawSprite(int layer, int quadrant, float centerX, float groundY,
         float width, float height, float tint = 1.f, float alpha = 1.f,
         bool mirror = false, bool groundReflection = false);
@@ -111,22 +123,38 @@ public:
     void ClearActorSightlines() { m_ActorSightlines.clear(); }
     void AddActorSightline(CameraProjection::Point relativeToPlayer) { m_ActorSightlines.push_back(relativeToPlayer); }
     void DrawPlayerShadow(float cx,float ground,float height,bool castSunShadow=true);
+    // Distances in metres along the lamp centreline for 17 slopes in [-.5,.5].
+    float* BeamLimits() {return m_BeamLimits;}
+    CameraProjection::Point BeamHand() const {return m_BeamHand;}
+    void SetHandTool(int item) {m_RightTool=item;}
+    void SetGesture(int kind,float progress) {m_ArmAction=kind;m_ArmProgress=progress;}
+    void SetClothing(int outfit,int wrap,bool lamp,unsigned pick=0,bool reduced=false) {
+        m_ReducedActor=reduced;
+        m_Garment=outfit;m_Bandage=wrap;m_Torch=lamp;m_RigPick=pick;m_RightTool=-1;
+    }
     bool DrawPlayerModel(float x,float ground,float elevation,int motion,int facing,
-        float phase,bool outdoors,int previousMotion=0,float previousPhase=0.f,float transition=1.f);
+        float phase,bool outdoors,int previousMotion=0,float previousPhase=0.f,float transition=1.f,
+        BackpackMotion::Visual backpack={});
+    bool DrawGroundBackpack(float x,float ground,float elevation,int facing,bool outdoors,float action=1.f);
     bool HasFutureProps() const {return m_FuturePropsReady;}
     void DrawFutureProp(int kind,int state,float cx,float ground,float width,float height,bool mirror=false,float alpha=1.f);
     void DrawAddressSprite(int number,bool available,float cx,float ground,float width,float height);
-    struct RoomMark { float x,y,w,d,light; };
+    struct RoomMark { float x,y,w,d,light; int textile=0; float floorZ=0.f; };
+    bool UseCachedRoomMarks(unsigned seed,int key,int model) {
+        m_RoomActive=m_RoomMap && key==m_RoomKey && seed==m_RoomSeed && model==m_RoomModel;
+        return m_RoomActive;
+    }
     void SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks);
     void EndRoom() { m_RoomActive=false; }
-    void DrawSupply(int item,float x,float ground,float elevation=0.f);
+    void DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey=false);
+    void DrawSupply(int item,float x,float ground,float elevation=0.f,unsigned pick=0);
     bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
-        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={});
+        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={},unsigned pick=0);
     bool HasBuildingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawBuildingModel(int id,float centerX,float groundY,int facingX,int facingY,
-        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={}) {
-        return DrawLivingModel(id,centerX,groundY,facingX,facingY,playerRelative,visibility);
+        CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={},unsigned pick=0) {
+        return DrawLivingModel(id,centerX,groundY,facingX,facingY,playerRelative,visibility,pick);
     }
     struct LivingModelStats {unsigned models=0,parts=0,fadedParts=0,hiddenParts=0,triangles=0;};
     LivingModelStats ModelStats() const {return m_LivingStats;}
@@ -170,14 +198,22 @@ private:
     bool LoadPhotoAssets();
     bool LoadPlayerAnimation();
     bool LoadPlayerModel();
+    void LoadBackpackAction(const std::wstring& executableDirectory,unsigned strapBase,unsigned strapCount);
     void DeletePlayerModel();
     struct PlayerRig {
         GLuint vao=0, vertices=0, indices=0, palette=0, albedo=0, program=0;
+        GLuint strapBuffer=0,strapPoses=0;
         GLint viewport=-1,origin=-1,yaw=-1,scale=-1,depth=-1,sun=-1,tint=-1,shadow=-1,sunStrength=-1;
+        GLint clothes=-1,bodyLimit=0;
+        GLint packMatrix=-1,poseMode=-1,strapFrame=-1,strapMix=-1,strapTranslation=-1;
         unsigned boneCount=0,samples=0,indexCount=0;
+        unsigned bodyIndices=0,backpackShellIndices=0,actionSamples=0;
+        unsigned strapBase=0,strapCount=0;
+        unsigned jacketEnd=0,workEnd=0,bootsEnd=0,distantCount=0;
+        std::array<float,3> backpackGroundOrigin{};
         GLenum indexType=GL_UNSIGNED_INT;
         bool attempted=false;
-        std::vector<float> clips,pose;
+        std::vector<float> clips,pose,backpackAction;
     } m_PlayerRig;
     bool LoadFutureProps();
     void PrepareLivingModel(int id, const ModularBuildings::Model& model);
@@ -198,7 +234,7 @@ private:
     bool m_RoomActive=false;
     float m_RoomExtent=1;
     struct LivingProgram {
-        GLint room=-1;
+        GLint room=-1,pick=-1,guard=-1,joints=-1,held=-1;
         GLuint id=0;
         GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
         GLint useDoorMotion=-1;
@@ -207,8 +243,8 @@ private:
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
     bool DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,CameraProjection::Point player,
-        ModularBuildings::Visibility visibility,float elevation);
-    std::array<LivingGpuModel,ModularBuildings::ModelCount+SupplyMesh::AssetCount> m_LivingGpu;
+        ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose=nullptr);
+    std::array<LivingGpuModel,ModularBuildings::ModelCount+SupplyMesh::AssetCount+3> m_LivingGpu;
     LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
     struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};
     BuildingShadowProgram m_BuildingShadowProgram;
@@ -248,6 +284,7 @@ private:
     float m_TerrainHalfWidth=WorldContent::kTileHalfWidthPixels;
     float m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
     CameraProjection::Point m_WorldTint={1,1,1},m_WorldSun={.1f,.2f,1};
+    float m_Rain=0.f;
     CameraProjection::Point m_WaterAmbient={.30f,.34f,.39f},m_WaterSunColor={1.f,.96f,.87f};
     float m_WorldSunStrength=1;
     bool m_WorldShadows=false;
@@ -310,13 +347,41 @@ private:
 	GLuint m_PostProcessShader = 0;
 	struct SceneUniforms {
 		GLint terrainCamera=-1, terrainHalfHeight=-1, terrainProjection=-1, useIsolatedGround=-1;
-		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1;
+		GLint worldSun=-1, worldSunStrength=-1, waterAmbient=-1, waterSunColor=-1, rain=-1;
 		GLint viewport=-1, surfaceTime=-1, landCoverMapping=-1, hasLandLight=-1, landLightMapping=-1;
 		GLint playerNextFrame=-1, playerFrameBlend=-1;
 		GLint actorDepth=-1, actorProjection=-1;
 	} m_SceneUniforms;
 	GLuint m_SceneFrameBuffer = 0;
 	GLuint m_SceneTexture = 0;
+    GLuint m_PickTexture=0,m_LootAtlas=0;
+    GLint m_LootHintLocation=-1;
+    void BindLootLabels(bool hover);
+    std::vector<unsigned char> m_LootRows;
+    int m_CloseItem=-1;
+    unsigned m_ClosePick=0;
+    float m_CloseDistance=0,m_CloseX=0,m_CloseY=0;
+    int m_Garment=0,m_Bandage=0;
+    bool m_ReducedActor=false;
+    unsigned m_RigPick=0;
+    int m_ArmAction=0;
+    float m_ArmProgress=0.f;
+    bool m_Torch=false;
+    float m_Beam[4]={};
+    int m_RightTool=-1;
+    bool m_DrawingHand=false;
+    float m_HandYaw=0.f,m_HandTilt=0.f;
+    CameraProjection::Point m_BeamHand{};
+    float m_BeamLimits[17]={};
+    GLint m_BeamLocation=-1,m_BeamLimitsLocation=-1;
+    GLint m_BatchPickLocation=-1,m_PointerLocation=-1;
+    unsigned m_BatchPick=0;
+    const void* m_PickOwner=nullptr;
+    int m_PickSite=-1,m_PickFloor=-1;
+    double m_PointerX=-1,m_PointerY=-1;
+    bool m_CanPickBackpack=false;
+    std::vector<Pick> m_PickTargets;
+    void ResizePickTexture();
 	GLuint m_DepthBuffer = 0;
 	std::uint32_t m_DrawCallsThisFrame = 0;
 	std::uint32_t m_TriangleInstancesThisFrame = 0;

@@ -4,6 +4,13 @@
 
 namespace GameLayout {
 struct Rect { int x,y,width,height; };
+constexpr int MenuHeight=338;
+constexpr int MaxActions=14;
+inline Rect MenuButton(int index,int columns,int width,int top) {
+    const int stride=columns==2?31:36;
+    const int cell=(width-20)/columns;
+    return {10+index%columns*cell,top+index/columns*stride,cell-4,stride-5};
+}
 struct Layout { Rect status,equipment,logo,dialogue; float scale; };
 inline Layout ForWindow(int width,int height,bool inspection) {
     width=(std::max)(1,width);height=(std::max)(1,height);

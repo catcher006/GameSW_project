@@ -2,7 +2,7 @@
 #include "HudArtwork.h"
 #include <gdiplus.h>
 #pragma comment(lib, "gdiplus.lib")
-#include "ItemArt.h"
+#include "SupplyMesh.h"
 #include <iostream>
 #include <string>
 
@@ -86,11 +86,77 @@ void HudArtwork::DrawLogo(HDC dc,const RECT& bounds)
     }
 }
 
+namespace {
+// A fixed view of the actual pickup mesh keeps small objects recognizable in
+// the bag, even when the legacy atlas has no corresponding cell.
+std::unique_ptr<Gdiplus::Bitmap> PickupIcon(int item)
+{
+    const auto& mesh=SupplyMesh::asset(item);
+    if(mesh.vertices.empty()) return {};
+    constexpr int side=96;
+    struct Projected {float x,y,z;};
+    std::vector<Projected> screen;
+    screen.reserve(mesh.vertices.size());
+    float left=100.f,top=100.f,right=-100.f,bottom=-100.f;
+    for(const auto& v:mesh.vertices) {
+        const float depth=.48f*v.x-.877f*v.y;
+        const Projected p={.877f*v.x+.48f*v.y,.55f*depth-.835f*v.z,.835f*depth+.55f*v.z};
+        screen.push_back(p);
+        left=fminf(left,p.x);right=fmaxf(right,p.x);
+        top=fminf(top,p.y);bottom=fmaxf(bottom,p.y);
+    }
+    const float scale=(side-6)/fmaxf(.01f,fmaxf(right-left,bottom-top));
+    for(auto& p:screen) {
+        p.x=(p.x-(left+right)*.5f)*scale+side*.5f;
+        p.y=(p.y-(top+bottom)*.5f)*scale+side*.5f;
+    }
+    std::vector<float> depth(side*side,-100.f);
+    std::vector<unsigned> pixels(side*side,0);
+    for(size_t i=0;i+2<screen.size();i+=3) {
+        const auto& a=screen[i];const auto& b=screen[i+1];const auto& c=screen[i+2];
+        const float det=(b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);
+        if(fabsf(det)<.0001f) continue;
+        const auto& v=mesh.vertices[i];
+        const float light=.66f+.48f*fmaxf(0.f,.23f*v.nx-.51f*v.ny+.83f*v.nz);
+        auto rgb=[&](float channel){return unsigned(fminf(255.f,channel*light*255.f));};
+        const unsigned color=0xff000000u|(rgb(v.r)<<16)|(rgb(v.g)<<8)|rgb(v.b);
+        for(int y=int(fminf(a.y,fminf(b.y,c.y)));y<=int(fmaxf(a.y,fmaxf(b.y,c.y)));++y)
+        for(int x=int(fminf(a.x,fminf(b.x,c.x)));x<=int(fmaxf(a.x,fmaxf(b.x,c.x)));++x) {
+            const float dx=x+.5f-a.x,dy=y+.5f-a.y;
+            const float u=(dx*(c.y-a.y)-dy*(c.x-a.x))/det;
+            const float w=((b.x-a.x)*dy-(b.y-a.y)*dx)/det;
+            if(u<0.f || w<0.f || u+w>1.f) continue;
+            const float z=a.z+u*(b.z-a.z)+w*(c.z-a.z);
+            const int at=y*side+x;
+            if(z>depth[at]) {depth[at]=z;pixels[at]=color;}
+        }
+    }
+    Gdiplus::Bitmap view(side,side,side*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(pixels.data()));
+    return std::unique_ptr<Gdiplus::Bitmap>(view.Clone(0,0,side,side,PixelFormat32bppPARGB));
+}
+}
+
 void HudArtwork::DrawItem(HDC dc,int item,int x,int y,int size)
 {
-    if(!itemAtlas || item<0 || item>=ItemArt::Count) return;
-    if(item==ItemArt::Seed) item=ItemArt::Crop;
-    if(item==ItemArt::EmptyCell) item=ItemArt::Cell;
+    if(!token || item<0 || item>=ItemArt::Count) return;
+    if(item>=ItemArt::Shaft) {
+        auto& icon=pickupIcons[item-ItemArt::Shaft];
+        if(!icon) icon=PickupIcon(item);
+        if(!icon) return;
+        POINT corners[]={{x,y},{x+size,y+size}};
+        LPtoDP(dc,corners,2);
+        const int state=SaveDC(dc);
+        SetMapMode(dc,MM_TEXT);
+        {
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            graphics.DrawImage(icon.get(),Gdiplus::Rect(corners[0].x,corners[0].y,
+                corners[1].x-corners[0].x,corners[1].y-corners[0].y));
+        }
+        RestoreDC(dc,state);
+        return;
+    }
+    if(!itemAtlas) return;
     POINT ends[]={{x,y},{x+size,y+size}};
     LPtoDP(dc,ends,2);
     const int saved=SaveDC(dc);
@@ -109,7 +175,8 @@ HudArtwork::~HudArtwork()
 {
 	if(bigIcon) DestroyIcon(bigIcon);
 	if(smallIcon) DestroyIcon(smallIcon);
-	itemAtlas.reset();
+	for(auto& icon:pickupIcons) icon.reset();
+    itemAtlas.reset();
 	scaledLogo.reset();
 	logo.reset();
 	if(token) Gdiplus::GdiplusShutdown(token);

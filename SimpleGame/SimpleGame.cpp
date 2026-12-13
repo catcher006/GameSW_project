@@ -73,7 +73,8 @@ constexpr Shortcut kNearbyActions[] = {
     {L"착암기 채굴", GLFW_KEY_G, GLFW_MOD_SHIFT}, {L"공방 안내", GLFW_KEY_F1},
 };
 constexpr Shortcut kSurvivalActions[] = {
-    {L"배낭", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
+    {L"배낭 B", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
+    {L"손전등 6", GLFW_KEY_6}, {L"생활 제작 Ctrl+B", GLFW_KEY_B, GLFW_MOD_CONTROL},
     {L"수면 · 기상", GLFW_KEY_R, GLFW_MOD_SHIFT}, {L"시설 사용 · 물물교환", GLFW_KEY_ENTER},
     {L"물품 보관 · 회수", GLFW_KEY_V}, {L"작물 상자 이용", GLFW_KEY_J, GLFW_MOD_SHIFT},
 };
@@ -89,6 +90,9 @@ constexpr Shortcut kResidentActions[] = {
     {L"상자 제작법 전수", GLFW_KEY_O}, {L"동력 기술 전수", GLFW_KEY_U},
     {L"목재 · 작물 인계", GLFW_KEY_Y}, {L"공방 부품 인계", GLFW_KEY_Y, GLFW_MOD_SHIFT},
     {L"작물 건네기", GLFW_KEY_Y, GLFW_MOD_CONTROL}, {L"여분 작물 요청", GLFW_KEY_Y, GLFW_MOD_ALT},
+    {L"식수 나누기", GLFW_KEY_Y, GLFW_MOD_CONTROL|GLFW_MOD_SHIFT},
+    {L"주민 응급 처치", GLFW_KEY_I, GLFW_MOD_CONTROL},
+    {L"부탁 수락 · 전달", GLFW_KEY_I, GLFW_MOD_SHIFT}, {L"사과하기", GLFW_KEY_I, GLFW_MOD_ALT},
 };
 constexpr Shortcut kCombatActions[] = {
     {L"근접 공격", GLFW_KEY_Z}, {L"사격", GLFW_KEY_X},
@@ -96,8 +100,10 @@ constexpr Shortcut kCombatActions[] = {
 };
 constexpr Shortcut kRecordActions[] = {
     {L"장소 기록", GLFW_KEY_J}, {L"현재 위치", GLFW_KEY_H},
+    {L"주민 수첩", GLFW_KEY_J, GLFW_MOD_ALT},
     {L"모스 수신", GLFW_KEY_M}, {L"신호 보내기", GLFW_KEY_R},
-    {L"저장", GLFW_KEY_F5}, {L"이어하기", GLFW_KEY_F9},
+    {L"저장 F5", GLFW_KEY_F5}, {L"이어하기 F9", GLFW_KEY_F9},
+    {L"수면 저장 Shift+F9", GLFW_KEY_F9, GLFW_MOD_SHIFT},
 };
 
 struct ActionGroup {
@@ -114,6 +120,11 @@ constexpr ActionGroup kActionGroups[] = {
     {L"전투", kCombatActions, ARRAYSIZE(kCombatActions)},
     {L"기록 · 저장", kRecordActions, ARRAYSIZE(kRecordActions)},
 };
+constexpr bool MenuFits() {
+    for(const auto& group:kActionGroups) if(group.count>GameLayout::MaxActions) return false;
+    return true;
+}
+static_assert(MenuFits(),"Increase the tested menu capacity before adding more actions");
 constexpr Shortcut kHudActions[] = {
     {L"조사 Q", GLFW_KEY_Q}, {L"배낭 B", GLFW_KEY_B}, {L"행동 Tab", GLFW_KEY_TAB},
 };
@@ -147,10 +158,8 @@ void RunMenuAction(const Shortcut& shortcut)
 
 RECT ActionButtonRect(int index, int columns, int width, int top)
 {
-    const int cellWidth=(width-20)/columns;
-    const int x=10+index%columns*cellWidth;
-    const int y=top+index/columns*36;
-    return {x,y,x+cellWidth-4,y+31};
+    const auto r=GameLayout::MenuButton(index,columns,width,top);
+    return {r.x,r.y,r.x+r.width,r.y+r.height};
 }
 
 void DrawActionButton(HDC dc, RECT bounds, const wchar_t* label, bool selected=false)
@@ -199,7 +208,7 @@ GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
         panel.y-=extra;
         panel.height+=extra;
     }
-    if(!g_World || !g_UiFont || g_InspectionVisible || g_World->BagOpen() ||
+    if(!g_World || !g_UiFont || g_InspectionVisible || g_World->BagOpen() || g_World->CraftingOpen() ||
        g_World->HasDialoguePages() || g_VisibleDialogue.empty()) return panel;
     HDC dc=GetDC(g_DialogueWindow);
     if(!dc) return panel;
@@ -274,10 +283,11 @@ void SizeStartPanel(GLFWwindow* window,int,int)
     InvalidateRect(startPanel,nullptr,FALSE);
 }
 
-void StartKey(GLFWwindow*,int key,int,int action,int)
+void StartKey(GLFWwindow*,int key,int,int action,int mods)
 {
     if(action!=GLFW_PRESS || startMenu.choice!=StartScreen::Choice::Waiting) return;
     switch(key) {
+        case GLFW_KEY_F9: startMenu.resumeSlot((mods & GLFW_MOD_SHIFT)!=0);break;
         case GLFW_KEY_F3: g_Audio.cycle();break;
         case GLFW_KEY_UP: case GLFW_KEY_W: startMenu.move(-1);break;
         case GLFW_KEY_DOWN: case GLFW_KEY_S: startMenu.move(1);break;
@@ -295,9 +305,11 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
 {
     using StartScreen::Choice;
     const auto save=PersonalSavePath();
-    const DWORD attributes=GetFileAttributesW(save.c_str());
-    startMenu.saved=attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
-    if(startMenu.saved) startMenu.selected=1;
+    auto exists=[](const std::wstring& path) {
+        const DWORD attributes=GetFileAttributesW(path.c_str());
+        return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
+    };
+    startMenu.setSlots(!save.empty() && exists(save),!save.empty() && exists(save+L".rest"));
     WNDCLASSW wc={};
     wc.lpfnWndProc=StartPanelProc;
     wc.hInstance=GetModuleHandleW(nullptr);
@@ -318,10 +330,13 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
         RedrawWindow(startPanel,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
         // World construction is CPU-only. Keep event dispatch and GL on this thread.
         const bool resume=startMenu.choice==Choice::Resume;
+        const auto slot=startMenu.useRest?save+L".rest":save;
         auto pending=std::async(std::launch::async,[=]() {
-            if(resume) return PrototypeWorld::LoadGame(save,g_Renderer,1280,720);
-            if(useSeed) return std::make_unique<PrototypeWorld>(g_Renderer,1280,720,seed);
-            return std::make_unique<PrototypeWorld>(g_Renderer,1280,720);
+            if(resume) return PrototypeWorld::LoadGame(slot,g_Renderer,1280,720);
+            auto world=useSeed?std::make_unique<PrototypeWorld>(g_Renderer,1280,720,seed):
+                std::make_unique<PrototypeWorld>(g_Renderer,1280,720);
+            world->StartAtHome();
+            return world;
         });
         while(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
             glfwWaitEventsTimeout(.05);
@@ -348,7 +363,7 @@ void LayoutHudWindows()
         const auto& equipment=layout.equipment;
         const int menuTop=equipment.y+equipment.height+int(std::lround(8*g_UiScale));
         SetWindowPos(g_ActionWindow,nullptr,equipment.x,menuTop,equipment.width,
-            (std::max)(1,int(std::lround(266*g_UiScale))),SWP_NOZORDER|SWP_NOACTIVATE);
+            (std::max)(1,int(std::lround(GameLayout::MenuHeight*g_UiScale))),SWP_NOZORDER|SWP_NOACTIVATE);
         InvalidateRect(g_ActionWindow,nullptr,FALSE);
     }
     if(g_GuideWindow) {
@@ -458,20 +473,77 @@ RECT BackpackButton(int width) {
     return {width-365,4,width-206,32};
 }
 
+RECT BagFilterButton() {return {12,4,98,32};}
+RECT BagCraftButton(int width) { return {width-478,4,width-369,32}; }
+RECT PanelNextButton(int width) { return {width-200,6,width-100,32}; }
+RECT PanelCloseButton(int width) { return {width-96,6,width-12,32}; }
+RECT FavoriteCraftButton(int width) { return {width-376,6,width-204,32}; }
+RECT CraftRow(int width,int slot,bool star)
+{
+    const int top=36+slot*38;
+    return star?RECT{width-58,top,width-12,top+34}:RECT{12,top,width-62,top+34};
+}
+
+void DrawCraftPanel(HDC dc,int width)
+{
+    SelectObject(dc,g_DetailFont);
+    const auto label=L"제작 "+std::to_wstring(g_World->CraftPage()+1)+L"/"+
+        std::to_wstring((PrototypeWorld::HouseholdRecipeCount()+2)/3)+L"   1~3 선택 · ! 부족 · ◇ 도구 · ★ 등록";
+    RECT title{14,5,width-380,32};
+    SetTextColor(dc,RGB(195,216,206));
+    DrawTextW(dc,label.c_str(),-1,&title,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+    const int favorite=g_World->FavoriteCraftItem();
+    const std::wstring action=favorite<0?L"★ 즐겨찾기 없음":std::wstring(L"4  ★ ")+ItemArt::Name(favorite);
+    DrawActionButton(dc,FavoriteCraftButton(width),action.c_str(),favorite>=0);
+    DrawActionButton(dc,PanelNextButton(width),L"다음 Space");
+    DrawActionButton(dc,PanelCloseButton(width),L"닫기 Esc");
+    const auto& rows=g_World->RecipeRows();
+    for(int slot=0;slot<3;++slot) {
+        const auto& row=rows[slot];
+        if(row.item<0) continue;
+        RECT rect=CraftRow(width,slot,false);
+        DrawActionButton(dc,rect,L"",row.ready);
+        g_Artwork->DrawItem(dc,row.item,rect.left+6,rect.top+2,30);
+        rect.left+=46;rect.right-=72;
+        SetTextColor(dc,row.ready?RGB(237,244,232):RGB(203,205,193));
+        DrawTextW(dc,row.caption.c_str(),-1,&rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        rect.left=rect.right;rect.right+=68;
+        SetTextColor(dc,row.ready?RGB(158,247,211):RGB(238,185,118));
+        DrawTextW(dc,row.ready?L"제작":L"조건 확인",-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        DrawActionButton(dc,CraftRow(width,slot,true),row.favorite?L"★":L"☆",row.favorite);
+    }
+}
+
+void ClickCraftPanel(int width,POINT point)
+{
+    if(g_VisibleDialogue!=g_World->GetDialogueText()) return;
+    const auto hit=[&](RECT r){return PtInRect(&r,point)!=0;};
+    if(hit(PanelNextButton(width))) {g_World->CycleCrafting();return;}
+    if(hit(PanelCloseButton(width))) {g_World->DismissDialogue();return;}
+    if(hit(FavoriteCraftButton(width))) {g_World->SelectRecipe(3);return;}
+    for(int slot=0;slot<3;++slot) {
+        if(hit(CraftRow(width,slot,true))) {g_World->SelectRecipe(slot,true);return;}
+        if(hit(CraftRow(width,slot,false))) {g_World->SelectRecipe(slot);return;}
+    }
+}
+
 void DrawBagPanel(HDC dc,int width)
 {
-    RECT title={14,6,width/3,32};
+    RECT title={104,6,(std::min)(width-482,width>=1030?width/3:width),32};
     SelectObject(dc,g_DetailFont);
+    const auto filter=std::wstring(g_World->BagFilterName())+L"  0";
+    DrawActionButton(dc,BagFilterButton(),filter.c_str(),g_World->FilteringBag());
     DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-    if(width>=760) {
-        RECT hint={width/3,6,width-373,32};
+    if(width>=1030) {
+        RECT hint={width/3,6,width-486,32};
         SetTextColor(dc,RGB(184,207,201));
-        DrawTextW(dc,L"1–4  물품 사용",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
+        DrawTextW(dc,width>=1160?L"1–4 사용 · Alt 들기 · Shift 놓기":L"1–4 사용 · Alt 들기",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
     }
+    DrawActionButton(dc,BagCraftButton(width),L"제작 Ctrl+B");
     RECT backpack=BackpackButton(width);
     const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
     DrawActionButton(dc,backpack,action,true);
-    RECT next={width-200,6,width-100,32},close={width-96,6,width-12,32};
+    RECT next=PanelNextButton(width),close=PanelCloseButton(width);
     DrawActionButton(dc,next,L"다음 Space");
     DrawActionButton(dc,close,L"닫기 B");
     if(!g_World->BagResult().empty()) {
@@ -486,7 +558,7 @@ void DrawBagPanel(HDC dc,int width)
     const auto& items=g_World->BagItems();
     if(items.empty()) {
         RECT empty={18,55,width-16,100};
-        DrawTextW(dc,L"배낭이 비었습니다. 보급품이나 채집할 곳에 다가가 행동하세요.",-1,&empty,DT_WORDBREAK);
+        DrawTextW(dc,g_World->FilteringBag()?L"이 분류의 물품이 없습니다. 0 또는 왼쪽 위 분류 버튼으로 바꾸세요.":L"배낭이 비었습니다. 보급품이나 채집할 곳에 다가가 행동하세요.",-1,&empty,DT_WORDBREAK);
     }
     for(int slot=0;slot<4;++slot) {
         const int index=g_World->BagPage()*4+slot;
@@ -513,8 +585,9 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
     const bool equipment=window==g_EquipmentWindow;
     const bool dialogue=window==g_DialogueWindow;
     const bool bag=dialogue && g_World && g_World->BagOpen();
-    const bool pages=dialogue && g_World && !bag && !g_InspectionVisible && !g_VisibleDialogue.empty();
-    const bool clickable=actionMenu || equipment || bag || pages;
+    const bool craft=dialogue && g_World && g_World->CraftingOpen();
+    const bool pages=dialogue && g_World && !bag && !craft && !g_InspectionVisible && !g_VisibleDialogue.empty();
+    const bool clickable=actionMenu || equipment || bag || craft || pages;
     if(message==WM_NCHITTEST) return clickable?HTCLIENT:HTTRANSPARENT;
     if(clickable && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if(clickable && message==WM_RBUTTONUP) {SetActionMenu(!g_ActionMenuOpen);return 0;}
@@ -533,21 +606,28 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             }
             return 0;
         }
+        if(craft) {ClickCraftPanel(width,point);return 0;}
         if(pages) {
             const int height=int(std::lround(area.bottom/g_UiScale));
             if(g_World->HasDialoguePages() && point.y>=height-32 && point.x>=width-90) g_World->NextDialoguePage();
             return 0;
         }
+        const RECT filter=BagFilterButton();
+        if(PtInRect(&filter,point)) {g_World->CycleBagFilter();return 0;}
         const RECT backpack=BackpackButton(width);
         if(PtInRect(&backpack,point)) {g_World->ToggleBackpack();return 0;}
-        if(point.y>=4 && point.y<32 && point.x>=width-200) {
-            if(point.x>=width-96) g_World->DismissDialogue();
-            else g_World->NextDialoguePage();
-            return 0;
-        }
+        const RECT openCraft=BagCraftButton(width),close=PanelCloseButton(width),next=PanelNextButton(width);
+        if(PtInRect(&openCraft,point)) {g_World->OpenCrafting();return 0;}
+        if(PtInRect(&close,point)) {g_World->DismissDialogue();return 0;}
+        if(PtInRect(&next,point)) {g_World->NextDialoguePage();return 0;}
         for(int slot=0;slot<4;++slot) {
             RECT cell=BagCell(slot,width);
-            if(PtInRect(&cell,point)) {g_World->UseBagSlot(slot);break;}
+            if(PtInRect(&cell,point)) {
+                if(GetKeyState(VK_SHIFT)&0x8000) g_World->DropBagSlot(slot);
+                else if(GetKeyState(VK_MENU)&0x8000) g_World->HoldBagSlot(slot);
+                else g_World->UseBagSlot(slot);
+                break;
+            }
         }
         return 0;
     }
@@ -649,6 +729,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		}
 		else if(actionMenu) DrawActionMenu(dc,logicalWidth);
 		else if(bag) DrawBagPanel(dc,logicalWidth);
+        else if(craft) DrawCraftPanel(dc,logicalWidth);
 		else if(g_InspectionVisible)
 		{
 			DrawInspectionPanel(dc);
@@ -770,6 +851,7 @@ void RunGameShortcut(int key, int mods)
 	{
 		auto* previous = g_World;
 		g_World = new PrototypeWorld(g_Renderer, g_ViewWidth, g_ViewHeight);
+        g_World->StartAtHome();
 		delete previous;
 		g_World->EnableBackgroundPrefetch();
 		g_StatusValues = {{-1,-1,-1,-1,-1,-1}};
@@ -780,9 +862,22 @@ void RunGameShortcut(int key, int mods)
 
     if(g_World->IsIncapacitated() && key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
 	if(key==GLFW_KEY_R && (mods & GLFW_MOD_SHIFT)) {g_World->ToggleSleep();return;}
+    if(g_World->IsSleeping() && key>=GLFW_KEY_1 && key<=GLFW_KEY_3) {
+        g_World->PlanSleep(key-GLFW_KEY_1+1);return;
+    }
     if(g_World->IsSleeping() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
     if(g_World->BackpackBusy() && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
-    if (key == GLFW_KEY_ESCAPE) g_World->DismissDialogue();
+    if(key==GLFW_KEY_ESCAPE) {g_World->DismissDialogue();g_World->CancelCrafting();return;}
+    if(key==GLFW_KEY_6) {g_World->ToggleFlashlight();return;}
+    if(key==GLFW_KEY_B && (mods & GLFW_MOD_CONTROL)) {
+        if(g_World->CraftingOpen()) g_World->DismissDialogue();
+        else g_World->OpenCrafting();
+        return;
+    }
+    if(g_World->CraftingOpen()) {
+        if(key==GLFW_KEY_SPACE) {g_World->CycleCrafting();return;}
+        if(key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {g_World->SelectRecipe(key-GLFW_KEY_1,(mods & GLFW_MOD_SHIFT)!=0);return;}
+    }
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
 	if (key == GLFW_KEY_G) {
         if(mods & GLFW_MOD_SHIFT) g_World->DrillBedrock();
@@ -795,8 +890,12 @@ void RunGameShortcut(int key, int mods)
     }
     if(key>=GLFW_KEY_1 && key<=GLFW_KEY_3 && g_World->SelectHomeSite(key-GLFW_KEY_1,(mods & GLFW_MOD_SHIFT)!=0)) return;
     if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
-        g_World->UseBagSlot(key-GLFW_KEY_1);return;
+        if(mods & GLFW_MOD_SHIFT) g_World->DropBagSlot(key-GLFW_KEY_1);
+        else if(mods & GLFW_MOD_ALT) g_World->HoldBagSlot(key-GLFW_KEY_1);
+        else g_World->UseBagSlot(key-GLFW_KEY_1);
+        return;
     }
+    if(g_World->BagOpen() && key==GLFW_KEY_0) {g_World->CycleBagFilter();return;}
     if(g_World->BagOpen() && key==GLFW_KEY_5) {g_World->ToggleBackpack();return;}
     if (key == GLFW_KEY_LEFT_CONTROL) g_World->BlockSupplyGuard();
 	if (key == GLFW_KEY_V) g_World->StoreResources();
@@ -818,7 +917,8 @@ void RunGameShortcut(int key, int mods)
         const auto path=PersonalSavePath(key==GLFW_KEY_F5);
         if(key==GLFW_KEY_F5) g_World->SaveGame(path);
         else {
-            auto restored=PrototypeWorld::LoadGame(path,g_Renderer,g_ViewWidth,g_ViewHeight);
+            const auto slot=!path.empty() && (mods & GLFW_MOD_SHIFT)?path+L".rest":path;
+            auto restored=PrototypeWorld::LoadGame(slot,g_Renderer,g_ViewWidth,g_ViewHeight);
             if(!restored) g_World->ReportLoadFailure();
             else {
                 delete g_World;
@@ -834,14 +934,22 @@ void RunGameShortcut(int key, int mods)
     }
 	if (key == GLFW_KEY_Q) g_World->InspectFacility();
 	if (key == GLFW_KEY_K) g_World->StudyFacility();
-	if (key == GLFW_KEY_J) g_World->ShowJournal();
+    if(key==GLFW_KEY_J) {
+        if(mods & GLFW_MOD_ALT) g_World->ShowRequestJournal();
+        else g_World->ShowJournal();
+    }
 	if (key == GLFW_KEY_H) g_World->ShowLocation();
 	if (key == GLFW_KEY_M) g_World->ReceiveMorse();
 
 	if (key == GLFW_KEY_E) g_World->Interact((mods & GLFW_MOD_SHIFT)!=0);
-	if (key == GLFW_KEY_I) g_World->ShowVillage();
+    if(key==GLFW_KEY_I) {
+        if(mods & GLFW_MOD_CONTROL) g_World->OfferFirstAid();
+        else if(mods & (GLFW_MOD_ALT|GLFW_MOD_SHIFT)) g_World->DealWithResident((mods & GLFW_MOD_ALT)!=0,false);
+        else g_World->ShowVillage();
+    }
 	if (key == GLFW_KEY_Y) {
-        if(mods & GLFW_MOD_ALT) g_World->ExchangeCrop(true);
+        if((mods & GLFW_MOD_CONTROL) && (mods & GLFW_MOD_SHIFT)) g_World->DealWithResident(false,true);
+        else if(mods & GLFW_MOD_ALT) g_World->ExchangeCrop(true);
         else if(mods & GLFW_MOD_CONTROL) g_World->ExchangeCrop(false);
         else g_World->HelpResident((mods & GLFW_MOD_SHIFT)!=0);
     }
@@ -850,7 +958,7 @@ void RunGameShortcut(int key, int mods)
 
 	if (key == GLFW_KEY_R) g_World->BroadcastSignal();
 
-	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->QuickCollect(); }
+	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->CollectFocusedLoot(); }
 
 	if (key == GLFW_KEY_Z) g_World->MeleeAttack();
 
@@ -890,20 +998,35 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
     RunGameShortcut(key,mods);
 }
 
-void MouseInput(GLFWwindow* window, int button, int action, int)
+// Use the centre of the same framebuffer pixel for both hover and clicks.
+// HUD children may be HTTRANSPARENT, but their pixels never select the world.
+bool WorldPointer(GLFWwindow* window,double& u,double& v)
+{
+    if(!g_World || !g_Renderer || g_ActionMenuOpen || g_World->BagOpen() || g_World->CraftingOpen() ||
+       !glfwGetWindowAttrib(window,GLFW_HOVERED)) return false;
+    int width,height,fbWidth,fbHeight;
+    glfwGetWindowSize(window,&width,&height);
+    glfwGetFramebufferSize(window,&fbWidth,&fbHeight);
+    if(width<=0 || height<=0 || fbWidth<=0 || fbHeight<=0) return false;
+    double x,y;
+    glfwGetCursorPos(window,&x,&y);
+    if(x<0 || y<0 || x>=width || y>=height) return false;
+    const HWND parent=glfwGetWin32Window(window);
+    if(ChildWindowFromPointEx(parent,{LONG(x),LONG(y)},CWP_SKIPINVISIBLE)!=parent) return false;
+    u=(int(x*fbWidth/width)+.5)/fbWidth;
+    v=(int(y*fbHeight/height)+.5)/fbHeight;
+    return true;
+}
+
+void MouseInput(GLFWwindow* window, int button, int action, int mods)
 {
     if(action!=GLFW_RELEASE || !g_World) return;
     if(button==GLFW_MOUSE_BUTTON_RIGHT) {SetActionMenu(!g_ActionMenuOpen);return;}
     if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
     if(g_ActionMenuOpen) {SetActionMenu(false);return;}
-    if(g_World->BagOpen() || !g_Renderer) return;
-    int width=0,height=0;
-    glfwGetWindowSize(window,&width,&height);
-    if(width<=0 || height<=0) return;
-    double x=0.,y=0.;
-    glfwGetCursorPos(window,&x,&y);
-    g_World->InteractAt(float((x/width-.5)*g_Renderer->ViewWidth()),
-        float((.5-y/height)*g_Renderer->ViewHeight()));
+    double u,v;
+    if(WorldPointer(window,u,v))
+        g_World->InteractAt(float((u-.5)*g_Renderer->ViewWidth()),float((.5-v)*g_Renderer->ViewHeight()),(mods & GLFW_MOD_ALT)!=0);
 }
 
 int main(int argc, char** argv)
@@ -1005,6 +1128,7 @@ int main(int argc, char** argv)
     }
     if(!showTitle) g_World=useSeed?new PrototypeWorld(g_Renderer,1280,720,requestedSeed):
         new PrototypeWorld(g_Renderer,1280,720);
+    if(!showTitle && g_World) g_World->StartAtHome();
     InitializeGameLogo(gameWindow);
 	g_DialogueWindow = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 90, 548, 1100, 152, gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
 	g_OriginalDialogueWindowProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_DialogueWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(DialogueWindowProc)));
@@ -1205,7 +1329,10 @@ int main(int argc, char** argv)
         const float delta = static_cast<float>((std::min)(now - lastFrame, 0.1));
 		lastFrame = now;
 		UpdateMovement(window,*g_World,!g_ActionMenuOpen);
-		g_World->Update(delta);
+		if(g_World->AdvanceFrame(delta)) {
+            const auto slot=PersonalSavePath(true);
+            g_World->SaveGame(slot.empty()?slot:slot+L".rest",true);
+        }
         g_Audio.update(g_World->SoundScene(),g_World->TakeSoundEvents());
         if(!drawable) {
             // Only iconification pauses game time. A hidden or empty surface still runs the world.
@@ -1231,7 +1358,10 @@ int main(int argc, char** argv)
 		const bool measureBackground=measureGpu && captureStages && g_Renderer->HasPhotoAssets();
 		if(measureBackground) g_Renderer->SetBackgroundGpuQueries(&backgroundGpuQueries[gpuWrite*2]);
 		if(captureStages) g_Renderer->SetSubmissionProfile(&stages.submission);
-		g_World->Render(static_cast<float>(now),captureStages?&stages.world:nullptr);
+		double u=-1,v=-1;
+        WorldPointer(window,u,v);
+        g_Renderer->SetPointer(u,v);
+        g_World->Render(static_cast<float>(now),captureStages?&stages.world:nullptr);
 		if(measureBackground) g_Renderer->SetBackgroundGpuQueries(nullptr);
 		if(captureStages) {
 			g_Renderer->SetSubmissionProfile(nullptr);

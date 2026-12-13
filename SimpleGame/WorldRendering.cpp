@@ -4,6 +4,7 @@
 #include "FacilityArtRules.h"
 #include "BuildingModel.h"
 #include "Renderer.h"
+#include "ItemArt.h"
 #include "ScreenScale.h"
 #include "WorldBackground.h"
 #include "BridgeRoad.h"
@@ -14,49 +15,6 @@
 #include <cmath>
 
 namespace {
-    // The two trails share a tile near the junction. Keep their silhouettes separate.
-    void DrawTrailPost(Renderer& r,float x,float y,bool field)
-    {
-        x+=field?-8.f:8.f;
-        const float red=field?.51f:.99f, green=field?.82f:.61f;
-        r.DrawGroundShadow(x,y,13,5,.75f);
-        r.DrawLine(x,y,x,y+17,3,.16f,.16f,.14f);
-        r.DrawLine(x-1,y+1,x-1,y+16,1,.64f,.59f,.46f);
-        r.DrawLine(x-3,y+1,x+3,y+1,2,.36f,.36f,.32f);
-        r.DrawDiamond(x,y+14,16,14,.10f,.14f,.14f);
-        r.DrawDiamond(x,y+14,13,11,red,green,.23f);
-        if(field) {
-            r.DrawLine(x-3,y+14,x,y+12,2,.13f,.29f,.14f);
-            r.DrawLine(x,y+12,x+2,y+16,2,.13f,.29f,.14f);
-        } else {
-            r.DrawLine(x-2,y+16,x+2,y+12,2,.33f,.19f,.09f);
-            r.DrawLine(x-2,y+12,x+2,y+16,2,.33f,.19f,.09f);
-        }
-    }
-
-    void DrawWaterStation(Renderer& r,float x,float y)
-    {
-        r.DrawGroundShadow(x+3,y,49,15,.9f);
-        r.DrawDiamond(x,y+2,39,15,.19f,.21f,.20f);
-        r.DrawDiamond(x,y+4,38,14,.46f,.47f,.42f);
-        // Ribbed cylindrical reservoir, inspection hatch and external tap.
-        for(int i=-11;i<=11;++i) {
-            const float arc=sqrtf(121.f-i*i)/11.f;
-            const float light=.42f+.48f*arc-.018f*i;
-            const float base=y+8-4*arc;
-            r.DrawLine(x+i,base,x+i,base+23,1.2f,.14f*light,.57f*light,.60f*light);
-            for(float h:{1.f,16.f,22.f})
-                r.DrawLine(x+i,base+h,x+i,base+h+2,1.2f,.55f*light,.63f*light,.60f*light);
-            r.DrawLine(x+i,y+32-4*arc,x+i,y+32+4*arc+.2f,1.2f,.36f,.60f,.59f);
-        }
-        r.DrawLine(x-4,y+33,x+3,y+33,4,.15f,.23f,.23f);
-        r.DrawLine(x-4,y+34,x+3,y+34,2,.65f,.72f,.67f);
-        r.DrawDiamond(x-2,y+14,7,10,.78f,.98f,.96f);
-        r.DrawCircle(x-2,y+13,3,10,.78f,.98f,.96f);
-        r.DrawLine(x+10,y+12,x+17,y+12,3,.62f,.61f,.49f);
-        r.DrawLine(x+17,y+13,x+17,y+8,2,.72f,.71f,.60f);
-        r.DrawLine(x+12,y+15,x+17,y+15,2,.91f,.46f,.21f);
-    }
     const auto kActorMargins=[] {
         std::array<float,3> margins={{190.f*WorldContent::kGameplayZoom,
             290.f*WorldContent::kGameplayZoom,100.f*WorldContent::kGameplayZoom}};
@@ -166,6 +124,12 @@ float PrototypeWorld::PlayerRenderElevation() const {
         AlleyHeightOffsetAt(m_PlayerX,m_PlayerY) : 0.f;
 }
 
+float PrototypeWorld::BackpackRenderElevation() const {
+    if(m_BackpackGround.usesBuildingSurface) return m_BackpackGround.elevation;
+    return m_BackgroundPilotEnabled && m_Renderer->HasPhotoAssets()?
+        AlleyHeightOffsetAt(m_BackpackGround.x,m_BackpackGround.y):0.f;
+}
+
 void PrototypeWorld::ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player) const {
     WorldToScreen(worldX,worldY,screenX,screenY);
     if(player) {
@@ -245,13 +209,18 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,playerPhase,entryBlend);
     m_Renderer->SetWorldLayout(m_Layout);
     m_Renderer->BeginFrame(elapsedSeconds);
-    m_Renderer->SetWorldLight(DayLighting::At(DayLighting::WorldHour(m_WorldSeconds)));
+    using Pick=Renderer::PickKind;
+    const bool interactive=!m_Sleeping && !BackpackBusy() && !m_BagOpen && !m_CraftingOpen && !IsIncapacitated();
+    m_Renderer->BeginPicking(interactive?this:nullptr,HomeAddress(m_Interior),m_PlayerFloor,
+        interactive && BackpackWithinReach());
+    const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
+    m_Renderer->SetWorldLight(DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather));
     const auto setupDone=profile?Clock::now():started;
-    if(!indoors && m_Renderer->HasPhotoAssets()) {
+    if(m_Renderer->HasPhotoAssets()) {
         PrepareWorldBackground();
         m_Renderer->SetLandLighting(m_BackgroundPilotEnabled && m_GroundLightingEnabled);
     }
-    for(int band=0;(indoors || !m_Renderer->HasPhotoAssets()) && band<8;++band)
+    for(int band=0;!m_Renderer->HasPhotoAssets() && band<8;++band)
     {
         const float y=-m_WindowHeight*.5f+(band+.5f)*m_WindowHeight/8.f;
         const float tint=float(band)/7.f;
@@ -259,17 +228,17 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             0.025f+tint*0.025f,0.055f+tint*0.045f,0.072f+tint*0.052f);
     }
     const auto groundStart=profile?Clock::now():setupDone;
-    if(!indoors) DrawGround(profile?&profile->backgroundDrawMs:nullptr);
+    DrawGround(profile?&profile->backgroundDrawMs:nullptr);
     const auto groundDone=profile?Clock::now():groundStart;
     const int centerX=int(floorf(m_CameraX)),centerY=int(floorf(m_CameraY));
     const int radius=VisibleTileRadius();
     constexpr int terrainDecoration=5;
+    constexpr int droppedBackpack=10;
     auto& actors=m_VisibleRenderActors;
     actors.clear();
     actors.reserve(m_Residents.size()+m_Loot.size()+128);
     auto addActor=[&](ActorId id,int kind,int index) {
-        if(indoors && kind!=4) {
-            if(kind!=2) return;
+        if(indoors && kind==2 && m_Residents[index].interior.model>=0) {
             const auto& npc=m_Residents[index];
             if(HomeAddress(npc.interior)!=HomeAddress(m_Interior) || npc.floor!=m_PlayerFloor) return;
         }
@@ -277,36 +246,43 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(actor && actor->IsActive())
             actors.push_back({actor->GetWorldX(),actor->GetWorldY(),kind,index,actors.size()});
     };
-    addActor(m_EquipmentCacheActor,0,0);
-    for(int index=0;index<int(m_Loot.size());++index)
-        if(!m_Loot[index].collected) addActor(m_LootActors[index],1,index);
+    if(StarterItemsVisible()) {
+        if(!m_Weapons.hasGun) addActor(m_EquipmentCacheActor,0,0);
+        for(int index=0;index<int(m_Loot.size());++index)
+            if(!m_Loot[index].collected) addActor(m_LootActors[index],1,index);
+    }
     for(int index=0;index<int(m_Residents.size());++index)
         if(m_Residents[index].IsAutonomous()) addActor(m_ResidentActors[index],2,index);
     if(!m_WorldEnded) addActor(m_PlayerActor,4,0);
-    auto villageMarker=[&](const WalkTile& tile,int kind) {
-        if(indoors) return;
-        if(abs(tile[0]-centerX)<=radius && abs(tile[1]-centerY)<=radius)
-            actors.push_back({float(tile[0]),float(tile[1]),kind,0,actors.size()});
-    };
-    auto trail=[&](const std::vector<WalkTile>& path,int kind) {
-        for(size_t i=2;i<path.size();i+=3) villageMarker(path[i],kind);
-        if(!path.empty() && path.size()%3!=0) villageMarker(path.back(),kind);
-    };
-    trail(m_FieldPath,7);
-    trail(m_WorkshopPath,8);
-    villageMarker(m_WaterPoint,6);
+    if(BackpackOnGround() && ((m_BackpackGround.interior.model<0) ||
+        (m_Interior.model==m_BackpackGround.interior.model && m_Interior.index==m_BackpackGround.interior.index &&
+         m_Interior.facility==m_BackpackGround.interior.facility && m_PlayerFloor==m_BackpackGround.floor))) {
+        actors.push_back({m_BackpackGround.x,m_BackpackGround.y,droppedBackpack,0,actors.size()});
+    }
+    if(abs(m_WaterPoint[0]-centerX)<=radius && abs(m_WaterPoint[1]-centerY)<=radius)
+        actors.push_back({float(m_WaterPoint[0]),float(m_WaterPoint[1]),6,0,actors.size()});
+    constexpr int neighborhoodTap=11;
+    for(int i=0;i<int(m_NeighborhoodWater.size());++i) {
+        const auto& outlet=m_NeighborhoodWater[i];
+        const auto t=outlet.access;
+        if(outlet.placed && abs(t[0]-centerX)<=radius && abs(t[1]-centerY)<=radius)
+            actors.push_back({float(t[0]),float(t[1]),neighborhoodTap,i,actors.size()});
+    }
     for(int i=0;i<int(m_Guards.size());++i) addActor(m_Guards[i].actor,9,i);
     m_Renderer->ClearActorSightlines();
     const float playerHeight=PlayerRenderElevation();
     const auto& supplies=RoomSupplies();
     const unsigned taken=supplies.empty()?0:TakenSupplies();
     const auto& furnishings=RoomDecorations();
-    if(!furnishings.empty()) {
+    if(!furnishings.empty() && !m_Renderer->UseCachedRoomMarks(m_WorldSeed,m_DecorKey,m_Interior.model)) {
         std::vector<Renderer::RoomMark> marks;
         marks.reserve(furnishings.size()+supplies.size());
-        for(const auto& d:furnishings)
+        for(const auto& d:furnishings) {
+            const int kind=SupplyMesh::kind(d.asset);
+            const int textile=kind==SupplyMesh::HomeBed?1:kind==SupplyMesh::Sofa?2:kind==SupplyMesh::ShoeRack?3:0;
             marks.push_back({WorldContent::TilesToMetres(d.x-m_Interior.x),WorldContent::TilesToMetres(d.y-m_Interior.y),
-                d.w,d.d,SupplyMesh::lamp(d.asset)});
+                d.w,d.d,SupplyMesh::lamp(d.asset),textile,d.z});
+        }
         for(const auto& s:supplies) if(s.fixture>=0)
             marks.push_back({WorldContent::TilesToMetres(s.x-m_Interior.x),WorldContent::TilesToMetres(s.y-m_Interior.y),.62f,.39f,0});
         m_Renderer->SetRoomMarks(m_WorldSeed,m_DecorKey,m_Interior.model,marks);
@@ -323,18 +299,35 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(actor.kind==2 && m_Residents[actor.index].usesBuildingSurface) return m_Residents[actor.index].elevation;
         return m_BackgroundPilotEnabled && m_Renderer->HasPhotoAssets()?AlleyHeightOffsetAt(actor.x,actor.y):0.f;
     };
+    // Limit the full player rig and its sun pass at crowded sites. Reserve
+    // priority for a conversation partner before ranking visible neighbours.
+    const float detailRadius=WorldContent::MetresToTiles(m_Renderer->ViewZoom()>=1.6f?6.f:3.f);
+    std::array<std::pair<float,int>,4> closeResidents;
+    closeResidents.fill({detailRadius*detailRadius,-1});
     for(const auto& actor:actors) {
         if(actor.kind!=2 && actor.kind!=9) continue;
         float sx,sy; WorldToScreen(actor.x,actor.y,&sx,&sy);
         if(std::abs(sx)>m_WindowWidth*.5f+kActorMargins[0] || std::abs(sy)>m_WindowHeight*.5f+kActorMargins[2]) continue;
+        if(actor.kind==2) {
+            const float dx=actor.x-m_PlayerX,dy=actor.y-m_PlayerY;
+            const float distance2=dx*dx+dy*dy;
+            if(distance2<detailRadius*detailRadius) {
+                auto farthest=std::max_element(closeResidents.begin(),closeResidents.end());
+                const float rank=actor.index==m_ConversingResident?-1.f:distance2;
+                if(rank<farthest->first) *farthest={rank,actor.index};
+            }
+        }
         m_Renderer->AddActorSightline({WorldContent::TilesToMetres(actor.x-m_PlayerX),
             WorldContent::TilesToMetres(actor.y-m_PlayerY),elevation(actor)-playerHeight});
     }
     const bool photo=m_Renderer->HasPhotoAssets();
-    if(!indoors) {
     const bool cacheDecorations=photo && m_BackgroundPreparer!=nullptr;
     if(cacheDecorations && m_TerrainDecorations.empty())
         m_TerrainDecorations.resize(size_t(kWorldSide)*kWorldSide,TerrainDecorationState::Unknown);
+    if(cacheDecorations) {
+        for(const auto& actor:actors) if(actor.kind==neighborhoodTap || actor.kind==6)
+            m_TerrainDecorations[(int(actor.y)+kWorldExtent)*kWorldSide+int(actor.x)+kWorldExtent]=TerrainDecorationState::Absent;
+    }
     auto propOffset=[&](int x,int y,int salt) {
         return photo?(Noise(x,y,salt)-.5f)*.88f:0.f;
     };
@@ -432,23 +425,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         if(cached) *cached=blocked?TerrainDecorationState::Absent:TerrainDecorationState::Present;
         if(!blocked) actors.push_back({x,y,terrainDecoration,0,actors.size()});
     }
-    // Keep the city-centre spawn and all navigation cells intact. Paint the
-    // supply bays on the ground before actors so the markings never hide feet.
     if(photo && abs(centerX-m_StartX)<=radius+10 && abs(centerY-m_StartY)<=radius+10) {
-        auto bay=[&](int tx,int ty,bool water) {
-            float x,y;
-            WorldToScreen(float(tx),float(ty),&x,&y);
-            const float red=water?.38f:.95f,green=water?.80f:.73f,blue=water?.81f:.39f;
-            m_Renderer->DrawDiamond(x,y,94,54,.09f,.12f,.12f,.38f);
-            for(int dx:{-1,1}) for(int dy:{-1,1}) {
-                m_Renderer->DrawLine(x+dx*46,y,x+dx*27,y+dy*11,2,red,green,blue,.73f);
-                m_Renderer->DrawLine(x,y+dy*26,x+dx*15,y+dy*17,2,red,green,blue,.61f);
-            }
-            for(int i=-2;i<=2;++i)
-                m_Renderer->DrawLine(x-23+i*5,y-13-i*2.85f,x-16+i*5,y-12-i*2.85f,2,red,green,blue,.53f);
-        };
-        bay(m_StartX-2,m_StartY,false);
-        bay(m_WaterPoint[0],m_WaterPoint[1],true);
         // Stable, sparse wear around the junction. Avoid doors, lots and bridges.
         for(int ty=m_StartY-10;ty<=m_StartY+10;++ty)
         for(int tx=m_StartX-10;tx<=m_StartX+10;++tx) {
@@ -486,15 +463,14 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             }
         }
     }
-    } else {
-        float sx,sy;
-        WorldToScreen(float(m_Interior.x),float(m_Interior.y),&sx,&sy);
-        m_Renderer->DrawBuildingModel(m_Interior.model,sx,sy,m_Interior.facingX,m_Interior.facingY,
-            {WorldContent::TilesToMetres(m_PlayerX-m_Interior.x),WorldContent::TilesToMetres(m_PlayerY-m_Interior.y),
-             1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility));
-    }
+    // Keep the active floor and its occupants together above the outdoor scene.
+    auto insideActor=[&](const RenderActor& actor) {
+        return actor.kind==0 || actor.kind==1 || actor.kind==4 || (actor.kind==2 && m_Residents[actor.index].interior.model>=0) ||
+            (actor.kind==droppedBackpack && m_BackpackGround.interior.model>=0);
+    };
     // Preserve equal-depth submission order without allocating a sort buffer.
-    std::sort(actors.begin(),actors.end(),[](const RenderActor& a,const RenderActor& b) {
+    std::sort(actors.begin(),actors.end(),[&](const RenderActor& a,const RenderActor& b) {
+        if(indoors && insideActor(a)!=insideActor(b)) return insideActor(b);
         const float depthA=a.x+a.y,depthB=b.x+b.y;
         return depthA==depthB?a.order<b.order:depthA>depthB;
     });
@@ -531,13 +507,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     };
     // The camera looks from the negative x+y direction. Process each world
     // diagonal back to front so buildings and actors share the same layers.
-    for(int diagonal=radius*2;diagonal>=-radius*2;--diagonal)
-    {
+    auto drawOutdoorDiagonal=[&](int diagonal) {
         const int firstX=centerX-radius+(std::max)(diagonal,0);
         const int lastX=centerX+radius+(std::min)(diagonal,0);
-        for(int tileX=firstX;!indoors && tileX<=lastX;++tileX)
+        for(int tileX=firstX;tileX<=lastX;++tileX)
         {
             const int tileY=centerY+diagonal-(tileX-centerX);
+            if(indoors && tileX==m_Interior.x && tileY==m_Interior.y) continue;
             float sx,sy;
             WorldToScreen(float(tileX),float(tileY),&sx,&sy);
             if(fabsf(sx)>m_WindowWidth*0.5f+kActorMargins[0] ||
@@ -597,74 +573,115 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     DrawStreetProp(tileX,tileY,x,y,elapsedSeconds);
                 });
         }
+    };
+    // Finish the street before drawing the cutaway. Keep its color, but discard
+    // foreground depth so a neighbouring roof cannot obscure the active room.
+    for(int diagonal=radius*2;diagonal>=-radius*2-int(indoors);--diagonal)
+    {
+        const bool roomPass=diagonal < -radius*2;
+        if(roomPass) {
+            // Complete the rainy street before the sheltered floor is drawn.
+            // Exterior scenery remains visible around the cutaway.
+            m_Renderer->DrawRain(weather,m_WorldSeconds);
+            m_Renderer->BeginInteriorLayer();
+            float sx,sy;
+            WorldToScreen(float(m_Interior.x),float(m_Interior.y),&sx,&sy);
+            m_Renderer->DrawBuildingModel(m_Interior.model,sx,sy,m_Interior.facingX,m_Interior.facingY,
+                {WorldContent::TilesToMetres(m_PlayerX-m_Interior.x),WorldContent::TilesToMetres(m_PlayerY-m_Interior.y),
+                 1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility));
+            while(nextActor<actors.size() && !insideActor(actors[nextActor])) ++nextActor;
+        } else drawOutdoorDiagonal(diagonal);
         const float farEdge=float(centerX+centerY+diagonal);
-        while(nextActor<actors.size() && actors[nextActor].x+actors[nextActor].y>farEdge-1.f)
+        while(nextActor<actors.size() && (roomPass ||
+              ((!indoors || !insideActor(actors[nextActor])) && actors[nextActor].x+actors[nextActor].y>farEdge-1.f)))
         {
             const RenderActor& entry=actors[nextActor++];
-            if(entry.x+entry.y>farEdge) continue;
+            if(!roomPass && entry.x+entry.y>farEdge) continue;
             paintAt(entry.x,entry.y,[&](float sx,float sy) {
                 if(entry.kind==9) {
-                    // Tracked chassis, sensor housing and articulated strike arm.
-                    const float h=npcHeight;
                     const auto& guard=m_Guards[entry.index];
-                    m_Renderer->BeginActorDepth(sy,elevation(entry),h);
-                    const float suspension=std::sin(guard.treadPhase*6.283185f)*h*.011f;
-                    m_Renderer->DrawRect(sx,sy+h*.13f,h*.78f,h*.23f,.16f,.19f,.20f);
-                    for(int tread=0;tread<5;++tread)
-                        m_Renderer->DrawRect(sx+h*(-.36f+(tread+guard.treadPhase)*.145f),sy+h*.12f,h*.045f,h*.085f,.35f,.39f,.36f);
-                    sy+=suspension;
-                    m_Renderer->DrawRect(sx,sy+h*.44f,h*.56f,h*.46f,.46f,.51f,.48f);
-                    m_Renderer->DrawRect(sx,sy+h*.71f,h*.38f,h*.15f,.14f,.22f,.23f);
-                    const float facing=guard.facingRight?1.f:-1.f;
-                    const float lift=guard.state==GuardState::Windup?1.f-(std::min)(1.f,guard.timer/1.2f):0.f;
-                    m_Renderer->DrawLine(sx+facing*h*.25f,sy+h*.48f,sx+facing*h*.46f,
-                        sy+h*(.22f+.61f*lift),h*.055f,.76f,.59f,.28f);
-                    const float head=sy+h*.95f;
-                    const bool strike=m_Guards[entry.index].state==GuardState::Windup;
-                    m_Renderer->DrawDiamond(sx,head,(strike?9.f:7.f),(strike?8.f:5.f),1.f,strike?.15f:.58f,.14f);
-                    m_Renderer->EndActorDepth();
-                } else if(entry.kind==6) {
-                    DrawWaterStation(*m_Renderer,sx,sy);
-                    const bool running=m_PumpState==PumpState::Operational;
-                    const bool fitted=running || m_PumpState==PumpState::Repaired;
-                    const bool flowing=m_PumpFlowUntil>m_WorldSeconds;
-                    // A broken linkage hangs down. The fitted lever moves only during transfer.
-                    const float lift=flowing?3.f*std::sin(m_WorldSeconds*9.f):0.f;
-                    m_Renderer->DrawLine(sx-12,sy+7,sx-12,sy+22,3,.31f,.34f,.32f);
-                    m_Renderer->DrawLine(sx-12,sy+22,sx-(fitted?22.f:15.f),sy+(fitted?24.f+lift:17.f),
-                        2.6f,.77f,.54f,.32f);
-                    m_Renderer->DrawCircle(sx-12,sy+22,1.7f,8,.78f,.76f,.63f);
-                    m_Renderer->DrawLine(sx+6,sy+8,sx+6,sy+22,3,.07f,.16f,.20f);
-                    if(m_WaterServings>0)
-                        m_Renderer->DrawLine(sx+6,sy+8,sx+6,sy+8+1.75f*m_WaterServings,1.6f,.53f,.91f,1.f);
-                    m_Renderer->DrawCircle(sx-2,sy+24,2.7f,10,.10f,.17f,.16f);
-                    m_Renderer->DrawCircle(sx-2,sy+24,1.8f,10,running?.35f:1.f,running?1.f:fitted?.8f:.34f,.28f);
-                    if(flowing) {
-                        for(int i=0;i<3;++i) {
-                            const float phase=std::fmod(m_WorldSeconds*1.4f+i/3.f,1.f);
-                            m_Renderer->DrawCircle(sx+17,sy+8-8*phase,.9f,6,.53f,.91f,1.f);
-                        }
+                    const bool charging=guard.state==GuardState::Windup;
+                    const bool alert=charging || guard.state==GuardState::Pursuit || guard.state==GuardState::Warning;
+                    const float collapse=guard.disabled?1.f-guard.collapseRemaining/1.25f:0.f;
+                    float turn=0.f;
+                    if(!guard.disabled && guard.target!=NoTarget &&
+                       (guard.target==PlayerTarget || (guard.target>=0 && guard.target<int(m_Residents.size())))) {
+                        const float tx=guard.target==PlayerTarget?m_PlayerX:m_Residents[guard.target].worldX;
+                        const float ty=guard.target==PlayerTarget?m_PlayerY:m_Residents[guard.target].worldY;
+                        const float base=guard.facingRight?.06f:-1.63f;
+                        const float delta=std::atan2(tx-entry.x,entry.y-ty)-base;
+                        const float aim=guard.state==GuardState::Warning?GuardMesh::ease((kGuardWarningSeconds-guard.timer)*2.f):
+                            guard.state==GuardState::Recovering?GuardMesh::ease(guard.timer*2.f):1.f;
+                        turn=std::remainder(delta,6.283185f)*aim;
                     }
-                } else if(entry.kind==7 || entry.kind==8) {
-                    DrawTrailPost(*m_Renderer,sx,sy,entry.kind==7);
+                    if(guard.Surveyor() && guard.state==GuardState::Idle && !guard.disabled)
+                        turn=.61f*std::sin(m_WorldSeconds*1.85f+guard.home[0]);
+                    const auto pose=GuardMesh::animate({
+                        float(m_WorldSeconds)+entry.index*1.71f,guard.treadPhase,
+                        charging?1.f-guard.timer/1.2f:0.f,
+                        guard.state==GuardState::Recovering?GuardMesh::unit((guard.timer-1.55f)/.45f):0.f,
+                        guard.impactRemaining/.22f,collapse,guard.facingRight,alert,guard.salvaged,turn
+                    });
+                    unsigned pick=0;
+                    if(guard.disabled && guard.collapseRemaining<=0.f && !guard.salvaged)
+                        pick=m_Renderer->RegisterPick(Pick::Wreck,entry.index,CanSalvage(entry.index));
+                    m_Renderer->DrawGroundShadow(sx,sy,npcHeight*.89f,npcHeight*.44f,.81f);
+                    const float z=elevation(entry);
+                    m_Renderer->DrawGuard(sx,sy-WorldContent::ProjectedHeight(z),z,guard.patrol,pose,pick,guard.Surveyor());
+                    if(pick) m_Renderer->TagLoot(pick,ItemArt::Count,std::hypot(entry.x-m_PlayerX,entry.y-m_PlayerY),
+                        sx,sy+WorldContent::ProjectedHeight(.65f));
+                } else if(entry.kind==neighborhoodTap) {
+                    const auto& outlet=m_NeighborhoodWater[entry.index];
+                    auto visualStock=outlet.stock; // Rendering must never renew a shared stock.
+                    const bool stocked=AvailableHarvest(visualStock,WaterOutletRule(outlet))>0;
+                    m_Renderer->DrawSupply(SupplyMesh::Outlet+int(stocked),sx,sy,0,
+                        m_Renderer->RegisterPick(Pick::Outlet,entry.index,ReachableOutlet(entry.index)>=0));
+                } else if(entry.kind==6) {
+                    const int state=int(m_PumpState)+(m_PumpFlowUntil>m_WorldSeconds?4:0);
+                    m_Renderer->DrawSupply(SupplyMesh::Tap+state,sx,sy,0,
+                        m_Renderer->RegisterPick(Pick::Water,0,CanClickWater()));
                 } else if(entry.kind==terrainDecoration)
                     DrawTerrainDecoration(entry.x,entry.y,sx,sy);
                 else if(entry.kind==2) {
                     const auto& npc=m_Residents[entry.index];
+                    const unsigned pick=m_Renderer->RegisterPick(Pick::Resident,entry.index,CanClickResident(entry.index));
                     const float z=elevation(entry);
                     if(npc.usesBuildingSurface) sy+=WorldContent::ProjectedHeight(z);
-                    if(m_Renderer->HasPlayerAnimation()) {
-                        m_Renderer->SetPlayerAnimation(npc.walking?PlayerMotion::Walk:PlayerMotion::Idle,npc.facing,npc.gaitPhase,
-                            npc.walking?(std::min)(1.f,npc.stepDistance/.12f):1.f);
+                    const int motion=npc.running?PlayerMotion::Run:npc.walking?PlayerMotion::Walk:PlayerMotion::Idle;
+                    const float idle=std::fmod(m_WorldSeconds*.43f+(entry.index%137)*.381966f,1.f);
+                    const float phase=npc.walking?npc.gaitPhase:idle;
+                    const float blend=npc.walking?(std::min)(1.f,npc.stepDistance/.12f):1.f;
+                    bool skinned=false;
+                    const bool fullRig=std::any_of(closeResidents.begin(),closeResidents.end(),
+                        [&](const auto& who){return who.second==entry.index;});
+                    if(fullRig || npcHeight*m_Renderer->ViewZoom()>=19.f) {
+                        BackpackMotion::Visual noPack;
+                        noPack.worn=false;
+                        const int variant=(entry.index/3+int(npc.isLegacy))&1;
+                        const bool working=npc.jobProgress>0.f && !npc.walking &&
+                            m_ConversingResident!=entry.index && npc.machineRecovery<=0.f && npc.threatWait<=0.f;
+                        const int gesture=npc.jobTask==MakeShaft || npc.jobTask==MakeDrill?3:4;
+                        m_Renderer->SetGesture(working?gesture:0,std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
+                        m_Renderer->SetClothing(4+2*(npc.role%3)+variant,0,false,pick,!fullRig);
+                        skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,npc.facing,phase,npc.interior.model<0,
+                            PlayerMotion::Idle,idle,blend,noPack);
+                        m_Renderer->SetClothing(0,0,false);
+                        m_Renderer->SetGesture(0,0.f);
+                    }
+                    if(!skinned && m_Renderer->HasPlayerAnimation()) {
+                        m_Renderer->SetPlayerAnimation(motion,npc.facing,phase,blend);
                         m_Renderer->DrawPlayerShadow(sx,sy,npcHeight,npc.interior.model<0);
+                        m_Renderer->SetBatchPick(pick);
                         m_Renderer->DrawPlayerSprite(sx,sy,npcHeight,z,
                             npc.role==1?.92f:.72f,npc.isLegacy?.68f:.90f,npc.role==2?.94f:.70f);
                         m_Renderer->SetPlayerAnimation(int(m_PlayerMotion),m_PlayerFacing,playerPhase,entryBlend);
-                    } else {
+                    } else if(!skinned) {
+                        m_Renderer->SetBatchPick(pick);
                         m_Renderer->BeginActorDepth(sy,z,npcHeight);
                         DrawCharacter(sx,sy,npc.isLegacy,npc.walking,false,npc.gaitPhase);
                         m_Renderer->EndActorDepth();
                     }
+                    m_Renderer->SetBatchPick(0);
                     if(entry.index==m_LastPumpVisitor && m_PumpFlowUntil>m_WorldSeconds) {
                         const float y=sy+npcHeight+6;
                         m_Renderer->DrawDiamond(sx,y,8,11,.05f,.15f,.18f);
@@ -674,25 +691,60 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 }
                 else if(entry.kind==4)
                     DrawCharacter(sx,sy,false,m_PlayerMoving,true);
+                else if(entry.kind==droppedBackpack) {
+                    const float ground=BackpackRenderElevation();
+                    m_Renderer->DrawGroundBackpack(sx,sy+WorldContent::ProjectedHeight(ground),ground,
+                        m_BackpackFacing,m_BackpackGround.interior.model<0,m_BackpackAction);
+                }
                 else DrawLevelObject(entry.kind,entry.index,elapsedSeconds);
             },entry.kind==4 || entry.kind==9 || (entry.kind==2 && !m_Residents[entry.index].usesBuildingSurface),entry.kind==4);
         }
     }
     m_Renderer->ClearActorSightlines();
-    m_Renderer->EndRoom();
-    for(const auto& decor:furnishings) {
+    for(int i=0;i<int(furnishings.size());++i) {
+        const auto& decor=furnishings[i];
         float x,y;
         WorldToScreen(decor.x,decor.y,&x,&y);
         if(std::abs(x)>m_WindowWidth*.5f+24.f ||
            std::abs(y+WorldContent::ProjectedHeight(decor.z))>m_WindowHeight*.5f+36.f) continue;
-        m_Renderer->DrawSupply(decor.asset,x,y,decor.z);
+        const int kind=SupplyMesh::kind(decor.asset);
+        const bool work=kind==SupplyMesh::ToolDesk || kind==SupplyMesh::ToolRack;
+        const bool usable=work || kind==SupplyMesh::Cistern || kind==SupplyMesh::Kitchen || kind==SupplyMesh::WashBasin ||
+            kind==SupplyMesh::ShoeRack || kind==SupplyMesh::Seats || SupplyMesh::isRest(kind) || kind==SupplyMesh::Wardrobe ||
+            kind==SupplyMesh::LockerBank || kind==SupplyMesh::FileDrawers || kind==SupplyMesh::Cartons ||
+            kind==SupplyMesh::Books || kind==SupplyMesh::ReadingTable || kind==SupplyMesh::Terminal;
+        const unsigned pick=usable?m_Renderer->RegisterPick(Pick::Furniture,i,
+            CanReachFurniture(i,work?1.8f:1.5f)):0;
+        m_Renderer->DrawSupply(decor.asset,x,y,decor.z,pick);
+        if(i==m_ProductionDesk) {
+            for(int item:{ItemArt::Shaft,ItemArt::Drill,ItemArt::MachinePart}) {
+                if(!HasBenchOutput(item)) continue;
+                const float offset=item==ItemArt::MachinePart?.51f:item==ItemArt::Drill?-.12f:.12f;
+                float px,py;
+                WorldToScreen(decor.x+WorldContent::MetresToTiles(offset),decor.y-WorldContent::MetresToTiles(.09f),&px,&py);
+                const auto id=m_Renderer->RegisterPick(Pick::BenchOutput,item,CanCollectBenchOutput(item));
+                m_Renderer->DrawSupply(item,px,py,decor.z+.90f,id);
+                if(item!=ItemArt::Shaft) m_Renderer->TagLoot(id,item,std::hypot(decor.x-m_PlayerX,decor.y-m_PlayerY),
+                    px,py+WorldContent::ProjectedHeight(decor.z+1.16f));
+            }
+        }
         if(decor.scatter>=0) {
             WorldToScreen(decor.scatterX,decor.scatterY,&x,&y);
             m_Renderer->DrawSupply(decor.scatter,x,y,decor.z);
         }
     }
+    for(const auto& drop:m_Dropped) {
+        const auto& loc=drop.location;
+        if(loc.floor!=m_PlayerFloor || HomeAddress(loc.interior)!=HomeAddress(m_Interior)) continue;
+        float x,y;
+        WorldToScreen(loc.x,loc.y,&x,&y);
+        if(std::abs(x)>m_WindowWidth*.5f+24.f ||
+           std::abs(y+WorldContent::ProjectedHeight(loc.elevation))>m_WindowHeight*.5f+36.f) continue;
+        const auto id=m_Renderer->RegisterPick(Pick::Dropped,drop.id,CanCollectDrop(drop));
+        m_Renderer->DrawSupply(drop.item,x,y,loc.elevation,id);
+        m_Renderer->TagLoot(id,drop.item,std::hypot(loc.x-m_PlayerX,loc.y-m_PlayerY),x,y+WorldContent::ProjectedHeight(loc.elevation+.2f));
+    }
     if(!supplies.empty()) {
-        const int nearest=NearbySupply();
         for(int i=0;i<int(supplies.size());++i) {
             const auto& item=supplies[i];
             float x,y;
@@ -700,17 +752,19 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             if(item.fixture>=0) m_Renderer->DrawSupply(item.fixture,x,y,item.feet.z);
             if(taken&(1u<<i)) continue;
             const float base=item.feet.z+(item.fixture>=0?SupplyMesh::CounterHeight:0.f);
-            m_Renderer->DrawSupply(item.item,x,y,base);
-            if(i==nearest) {
-                const float tip=y+WorldContent::ProjectedHeight(base)+13.f+std::sin(elapsedSeconds*3.f);
-                m_Renderer->DrawDiamond(x,tip,7,8,.06f,.12f,.12f);
-                m_Renderer->DrawDiamond(x,tip,4,5,1.f,.83f,.38f);
-            }
+            const auto id=m_Renderer->RegisterPick(Pick::Supply,i,CanClickSupply(i));
+            m_Renderer->DrawSupply(item.item,x,y,base,id);
+            m_Renderer->TagLoot(id,item.item,std::hypot(item.x-m_PlayerX,item.y-m_PlayerY),x,y+WorldContent::ProjectedHeight(base+.2f));
+
         }
     }
+    m_Renderer->EndRoom();
+    if(!indoors) m_Renderer->DrawRain(weather,m_WorldSeconds);
     m_Renderer->ResetWorldLight();
     InteractionFocus focus;
-    m_RenderedPrompt=GetInteractionPrompt(&focus);
+    const int closeItem=m_Renderer->NearLootItem();
+    m_RenderedPrompt=closeItem==ItemArt::Count?L"F  고철 · 기계부품 회수":
+        closeItem>=0?std::wstring(L"F  ")+ItemArt::Name(closeItem)+(closeItem==ItemArt::Cache?L" 열기":L" 줍기"):GetInteractionPrompt(&focus);
     if(focus.width>0) {
         float x,y;
         ActorWorldToScreen(focus.x,focus.y,&x,&y,false);
@@ -746,6 +800,27 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         for(float side:{-1.f,1.f})
             m_Renderer->DrawLine(doorScreenX+side*5*unit,doorScreenY+7*unit,doorScreenX,doorScreenY+2*unit,2*unit,.56f,.92f,.85f);
     }
+    if(m_FlashlightOn && !m_Sleeping && !BackpackBusy()) {
+        // Probe at wrist height so shelves below the beam do not occlude it.
+        // The indoor obstacle grid includes the current pose of the door.
+        const auto hand=m_Renderer->BeamHand();
+        const float fx=sinf(m_PlayerYaw),fy=-cosf(m_PlayerYaw);
+        const auto* layout=indoors?BuildingInterior::Get(m_Interior.model):nullptr;
+        const float door=layout?DoorProgress(m_Interior.facility,m_Interior.index):0.f;
+        auto* limits=m_Renderer->BeamLimits();
+        for(int i=0;i<=16;++i) {
+            const float slope=(i-8)/16.f;
+            for(int k=1;k<=50;++k) {
+                const float distance=k*.15f;
+                const float x=m_PlayerX+WorldContent::MetresToTiles(hand.x+(fx-slope*fy)*distance);
+                const float y=m_PlayerY+WorldContent::MetresToTiles(hand.y+(fy+slope*fx)*distance);
+                if(layout?layout->BlocksConversation(InteriorLocalPosition(m_Interior,x,y,
+                    m_PlayerElevation+hand.z-1.5f),door):!CanWalk(x,y)) {
+                    limits[i]=distance;break;
+                }
+            }
+        }
+    }
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
     if(!indoors) PrefetchBuildingModels(centerX,centerY,radius);
@@ -765,11 +840,12 @@ void PrototypeWorld::DrawWorldBackground() {
     camera.center={(m_CameraX-m_BackgroundCenterX)*4,(m_CameraY-m_BackgroundCenterY)*4,
         WorldContent::kCameraGroundOffsetPixels/(CameraProjection::Fixed35().up.z*camera.pixelsPerMetre)};
     const bool groundLighting=m_BackgroundPilotEnabled && m_GroundLightingEnabled;
-    m_Renderer->DrawWorldBackground(nullptr,camera,DayLighting::WorldHour(m_WorldSeconds),groundLighting);
+    m_Renderer->DrawWorldBackground(nullptr,camera,DayLighting::WorldHour(m_WorldSeconds),groundLighting,
+        DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds));
 }
 
 void PrototypeWorld::DrawFacadeShadows() {
-    const auto light=DayLighting::At(DayLighting::WorldHour(m_WorldSeconds));
+    const auto light=DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds));
     const float horizontal=hypotf(light.direction.x,light.direction.y);
     if(light.strength<.04f || horizontal<.02f || light.direction.z<.03f) return;
     const float dx=-light.direction.x/horizontal,dy=-light.direction.y/horizontal;
@@ -980,7 +1056,7 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
 	{
         // Cast one soft outline for each continuous deck interior. All of the
         // deck textures then render over their shadows, including the approaches.
-        const auto light=DayLighting::At(DayLighting::WorldHour(m_WorldSeconds));
+        const auto light=DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds));
         if(waterVisible && light.strength>.03f && light.direction.z>.03f) {
             const float reach=(std::min)(2.5f,1.4f/light.direction.z);
             const float shadowUv[]={0,0,1,0,1,1,0,1};
@@ -1652,9 +1728,11 @@ void PrototypeWorld::DrawBuilding(int x,int y,float sx,float sy)
     if(index<0)return;
     const auto& parcel=m_Buildings[index];
     const int model=parcel.model;
+    const int address=int(m_Facilities.size())+index;
     m_Renderer->DrawBuildingModel(model,sx,sy,parcel.facingX,parcel.facingY,
         {WorldContent::TilesToMetres(m_PlayerX-x),WorldContent::TilesToMetres(m_PlayerY-y),
-         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,false));
+         1.55f+PlayerRenderElevation()},BuildingVisibility(model,index,false),
+        m_Renderer->RegisterPick(Renderer::PickKind::Door,address,FindInteriorEntrance(false,address).model>=0));
 }
 
 void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elapsedSeconds)
@@ -1733,6 +1811,29 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
 void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player,float gaitPhase)
 {
     const float height=WorldContent::kPlayerScreenHeight;
+    if(player && m_Sleeping) {
+        const auto& items=RoomDecorations();
+        int index=m_RestIndex;
+        if(index<0 || index>=int(items.size()) || !SupplyMesh::isRest(items[index].asset)) {
+            index=NearbyRestFurniture();
+            m_RestIndex=index;
+        }
+        if(index>=0) {
+            const auto& bed=items[index];
+            const int kind=SupplyMesh::kind(bed.asset);
+            const float lift=kind==SupplyMesh::Bed?.90f:kind==SupplyMesh::Sofa?.66f:.77f;
+            float x,y; WorldToScreen(bed.x,bed.y,&x,&y);
+            BackpackMotion::Visual sleeping;
+            sleeping.worn=false;
+            const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
+            m_Renderer->SetClothing(clothes+(m_Boots?16:0),m_Wrapped?m_InjurySite:0,false);
+            m_Renderer->SetGesture(kind==SupplyMesh::Sofa?9:8,std::fmod(m_WorldSeconds*.022f,1.f));
+            const bool drawn=m_Renderer->DrawPlayerModel(x,y+WorldContent::ProjectedHeight(bed.z+lift),
+                bed.z+lift,PlayerMotion::Idle,7,0,false,0,0.f,1.f,sleeping);
+            m_Renderer->SetGesture(0,0.f);
+            if(drawn) return;
+        }
+    }
     if(player) {
         // A ground ring identifies the controlled character against both bright paving and dark roads.
         m_Renderer->BeginActorDepth(screenY,PlayerRenderElevation(),height);
@@ -1746,9 +1847,30 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         m_Renderer->EndActorDepth();
     }
     if(player) {
-        const float phase=m_PlayerMotion==PlayerMotion::Idle?m_PlayerIdlePhase:m_PlayerGaitPhase;
-        if(m_Renderer->DrawPlayerModel(screenX,screenY,PlayerRenderElevation(),m_PlayerMotion,
-            m_PlayerFacing,phase,m_Interior.model<0)) return;
+        const bool hasAction=m_BackpackState==BackpackState::PuttingDown || m_BackpackState==BackpackState::PickingUp;
+        const float elevation=PlayerRenderElevation();
+        BackpackMotion::Visual backpack;
+        backpack.worn=BackpackEquipped();
+        backpack.facingOffset=PlayerMotion::ShortestTurn(PlayerMotion::FacingAngle(m_PlayerFacing),m_PlayerYaw);
+        if(hasAction && m_BackpackSettle>0.f) {
+            backpack.worn=m_BackpackState==BackpackState::PuttingDown;
+        } else if(hasAction) {
+            backpack.action=m_BackpackAction;
+            backpack.landingLift=BackpackRenderElevation()-elevation;
+        }
+        const auto pose=PlayerMotion::PoseAtSpeed(m_PlayerPoseSpeed);
+        const float fromPhase=pose.from==PlayerMotion::Idle?m_PlayerIdlePhase:m_PlayerGaitPhase;
+        const float left=m_GestureEnd-m_WorldSeconds;
+        m_Renderer->SetGesture(left>0.f?m_Gesture:0,1.f-left/.72f);
+        const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
+        m_Renderer->SetClothing(clothes+(m_Boots?16:0),m_Wrapped?m_InjurySite:0,m_FlashlightOn && !m_Sleeping && !hasAction);
+        if(!m_Sleeping && !hasAction && !IsIncapacitated()) {
+            const int held=left<=0.f?m_HandTool:m_Gesture==3?ItemArt::Pick:m_Gesture==6?ItemArt::Drill:-1;
+            m_Renderer->SetHandTool(held);
+        }
+        if(m_Renderer->DrawPlayerModel(screenX,screenY,elevation,pose.to,
+            m_PlayerFacing,m_PlayerGaitPhase,m_Interior.model<0,
+            pose.from,fromPhase,pose.weight,backpack)) return;
     }
     const float bob=moving?sinf((player?m_PlayerGaitPhase:gaitPhase)*6.283185f)*WorldContent::ProjectedHeight(.035f):0.f;
     if(m_Renderer->HasPhotoAssets())

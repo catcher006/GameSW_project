@@ -19,6 +19,7 @@ uniform vec3 u_WorldSun;
 uniform float u_WorldSunStrength;
 uniform vec3 u_WaterAmbient;
 uniform vec3 u_WaterSunColor;
+uniform float u_Rain;
 uniform vec2 u_Viewport;
 in vec2 v_Uv;
 in vec2 v_ReflectionSpan;
@@ -26,6 +27,8 @@ flat in int v_TextureLayer;
 flat in int v_TerrainMask;
 flat in float v_TerrainSeed;
 layout(location=0) out vec4 FragColor;
+layout(location=1) out uint pickId;
+uniform uint u_Pick;
 uniform sampler2DArray u_PhotoAssets;
 uniform int u_PhotoSlots[53];
 uniform sampler2DArray u_SpriteAssets;
@@ -353,6 +356,22 @@ vec3 windRipples(vec2 p,vec2 dpdx,vec2 dpdy,mat2 axes,vec2 frequency,float heigh
     vec3 local=surfaceNoiseGradient(frequency*(axes*p));
     return vec3(height*transpose(axes)*(local.yz*frequency),local.x)*attenuation;
 }
+// Transient capillary rings perturb reflection normals, never shore geometry.
+// Keep every ring inside its jittered cell and fade below the pixel footprint.
+vec2 dropSlope(vec2 metres,float footprint) {
+    vec2 q=metres*.74;
+    vec3 seed=fract(floor(q).xyx*vec3(.1031,.11369,.13787));
+    seed+=dot(seed,seed.yzx+19.19);
+    seed=fract((seed.xxy+seed.yzz)*seed.zyx);
+    vec2 radial=fract(q)-.5-(seed.xy-.5)*.26;
+    float d=length(radial);
+    float age=fract(u_SurfaceTime*(1.1+.65*seed.x)+seed.z);
+    float wave=d-(.018+.27*age);
+    float width=.016+.36*footprint;
+    float pulse=wave/width;
+    float height=.24*pulse*exp(-pulse*pulse)*smoothstep(0.,.09,age)*(1.-smoothstep(.38,.93,age));
+    return radial/max(.01,d)*height*(1.-smoothstep(.30,.36,d));
+}
 vec4 waterSurface(vec2 world,int layer) {
     WaterRegion region=waterRegion(world,layer);
     float sea=region.ocean;
@@ -417,6 +436,11 @@ vec4 waterSurface(vec2 world,int layer) {
     float breakers=sea*(1.0-smoothstep(.8,5.1,depth));
     waves.xy+=region.inward*.061*breakers*cos(swashPhase)*smoothstep(-.42,.27,wash);
     waves.x-=(1.0-sea)*region.riverSlope*waves.y;
+    if(u_Rain>.001) {
+        float footprint=max(length(dx),length(dy));
+        float rain=u_Rain*(1.-smoothstep(.074,.18,footprint));
+        waves.xy+=rain*dropSlope(metres,footprint);
+    }
     vec3 normal=normalize(vec3(-waves.xy,1));
     const vec3 view=vec3(-.579228,-.579228,.573576);
     float fresnel=.0204+.9796*pow(1.0-max(dot(normal,view),0.0),5.0);
@@ -549,4 +573,6 @@ void main()
         if(FragColor.a<=(float(pattern[cell.y*4+cell.x])+.5)/16.0)discard;
         FragColor.a=1.0;
     }
+    if(FragColor.a<=0.0) discard;
+    pickId=u_Pick;
 }
