@@ -255,7 +255,7 @@ private:
         bool facility=false;
     };
 	using WalkTile=std::array<int,2>;
-    enum class ResidentRest { Awake, Returning, Entering, Sleeping };
+    enum class ResidentRest { Awake, Returning, Entering, Sleeping, ToSofa, Sitting, LeavingBed, LeavingSofa };
     enum class CropStage { Empty, Sprouting, Growing };
     enum class CropAction { Plant, Wait, Water, Harvest };
     struct CropPlot { CropStage stage=CropStage::Empty; float readyAt=0.f; };
@@ -435,6 +435,15 @@ private:
     void BuildRoom(const InteriorTarget& room,int floorId,int key,bool occupied,bool starter,
         std::vector<RoomDecor>& decor,std::vector<RoomSupply>& supplies,
         std::vector<int>& fixtures,int& productionDesk) const;
+    struct RestRoute {
+        RoomDecor furniture{};
+        std::vector<CameraProjection::Point> steps;
+    };
+    struct HomeRoutes { RestRoute bed,sofa; };
+    std::map<int,HomeRoutes> m_HomeRoutes;
+    const HomeRoutes& RoutesForHome(int address);
+    bool FollowRestRoute(ResidentNpc& npc,const RestRoute& route,bool leaving);
+    bool DrawRestingPerson(const RoomDecor& furniture,int clothing,int injury,unsigned pick);
     bool CanReachFurniture(int index,float range) const;
     int NearbyRestFurniture() const;
     bool FindBedApproach(CameraProjection::Point& localFeet) const;

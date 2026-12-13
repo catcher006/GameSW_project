@@ -6733,37 +6733,185 @@ bool PrototypeWorld::TryFillWaterFromOutlet(int exact)
     return true;
 }
 
-bool PrototypeWorld::UpdateResidentRest(ResidentNpc& npc)
+const PrototypeWorld::HomeRoutes& PrototypeWorld::RoutesForHome(int address)
 {
-    if(npc.home<0) return false;
-    if(npc.rest==ResidentRest::Sleeping && npc.fatigue<=0.f) npc.rest=ResidentRest::Awake;
-    const auto home=ResidentHomeEntrance(npc);
-    if(home.model<0) return false;
-    const bool inside=npc.interior.model>=0 && npc.interior.facility==home.facility &&
-        npc.interior.index==home.index && npc.floor==0;
-    if(npc.rest==ResidentRest::Awake) {
-        const bool urgentFood=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
-            npc.meals+npc.belongings[5]==0;
-        if(npc.fatigue<npc.restThreshold || urgentFood) return false;
-        npc.rest=inside?ResidentRest::Entering:ResidentRest::Returning;
+    auto result=m_HomeRoutes.try_emplace(address);
+    auto& paths=result.first->second;
+    if(!result.second) return paths;
+    const auto home=HomeEntrance(address);
+    const auto* layout=BuildingInterior::Get(home.model);
+    if(!layout) return paths;
+    std::vector<RoomDecor> decor;
+    std::vector<RoomSupply> supplies;
+    std::vector<int> fixtures;
+    int desk;
+    BuildRoom(home,0,address*17,true,false,decor,supplies,fixtures,desk);
+    bool bed=false,sofa=false;
+    for(const auto& d:decor) if(SupplyMesh::isRest(d.asset)) {
+        if(SupplyMesh::kind(d.asset)==SupplyMesh::Sofa) sofa=true;
+        else bed=true;
     }
-    if(npc.rest==ResidentRest::Returning) {
-        if(inside || AtWorkStation(npc,npc.home)) npc.rest=ResidentRest::Entering;
-        else return true;
-    }
-    if(npc.rest==ResidentRest::Entering) {
-        const auto local=InteriorLocalPosition(home,npc.worldX,npc.worldY,npc.elevation);
-        if(inside && local.y>=ModularBuildings::MainEntry(home.model).position.y+.80f) {
-            npc.rest=ResidentRest::Sleeping;
-            RecordMonitorEvent(npc.village,"resident_rest","주민이 자기 거처에서 휴식을 시작했습니다.",
-                GetWorkSite(npc.home).district);
-        } else {
-            WalkResidentThroughDoor(npc,home,true);
-            return true;
+    // One flood from the front landing. The same path is walked in reverse
+    // before handing control back to the outdoor route planner.
+    constexpr int side=161, origin=side*(side/2)+side/2;
+    constexpr float step=.25f;
+    const auto entry=layout->entry;
+    auto local=[&](int cell) {
+        return CameraProjection::Point{entry.x+step*(cell%side-side/2),
+            entry.y+1.60f+step*(cell/side-side/2),entry.z};
+    };
+    auto world=[&](CameraProjection::Point p) {
+        const auto q=ModularBuildings::Rotate(p,home.facingX,home.facingY);
+        return CameraProjection::Point{home.x+WorldContent::MetresToTiles(q.x),
+            home.y+WorldContent::MetresToTiles(q.y),p.z};
+    };
+    std::vector<int> parent(side*side,-1),queue{origin};
+    parent[origin]=origin;
+    for(size_t head=0;head<queue.size() && (bed || sofa);++head) {
+        const int cell=queue[head];
+        const auto p=local(cell),at=world(p);
+        for(const auto& d:decor) {
+            if(!SupplyMesh::isRest(d.asset)) continue;
+            const bool seat=SupplyMesh::kind(d.asset)==SupplyMesh::Sofa;
+            if(!(seat?sofa:bed)) continue;
+            const float x=std::abs(WorldContent::TilesToMetres(at.x-d.x))-d.w;
+            const float y=std::abs(WorldContent::TilesToMetres(at.y-d.y))-d.d;
+            if((std::max)(x,y)>.52f || (std::min)(x,y)>0.f || std::abs(at.z-d.z)>.3f) continue;
+            auto& path=seat?paths.sofa:paths.bed;
+            path.furniture=d;
+            for(int k=cell;;k=parent[k]) {
+                path.steps.push_back(world(local(k)));
+                if(k==origin) break;
+            }
+            std::reverse(path.steps.begin(),path.steps.end());
+            (seat?sofa:bed)=false;
+        }
+        if(cell%side==0 || cell%side==side-1 || cell/side==0 || cell/side==side-1) continue;
+        for(int delta:{1,-1,side,-side}) {
+            const int next=cell+delta;
+            if(parent[next]>=0) continue;
+            parent[next]=cell;
+            const auto feet=local(next);
+            if(feet.y<entry.y+1.55f || !layout->IsFlatInteriorSpot(feet,0)) continue;
+            const auto q=world(feet);
+            const bool blocked=std::any_of(decor.begin(),decor.end(),[&](const auto& d){
+                return std::abs(WorldContent::TilesToMetres(q.x-d.x))<d.w+.21f &&
+                       std::abs(WorldContent::TilesToMetres(q.y-d.y))<d.d+.21f;
+            });
+            if(!blocked) queue.push_back(next);
         }
     }
-    npc.goalX=npc.worldX;
-    npc.goalY=npc.worldY;
+    return paths;
+}
+
+bool PrototypeWorld::FollowRestRoute(ResidentNpc& npc,const RestRoute& route,bool leaving)
+{
+    const auto& path=route.steps;
+    if(path.empty()) return false;
+    // Derive progress from the saved feet rather than persisting a grid cursor.
+    int k=0;
+    float best=1.e9f;
+    for(int i=0;i<int(path.size());++i) {
+        const float x=path[i].x-npc.worldX,y=path[i].y-npc.worldY;
+        if(x*x+y*y<best) {best=x*x+y*y;k=i;}
+    }
+    const int last=leaving?0:int(path.size())-1;
+    const int dir=leaving?-1:1;
+    const float tolerance=WorldContent::MetresToTiles(.055f);
+    if(k==last && best<=tolerance*tolerance) {
+        npc.goalX=npc.worldX;npc.goalY=npc.worldY;
+        return true;
+    }
+    if(k!=last && (best<=tolerance*tolerance ||
+        (npc.worldX-path[k].x)*(path[k+dir].x-path[k].x)+(npc.worldY-path[k].y)*(path[k+dir].y-path[k].y)>0.f)) {
+        const auto start=path[k];
+        k+=dir;
+        while(k!=last && (path[k+dir].x==start.x || path[k+dir].y==start.y)) k+=dir;
+    }
+    npc.goalX=path[k].x;npc.goalY=path[k].y;
+    return false;
+}
+
+bool PrototypeWorld::UpdateResidentRest(ResidentNpc& npc)
+{
+    using R=ResidentRest;
+    if(npc.home<0) return false;
+    const auto home=ResidentHomeEntrance(npc);
+    if(home.model<0) return false;
+    const bool inside=HomeAddress(npc.interior)==npc.home && npc.floor==0;
+    // A daytime break should not eliminate nightly sleep. Stagger bedtimes
+    // using the resident's existing fatigue preference, without new RNG.
+    const float hour=DayLighting::WorldHour(m_WorldSeconds);
+    const float offset=(npc.restThreshold-55.f)/20.f;
+    const bool night=hour>=21.5f+offset || hour<5.f+offset;
+    const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2;
+    const bool urgent=hungry || npc.hydration<35.f;
+    const bool bedtime=night && !urgent && npc.jobSite<0 && !npc.waterToCarry;
+    // A pending nighttime entry may have been interrupted before the doorstep.
+    // Re-evaluate it on waking hours before moving directly toward a distant door.
+    if(npc.rest==R::Entering && npc.interior.model<0 && !npc.usesBuildingSurface &&
+       (urgent || (!night && npc.fatigue<npc.restThreshold))) {
+        npc.rest=R::Awake;
+        npc.rethinkAt=0.f;
+        npc.workRoute.clear();
+    }
+    if(npc.rest==R::Awake) {
+        if((npc.fatigue<npc.restThreshold && !bedtime) || urgent) return false;
+        npc.rest=inside?R::Entering:R::Returning;
+    }
+    if(npc.rest==R::Returning) {
+        if(urgent) {npc.rest=R::Awake;npc.rethinkAt=0.f;return false;}
+        if(inside || AtWorkStation(npc,npc.home)) npc.rest=R::Entering;
+        else return true;
+    }
+    const bool lounge=npc.rest==R::ToSofa || npc.rest==R::Sitting || npc.rest==R::LeavingSofa;
+    if(npc.rest==R::Sleeping && (urgent || (!night && npc.fatigue<=0.f))) npc.rest=R::LeavingBed;
+    if(lounge && npc.rest!=R::LeavingSofa) {
+        const auto& shop=m_CityWorkshops[npc.village];
+        const bool work=npc.crateOrderPending || (shop.worker>=0 && shop.worker<int(m_Residents.size()) && &npc==&m_Residents[shop.worker] &&
+            (shop.oreOrder==OreOrder::Pending || HasResidentPowerOrder(shop.worker)));
+        if(urgent || bedtime || work ||
+           npc.woundAge>0.f || npc.fatigue>=npc.restThreshold ||
+           (npc.rest==R::Sitting && m_WorldSeconds>=npc.rethinkAt)) npc.rest=R::LeavingSofa;
+    }
+    if(npc.rest==R::LeavingBed || npc.rest==R::LeavingSofa) {
+        if(!inside && !npc.usesBuildingSurface) {
+            npc.rest=R::Awake;npc.rethinkAt=0.f;npc.workRoute.clear();
+            return false;
+        }
+        if(inside) {
+            const auto& routes=RoutesForHome(npc.home);
+            const auto& route=lounge?routes.sofa:routes.bed;
+            const auto feet=InteriorLocalPosition(home,npc.worldX,npc.worldY,npc.elevation);
+            const auto entry=ModularBuildings::MainEntry(home.model).position;
+            if(!route.steps.empty() && (feet.y>entry.y+1.66f || std::abs(feet.x-entry.x)>.10f) &&
+               !FollowRestRoute(npc,route,true)) return true;
+            if(lounge && bedtime && !routes.bed.steps.empty()) {
+                npc.rest=R::Entering;
+                npc.goalX=npc.worldX;npc.goalY=npc.worldY;
+                return true;
+            }
+        }
+        WalkResidentThroughDoor(npc,home,false);
+        return true;
+    }
+    if(!inside) {
+        WalkResidentThroughDoor(npc,home,true);
+        return true;
+    }
+    const auto& routes=RoutesForHome(npc.home);
+    const auto& route=lounge?routes.sofa:routes.bed;
+    if(route.steps.empty()) {
+        npc.rest=lounge?R::LeavingSofa:R::LeavingBed;
+        return true;
+    }
+    if(!FollowRestRoute(npc,route,false)) return true;
+    if(npc.rest==R::Entering || npc.rest==R::ToSofa) {
+        npc.rest=lounge?R::Sitting:R::Sleeping;
+        if(lounge) npc.rethinkAt=m_WorldSeconds+45.f;
+        else RecordMonitorEvent(npc.village,"resident_rest","주민이 자기 집 침대에서 잠들었습니다.",
+            GetWorkSite(npc.home).district);
+    }
     return true;
 }
 

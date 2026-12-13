@@ -694,7 +694,14 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     bool skinned=false;
                     const bool fullRig=std::any_of(closeResidents.begin(),closeResidents.end(),
                         [&](const auto& who){return who.second==entry.index;});
-                    if(fullRig || npcHeight*m_Renderer->ViewZoom()>=19.f) {
+                    const bool seated=npc.rest==ResidentRest::Sitting;
+                    if((seated || npc.rest==ResidentRest::Sleeping) && npc.home>=0 && HomeAddress(npc.interior)==npc.home) {
+                        const auto& paths=RoutesForHome(npc.home);
+                        const auto& route=seated?paths.sofa:paths.bed;
+                        const int variant=(entry.index/3+int(npc.isLegacy))&1;
+                        if(!route.steps.empty()) skinned=DrawRestingPerson(route.furniture,4+2*(npc.role%3)+variant,0,pick);
+                    }
+                    if(!skinned && (fullRig || npcHeight*m_Renderer->ViewZoom()>=19.f)) {
                         BackpackMotion::Visual noPack;
                         noPack.worn=false;
                         const int variant=(entry.index/3+int(npc.isLegacy))&1;
@@ -703,10 +710,10 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         const int gesture=npc.jobTask==MakeShaft || npc.jobTask==MakeDrill?3:4;
                         const float action=(m_WorldSeconds-npc.activityStart)/1.65f;
                         const bool active=action>=0.f && action<1.f && npc.activity;
-                        const int manner=npc.rest==ResidentRest::Sleeping?9:active?npc.activity:
+                        const int manner=active?npc.activity:
                             npc.woundAge>0.f?11:working?gesture:
                             npc.mournUntil>m_WorldSeconds?12:m_ConversingResident==entry.index?13:0;
-                        m_Renderer->SetGesture(manner,active?action:manner==9?idle:manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
+                        m_Renderer->SetGesture(manner,active?action:manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
                             std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
                         m_Renderer->SetClothing(4+2*(npc.role%3)+variant,0,false,pick,!fullRig);
                         skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,npc.facing,phase,npc.interior.model<0,
@@ -1948,6 +1955,23 @@ void PrototypeWorld::DrawStreetProp(int x, int y, float sx, float sy, float elap
 		LandscapePatch(m_Renderer,sx-9,sy,14,6,n,0.20f,0.25f,0.25f);
 	}
 }
+bool PrototypeWorld::DrawRestingPerson(const RoomDecor& furniture,int clothing,int injury,unsigned pick)
+{
+    const int kind=SupplyMesh::kind(furniture.asset);
+    const bool sofa=kind==SupplyMesh::Sofa;
+    const float z=furniture.z+(kind==SupplyMesh::Bed?.90f:sofa?0.f:.77f);
+    float x,y;WorldToScreen(furniture.x,furniture.y,&x,&y);
+    BackpackMotion::Visual rest;
+    rest.worn=false;
+    m_Renderer->SetClothing(clothing,injury,false,pick);
+    m_Renderer->SetGesture(sofa?9:8,std::fmod(m_WorldSeconds*.022f,1.f));
+    const bool drawn=m_Renderer->DrawPlayerModel(x,y+WorldContent::ProjectedHeight(z),
+        z,PlayerMotion::Idle,7,0,false,0,0.f,1.f,rest);
+    m_Renderer->SetGesture(0,0.f);
+    m_Renderer->SetClothing(0,0,false);
+    return drawn;
+}
+
 void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bool moving, bool player,float gaitPhase)
 {
     const float height=WorldContent::kPlayerScreenHeight;
@@ -1960,17 +1984,8 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         }
         if(index>=0) {
             const auto& bed=items[index];
-            const int kind=SupplyMesh::kind(bed.asset);
-            const float lift=kind==SupplyMesh::Bed?.90f:kind==SupplyMesh::Sofa?.66f:.77f;
-            float x,y; WorldToScreen(bed.x,bed.y,&x,&y);
-            BackpackMotion::Visual sleeping;
-            sleeping.worn=false;
             const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
-            m_Renderer->SetClothing(clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,false);
-            m_Renderer->SetGesture(kind==SupplyMesh::Sofa?9:8,std::fmod(m_WorldSeconds*.022f,1.f));
-            const bool drawn=m_Renderer->DrawPlayerModel(x,y+WorldContent::ProjectedHeight(bed.z+lift),
-                bed.z+lift,PlayerMotion::Idle,7,0,false,0,0.f,1.f,sleeping);
-            m_Renderer->SetGesture(0,0.f);
+            const bool drawn=DrawRestingPerson(bed,clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,0);
             if(drawn) return;
         }
     }

@@ -1700,7 +1700,7 @@ struct WorldExplorationTests {
             auto pixels=ReadFramePixels();
             assert(pixels!=previous && glGetError()==GL_NO_ERROR);
             previous.swap(pixels);
-            if(i==0) for(int action:{3,4,10,11,12,13}) {
+            if(i==0) for(int action:{3,4,8,9,10,11,12,13}) {
                 r.BeginFrame(1.f);r.BeginPicking(&w,-1,0,false);
                 r.SetGesture(action,.45f);
                 r.SetClothing(4,0,false,r.RegisterPick(Kind::Resident,i,true));
@@ -1777,6 +1777,29 @@ struct WorldExplorationTests {
         assert(!w.RecoverRemains(body) && w.m_Resources[ItemArt::Water]==water+1);
         assert(glGetError()==GL_NO_ERROR);
         std::cout<<"PASS: six resident outfits, rig pick mask, distance detail and conversation range\n";
+        const int owner=index==0?1:0;
+        auto& host=w.m_Residents[owner];
+        const auto& paths=w.RoutesForHome(host.home);
+        w.m_Interior=host.interior=w.ResidentHomeEntrance(host);
+        w.m_PlayerFloor=host.floor=0;
+        w.m_PlayerUsesBuildingSurface=host.usesBuildingSurface=true;
+        host.walking=host.running=false;
+        for(bool seated:{true,false}) {
+            const auto& route=seated?paths.sofa:paths.bed;
+            assert(!route.steps.empty());
+            const auto feet=route.steps.back();
+            host.rest=seated?PrototypeWorld::ResidentRest::Sitting:PrototypeWorld::ResidentRest::Sleeping;
+            host.worldX=feet.x;host.worldY=feet.y;host.elevation=w.m_PlayerElevation=feet.z;
+            w.m_SceneGraph.FindActor(w.m_ResidentActors[owner])->SetPosition(feet.x,feet.y);
+            Position(w,route.steps.front().x,route.steps.front().y,w.ActiveChunkRadius());
+            w.m_CameraX=route.furniture.x;w.m_CameraY=route.furniture.y;
+            r.SetViewZoom(7.f);
+            w.Render(0.f);
+            capture(seated?"../Release/seated39.bmp":"../Release/asleep39.bmp");
+            assert(RendererAssetTests::PickPixel(r,Kind::Resident,owner)<captureWidth*captureHeight);
+            assert(glGetError()==GL_NO_ERROR);
+        }
+        std::cout<<"PASS: seated and sleeping resident at actual home furniture"<<std::endl;
     }
     static void CheckGuards(PrototypeWorld& w,Renderer& r,const char* preview) {
         using Kind=Renderer::PickKind;

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include "../SimpleGame/PrototypeWorld.h"
 #include "../SimpleGame/SupplyMesh.h"
 #include "../SimpleGame/BuildingInterior.h"
@@ -76,6 +77,21 @@ struct WorldExplorationTests
         const auto legacyBackpack=version==23?payload.substr(backpack,
             loot==std::string::npos?loot:loot-backpack):std::string{};
         payload.resize(end);
+        // v24..56 had only Awake, Returning, Entering and Sleeping. A fixture
+        // made by truncating a modern session must use their actual enum.
+        if(version>=24 && version<=56) {
+            const auto start=payload.find("\nRESIDENT_REST ");
+            const auto stop=payload.find('\n',start+1);
+            assert(start!=std::string::npos);
+            std::istringstream in(payload.substr(start+1,stop-start-1));
+            std::string label,age;
+            int state;
+            in>>label;
+            std::string old="\nRESIDENT_REST ";
+            while(in>>age>>state)
+                old+=age+" "+std::to_string(state>int(PrototypeWorld::ResidentRest::Sleeping)?0:state)+" ";
+            payload.replace(start,stop==std::string::npos?stop:stop-start,old);
+        }
         if(version==22) payload+=worn?"\nBACKPACK 1 ":"\nBACKPACK 0 ";
         if(version==23) payload+=legacyBackpack;
         uint32_t hash=2166136261u;
@@ -417,7 +433,9 @@ struct WorldExplorationTests
             bool checkedOther=false;
             for(size_t i=0;i<world.m_Buildings.size();++i) {
                 const auto& other=world.m_Buildings[i];
-                if(int(i)!=entrance.index && other.model==entrance.model) {
+                // Occupied homes can open independently as residents return.
+                if(int(i)!=entrance.index && other.model==entrance.model &&
+                   world.HomeResident(int(world.m_Facilities.size()+i))<0) {
                     assert(!world.IsInteriorDoorOpen(false,int(i)));
                     checkedOther=true;
                     break;
@@ -3448,6 +3466,63 @@ struct WorldExplorationTests
         assert(sites>=2 && doors>=2 && residents>=1 && newGap<previousGap);
     }
 
+    static void CheckResidentLounge(unsigned seed)
+    {
+        using Rest=PrototypeWorld::ResidentRest;
+        auto w=std::make_unique<PrototypeWorld>(nullptr,1280,720,seed);
+        auto& n=w->m_Residents.front();
+        const int address=n.home;
+        const auto tile=w->GetWorkSite(address).access;
+        const auto& paths=w->RoutesForHome(address);
+        assert(!paths.sofa.steps.empty() && !paths.bed.steps.empty());
+        n.worldX=n.goalX=float(tile[0]);n.worldY=n.goalY=float(tile[1]);
+        n.interior={};n.floor=0;n.elevation=0;n.usesBuildingSurface=false;
+        n.rethinkAt=0;n.workRoute.clear();n.fatigue=28;n.rest=Rest::Awake;
+        n.meals=2;n.hunger=0;n.hydration=100;n.drinkingWater=1;n.nextMarketCheck=99999;
+        n.nextShift=99999;
+        for(int t=0;t<180 && n.rest!=Rest::Sitting;++t) w->Update(.25f);
+        if(n.rest!=Rest::Sitting) std::cerr<<"Sofa state "<<int(n.rest)<<" home "<<address<<" pos "<<n.worldX<<","<<n.worldY<<" goal "<<n.goalX<<","<<n.goalY<<std::endl;
+        assert(n.rest==Rest::Sitting && !n.walking && w->HomeAddress(n.interior)==address);
+        assert(std::hypot(paths.sofa.steps.back().x-n.worldX,paths.sofa.steps.back().y-n.worldY)<.02f);
+        const float fatigue=n.fatigue;
+        w->Update(.25f);
+        assert(n.fatigue<fatigue && n.fatigue>fatigue-.5f);
+        const auto path=SaveFixturePath();
+        assert(w->SaveGame(path,true));
+        auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(loaded && loaded->m_Residents.front().rest==Rest::Sitting);
+        WriteOlderSave(path,56);
+        auto legacy=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(legacy && legacy->m_Residents.front().rest==Rest::Awake);
+        auto& old=legacy->m_Residents.front();
+        const auto entry=BuildingInterior::Get(old.interior.model)->entry;
+        const auto at=DoorWorldPosition(old.interior,entry.x,entry.y+.9f);
+        old.worldX=old.goalX=at[0];old.worldY=old.goalY=at[1];old.elevation=entry.z;
+        old.rest=Rest::Sleeping;old.fatigue=70.f;
+        assert(legacy->SaveGame(path,true));
+        WriteOlderSave(path,56);
+        auto resumed=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(resumed && resumed->m_Residents.front().rest==Rest::Entering);
+        auto& walker=resumed->m_Residents.front();
+        for(int tick=0;tick<140 && walker.rest!=Rest::Sleeping;++tick) resumed->Update(.25f);
+        assert(walker.rest==Rest::Sleeping &&
+            std::hypot(walker.worldX-paths.bed.steps.back().x,walker.worldY-paths.bed.steps.back().y)<.02f);
+        legacy.reset();resumed.reset();
+        w->m_WorldSeconds=(23.5f-DayLighting::WorldStartHour)*DayLighting::SecondsPerHour;
+        n.hunger=0;n.hydration=100;
+        for(int tick=0;tick<160 && n.rest!=Rest::Sleeping;++tick) {
+            w->Update(.25f);
+            assert(w->HomeAddress(n.interior)==address);
+        }
+        assert(n.rest==Rest::Sleeping && std::hypot(paths.bed.steps.back().x-n.worldX,paths.bed.steps.back().y-n.worldY)<.02f);
+        auto& seated=loaded->m_Residents.front();
+        seated.drinkingWater=0;seated.homeWater=0;seated.hydration=30;
+        for(int t=0;t<160 && seated.interior.model>=0;++t) loaded->Update(.25f);
+        assert(seated.interior.model<0);
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: resident returns, sits, recovers, reloads and leaves for water "<<seed<<std::endl;
+    }
+
     static void CheckResidentLife()
     {
         using Rest=PrototypeWorld::ResidentRest;
@@ -3525,6 +3600,9 @@ struct WorldExplorationTests
         assert(hungry.rest==Rest::Sleeping && hungry.interior.index==home.index &&
             hungry.interior.facility==home.facility && hungry.floor==0);
         assert(!hungry.walking);
+        const auto& bedRoute=world->RoutesForHome(hungry.home).bed;
+        assert(!bedRoute.steps.empty() && SupplyMesh::kind(bedRoute.furniture.asset)==SupplyMesh::HomeBed);
+        assert(std::hypot(hungry.worldX-bedRoute.steps.back().x,hungry.worldY-bedRoute.steps.back().y)<.02f);
         const float fatigue=hungry.fatigue;
         const float threshold=hungry.restThreshold;
         const int town=world->m_StartCity;
@@ -3542,7 +3620,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-56 ")==0);
+        assert(header.find("REASCEND-57 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         assert(loaded->m_Monitor.RecentChanges(town,48)==chronicle);
@@ -3554,6 +3632,9 @@ struct WorldExplorationTests
         resident.meals=0;
         resident.hunger=0.f;
         for(int tick=0;tick<900 && resident.interior.model>=0;++tick) loaded->Update(.1f);
+        if(resident.rest!=Rest::Awake || resident.interior.model>=0)
+            std::cerr<<"Wake state "<<int(resident.rest)<<" feet "<<resident.worldX<<","<<resident.worldY
+                <<" goal "<<resident.goalX<<","<<resident.goalY<<" fatigue "<<resident.fatigue<<std::endl;
         assert(resident.rest==Rest::Awake && resident.interior.model<0 && resident.fatigue<fatigue);
         assert(resident.pantry==pantry);
         loaded.reset();
@@ -6055,6 +6136,10 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
         WorldExplorationTests::CheckInteriorLinks();return 0;
     }
+    if(argc>=3 && std::strcmp(argv[1],"--lounge")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckResidentLounge(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc>=3 && std::strcmp(argv[1],"--containers")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckContainers(std::stoul(argv[i]));
         return 0;
@@ -6202,7 +6287,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --lounge seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);

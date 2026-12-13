@@ -993,6 +993,12 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i,float dt)
             if(AtWorkStation(npc,destination)) {
                 npc.goalX=npc.worldX;
                 npc.goalY=npc.worldY;
+                if(ResidentHomeEntrance(npc).model>=0 && npc.hydration>=35.f &&
+                   npc.hunger<ResidentNpc::MealHunger && !npc.woundAge && !crateOrder && !poweredOrder &&
+                   !refiningOre && !RoutesForHome(npc.home).sofa.steps.empty()) {
+                    npc.rest=ResidentRest::ToSofa;
+                    UpdateResidentRest(npc);
+                }
             }
         }
     }
@@ -1224,7 +1230,10 @@ void PrototypeWorld::Update(float deltaTime)
         npc.hydration=fmaxf(0.f,npc.hydration-motionDt*kHydrationLoss);
         const float energyUsed=motionDt*(npc.walking && npc.machineRecovery<=0.f?(npc.running?1.5f:1.25f):1.f);
         npc.hunger=fminf(ResidentNpc::MealHunger,npc.hunger+energyUsed);
-        npc.fatigue=UpdateHumanFatigue(npc.fatigue,motionDt,npc.walking,npc.rest==ResidentRest::Sleeping);
+        const bool seated=npc.rest==ResidentRest::Sitting;
+        const bool resting=seated || npc.rest==ResidentRest::Sleeping;
+        const float restRate=(seated?.65f:1.f)*(resting && DoorProgress(npc.interior.facility,npc.interior.index)>.5f?.90f:1.f);
+        npc.fatigue=UpdateHumanFatigue(npc.fatigue,resting?motionDt*restRate:motionDt,npc.walking,resting);
         UpdateResidentHealth(int(i),motionDt);
         if(!npc.IsAutonomous()) continue;
         // After the first retreat a resident knows which part of the route is exposed.
@@ -1247,6 +1256,11 @@ void PrototypeWorld::Update(float deltaTime)
             continue;
         }
         if(suspended && int(i)==m_HomeVisitor.resident) FinishHomeVisit();
+        if(suspended && npc.usesBuildingSurface && npc.interior.model<0 && npc.jobSite<0) {
+            // On a doorstep a sideways retreat can run into the door frame.
+            const auto home=ResidentHomeEntrance(npc);
+            if(home.model>=0) WalkResidentThroughDoor(npc,home,false);
+        }
         if(int(i)==m_ConversingResident) {
             FaceResidentTowardPlayer(npc);
             npc.gaitPhase=PlayerMotion::Advance(npc.gaitPhase,0.f,PlayerMotion::Idle,motionDt);
@@ -1282,13 +1296,18 @@ void PrototypeWorld::Update(float deltaTime)
             if(int(i)==m_HomeVisitor.resident && m_HomeVisitor.stage>=HomeVisit::Invited)
                 nearby=HomeEntrance(m_HomeVisitor.home);
             else if(npc.jobSite>=0) nearby=HomeEntrance(npc.jobSite);
-            else if(npc.rest==ResidentRest::Entering || npc.usesBuildingSurface || npc.interior.model>=0)
+            else if(npc.rest==ResidentRest::Entering || npc.rest==ResidentRest::ToSofa || npc.usesBuildingSurface || npc.interior.model>=0)
                 nearby=ResidentHomeEntrance(npc);
             const int substeps=(std::max)(1,int(std::ceil(step/.04f)));
             const float stepX=dx/distance*step/substeps,stepY=dy/distance*step/substeps;
             for(int move=0;move<substeps;++move) {
                 if(stepX!=0.f) TryMoveResident(npc,npc.worldX+stepX,npc.worldY,nearby);
                 if(stepY!=0.f) TryMoveResident(npc,npc.worldX,npc.worldY+stepY,nearby);
+            }
+            if(npc.interior.model<0 && (npc.rest==ResidentRest::LeavingSofa || npc.rest==ResidentRest::LeavingBed)) {
+                npc.rest=ResidentRest::Awake;
+                npc.rethinkAt=0.f;
+                npc.workRoute.clear();
             }
 			Actor* actor=m_SceneGraph.FindActor(m_ResidentActors[i]);
 			if(actor) actor->SetPosition(npc.worldX,npc.worldY);
@@ -1787,7 +1806,9 @@ std::string PrototypeWorld::ResidentTaskNote(int index) const
     if(npc.hungryTime>0.f) return "끼니를 거름 · 식량 필요";
     if(npc.machineRecovery>0.f) return "부상 회복 중";
     if(npc.threatWait>0.f) return "위험을 피해 대기 중";
-    if(npc.rest==ResidentRest::Sleeping) return "자택에서 수면 중";
+    if(npc.rest==ResidentRest::Sleeping) return "자택 침대에서 수면 중";
+    if(npc.rest==ResidentRest::Sitting) return "자택 소파에서 휴식 중";
+    if(npc.rest==ResidentRest::LeavingBed || npc.rest==ResidentRest::LeavingSofa) return "외출 준비 중";
     if(npc.lostFriend>=0 && npc.mournUntil>m_WorldSeconds)
         return std::string(ResidentGivenName(npc.lostFriend))+"을 추모 중";
     if(npc.rest!=ResidentRest::Awake) return "쉬기 위해 귀가 중";
@@ -2674,7 +2695,8 @@ void PrototypeWorld::ToggleSleep(int furnitureIndex)
         m_GuestBed=true;
         SetDialogue("[수면] 숙박을 허락받았습니다. 침대나 소파 옆에서 Shift+R로 쉬세요.");return;
     }
-    if(owner>=0 && !IsPlayersHome(site) && m_Residents[owner].rest==ResidentRest::Sleeping) {
+    if(owner>=0 && !IsPlayersHome(site) && (m_Residents[owner].rest==ResidentRest::Sleeping ||
+       m_Residents[owner].rest==ResidentRest::Sitting)) {
         SetDialogue("[수면] 집주인이 이미 쉬고 있습니다.");return;
     }
     const int index=furnitureIndex>=0?furnitureIndex:NearbyRestFurniture();

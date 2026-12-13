@@ -44,7 +44,7 @@ uint32_t Checksum(const std::string& payload) {
     for(unsigned char c:payload) result=(result^c)*16777619u;
     return result;
 }
-constexpr int kCurrentSaveVersion = 56;
+constexpr int kCurrentSaveVersion = 57;
 constexpr int kMaxSaveBytes=16*1024*1024;
 constexpr int kMaxStoredCount=1000000;
 
@@ -1170,13 +1170,16 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             int rest=0;
             archive(npc.fatigue,rest);
             if(!archive.good() || !(npc.fatigue>=0 && npc.fatigue<=100) ||
-               rest<0 || rest>int(ResidentRest::Sleeping) || (rest!=0 && npc.home<0)) return {};
-            if(rest==int(ResidentRest::Sleeping)) {
+               rest<0 || rest>int(format>=57?ResidentRest::LeavingSofa:ResidentRest::Sleeping) || (rest!=0 && npc.home<0)) return {};
+            if(rest==int(ResidentRest::Sleeping) || rest==int(ResidentRest::Sitting)) {
                 const auto home=world->ResidentHomeEntrance(npc);
                 if(npc.interior.model!=home.model || npc.interior.index!=home.index ||
                    npc.interior.facility!=home.facility || npc.floor!=0) return {};
             }
             npc.rest=static_cast<ResidentRest>(rest);
+            // Older sleepers were saved just beyond the threshold. Walk the
+            // final indoor leg before starting recovery at the mattress.
+            if(format<57 && npc.rest==ResidentRest::Sleeping) npc.rest=ResidentRest::Entering;
         }
     }
     if(format>=25) {

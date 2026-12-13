@@ -414,7 +414,31 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             v[2]=c*z-s*y+.16f*fall*v[3];
         }
     }
-    if(!backpack.groundOnly && (m_ArmAction==8 || m_ArmAction==9)) {
+    if(!backpack.groundOnly && m_ArmAction==9 && rig.backpackShellIndices && stride>=11*16) {
+        // PRG2 legs: rotate each thigh about its sampled hip. Keep the shin
+        // vertical by translating the knee and all of its children together.
+        for(int thigh:{1,6}) {
+            float* hip=rig.pose.data()+16*thigh;
+            const float x=thigh==1?.115f:-.115f;
+            const float y=hip[1]*x+hip[5]*.045f+hip[9]*.99f+hip[13];
+            const float z=hip[2]*x+hip[6]*.045f+hip[10]*.99f+hip[14];
+            for(int j=0;j<4;++j) {
+                float* v=hip+j*4;
+                const float d=v[1]-y*v[3];
+                v[1]=y*v[3]+v[2]-z*v[3];
+                v[2]=z*v[3]-d;
+            }
+            for(int i=thigh+1;i<thigh+5;++i) {
+                float* v=rig.pose.data()+16*i;
+                v[13]-=.47f;v[14]+=.47f;
+            }
+        }
+        const float breath=.006f*sinf(m_ArmProgress*6.2831853f);
+        for(size_t i=0;i<stride;i+=16) {
+            rig.pose[i+13]-=.07f;
+            rig.pose[i+14]+=-.335f+breath;
+        }
+    } else if(!backpack.groundOnly && (m_ArmAction==8 || m_ArmAction==9)) {
         // Recline the sampled skeleton in the bed frame. The interaction
         // location stays beside the mattress, including after a save/load.
         const float breath=.012f*std::sin(m_ArmProgress*6.2831853f);
