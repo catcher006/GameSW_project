@@ -7,8 +7,16 @@
 // the same vertex, material and depth path as the modular buildings.
 namespace SupplyMesh {
 using namespace ModularBuildings;
-enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, AssetCount=Scatter+4;
+enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, AssetCount=Outlet+2;
+inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
+inline int kind(int id) {
+    return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
+}
+inline bool isRest(int id) {
+    const int base=kind(id);
+    return base==Bed || base==Sofa || base==HomeBed;
+}
 inline float lamp(int id) {
     const int style=(id-Bed)/StyleSize,kind=id-style*StyleSize;
     if(style==3) return 0.f;
@@ -61,6 +69,74 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
+        if(item>=Outlet) {
+            // Public refill point. The blue tiled backboard distinguishes it
+            // from the turquoise hand pump and its larger indoor reservoir.
+            const unsigned paint=item==Outlet?0x456074:0x337eb8;
+            const unsigned gauge=item==Outlet?0xb9603e:0x99e4e5;
+            box(0,0,0,1.25f,.84f,.10f,0x847d72);
+            box(0,.19f,.10f,1.04f,.36f,1.20f,paint);
+            box(0,.19f,1.30f,1.12f,.44f,.075f,0x334950);
+            box(0,-.012f,.56f,.97f,.055f,.57f,0xbad1d4);
+            for(float x:{-.31f,-.10f,.10f,.31f}) box(x,-.041f,.56f,.012f,.004f,.57f,0x779da5);
+            box(0,-.043f,.82f,.96f,.006f,.012f,0x779da5);
+            box(0,-.13f,.36f,1.02f,.52f,.17f,0x536970);
+            box(0,-.15f,.53f,.96f,.43f,.026f,0x243847);
+            for(int i=-5;i<=5;++i) box(.08f*i,-.15f,.556f,.024f,.39f,.016f,0x90a8af);
+            for(float x:{-.26f,.26f}) {
+                box(x,-.13f,.985f,.072f,.23f,.075f,0x99b1b0);
+                round(x,-.23f,.89f,.045f,.14f,0x7a979a);
+                box(x,-.10f,1.06f,.15f,.046f,.05f,paint);
+            }
+            box(0,-.004f,1.16f,.60f,.035f,.07f,gauge);
+            box(-.41f,-.01f,.15f,.055f,.035f,.18f,0x8ba4ad);
+            return finish();
+        }
+        if(item>=Pantry) {
+            const int style=item-Pantry;
+            const unsigned wood[]={0xb68e63,0x6a8984,0x63665e,0x906649};
+            const float h=pantryHeight(style);
+            for(float side:{-1.f,1.f}) {
+                box(.755f*side,0,0,.07f,.70f,h,wood[style]);
+                box(0,0,side<0?.05f:h-.055f,1.62f,.73f,.055f,wood[style]);
+            }
+            if(style==0 || style==2) {
+                box(0,.305f,.10f,1.50f,.05f,h-.16f,0x654e40);
+                box(0,0,h*.54f,1.46f,.69f,.034f,wood[style]);
+                for(int i=0;i<4;++i) {
+                    round(-.51f+i*.23f,.05f,.11f,.095f,.175f,i%2?0x997755:0x85918a);
+                    round(-.51f+i*.23f,.05f,.285f,.084f,.02f,0x51423a);
+                }
+            } else for(float x:{-.36f,.36f}) {
+                box(x,-.01f,.115f,.69f,.64f,h-.185f,wood[style]);
+                box(x,-.34f,h*.60f,.20f,.04f,.04f,0x443937);
+            }
+            return finish();
+        }
+        if(item>=Cistern) {
+            const bool storage=item==Cistern;
+            const int status=storage?0:item-Tap;
+            const float r=storage?.49f:.135f;
+            const float top=storage?1.60f:1.12f;
+            box(0,0,0,2*r+.21f,2*r+.21f,.09f,0x5e6966);
+            round(0,0,.09f,r,top-.09f,0x208487);
+            for(float z:{.13f,top*.64f,top-.06f}) round(0,0,z,r+.025f,.05f,0xa1ada2);
+            round(0,0,top,r*.82f,.035f,0x244343);
+            round(0,0,top+.035f,r*.48f,.034f,0x7e9797);
+            box(0,-r-.083f,.75f,.074f,.24f,.068f,0xcead70);
+            round(0,-r-.18f,.65f,.042f,.104f,0x797a6d);
+            box(0,-r-.06f,.85f,.18f,.035f,.042f,status>=2?0x4fc0c1:0xd66530);
+            box(0,-r-.17f,.085f,.44f,.34f,.06f,0x394948);
+            for(int n=-3;n<=3;++n) box(.05f*n,-r-.17f,.145f,.022f,.30f,.011f,0x758583);
+            if(storage) {
+                box(-.27f,-.43f,.32f,.068f,.075f,1.f,0x384959);
+                box(-.27f,-.48f,.35f,.036f,.03f,.69f,0x9cdbda);
+            } else {
+                box(.01f,-r,.93f,.10f,.042f,.09f,status>=3?0x8bc875:0xd88840);
+                if(status>=4) round(0,-r-.18f,.16f,.019f,.49f,0x95d5ea);
+            }
+            return finish();
+        }
         if(item>=Scatter) {
             const int pattern=item-Scatter;
             if(pattern<2) {
@@ -92,6 +168,91 @@ struct Builder {
             box(0,0,.025f,1.89f,.83f,.006f,home?0x905846:0x66797a);
         }
         switch(item) {
+        case CleanCloth: case Jacket: case Workwear: {
+            const unsigned fabric=item==CleanCloth?0xeee8d6:item==Jacket?0x914e37:0x436382;
+            for(int j=0;j<3;++j) box(0,.004f*j,.038f*j,.38f,.28f,.036f,fabric);
+            if(item!=CleanCloth) {
+                box(0,.085f,.113f,.14f,.085f,.036f,dark);
+                box(0,-.032f,.113f,.012f,.21f,.009f,steel);
+                for(float x:{-.118f,.118f}) box(x,-.03f,.114f,.09f,.19f,.033f,fabric);
+            } else box(0,0,.114f,.058f,.281f,.007f,steel);
+            break;
+        }
+        case Boots:
+            for(float x:{-.082f,.082f}) {
+                box(x,0,0,.14f,.28f,.04f,dark);
+                box(x,0,.04f,.135f,.26f,.085f,0x745439);
+                round(x,.058f,.11f,.078f,.135f,0x745439);
+                round(x,.058f,.245f,.056f,.005f,dark);
+            }
+            break;
+        case Thread: case Bandage: case ClothWrap:
+            round(0,0,0,.113f,.018f,item==Thread?gold:cream);
+            round(0,0,.018f,.095f,.13f,item==Thread?0x3f7687:item==Bandage?0xfffaf1:0xb8ae8c);
+            round(0,0,.148f,.113f,.018f,item==Thread?gold:cream);
+            round(0,0,.166f,.037f,.004f,dark);
+            if(item==Bandage) {
+                box(0,-.097f,.072f,.095f,.011f,.027f,red);
+                box(0,-.098f,.041f,.026f,.012f,.086f,red);
+            }
+            break;
+        case Battery: case SpentBattery:
+            for(float x:{-.061f,.061f}) {
+                round(x,0,0,.055f,.164f,item==Battery?0x386758:dark);
+                round(x,0,.164f,.055f,.045f,item==Battery?gold:steel);
+                round(x,0,.208f,.028f,.013f,steel);
+            }
+            break;
+        case Flashlight:
+            round(0,0,0,.078f,.21f,dark);
+            box(0,-.079f,.115f,.036f,.018f,.049f,red);
+            round(0,0,.21f,.112f,.081f,steel);
+            round(0,0,.291f,.092f,.013f,0xffeda4);
+            break;
+        case Grain: case Flour:
+            box(0,0,0,.245f,.185f,.268f,item==Grain?0xbd8952:cream);
+            box(0,0,.268f,.27f,.07f,.03f,0x845530);
+            box(0,-.097f,.08f,.16f,.014f,.12f,item==Grain?gold:0x678681);
+            for(int i=-1;i<2;++i) box(.032f*i,-.105f,.1f,.012f,.005f,.075f,cream);
+            break;
+        case Bread: case Dough: case Potato:
+            for(int i=-1;i<=1;++i) {
+                const float x=.106f*i,y=item==Potato?.049f*i:0.f;
+                round(x,y,0,.101f,.095f,item==Dough?cream:item==Potato?0xad874d:0xbc692c);
+                round(x,y,.095f,.075f,.024f,item==Dough?cream:item==Potato?0x8b6336:gold);
+                if(item==Bread) box(x,0,.119f,.025f,.111f,.009f,cream);
+            }
+            break;
+        case Carrot:
+            for(int i=-1;i<=1;++i) {
+                const float x=.092f*i;
+                box(x,0,0,.068f,.23f,.107f,0xe37921);
+                box(x,-.142f,.013f,.039f,.064f,.043f,0xdb611e);
+                box(x,.156f,.015f,.037f,.1f,.06f,0x50854a);
+            }
+            break;
+        case Soup: case Pot:
+            round(0,0,0,.151f,.137f,item==Soup?cream:steel);
+            round(0,0,.137f,.136f,.005f,item==Soup?0xcf8335:dark);
+            if(item==Pot) box(0,0,.071f,.421f,.054f,.036f,dark);
+            else for(float x:{-.067f,.012f,.072f}) box(x,x*.6f,.141f,.044f,.044f,.017f,cream);
+            break;
+        case Wire:
+            for(int i=0;i<10;++i) round(.094f*std::cos(.628f*i),.094f*std::sin(.628f*i),0,.035f,.108f,0xa44931);
+            box(.145f,0,.01f,.136f,.024f,.024f,gold);
+            break;
+        case Needle:
+            box(0,0,0,.235f,.19f,.098f,0x733332);
+            for(int i=-1;i<=1;++i) box(i*.044f,0,.098f,.011f,.23f,.012f,steel);
+            break;
+        case Glass:
+            for(int i=0;i<3;++i) box(i*.019f,0,i*.038f,.281f,.221f,.036f,i==2?0x98d6dc:0x4e949f);
+            break;
+        case EmptyBottle:
+            round(0,0,0,.089f,.22f,0x89aeb2);
+            round(0,0,.22f,.049f,.066f,0xbddfe0);
+            round(0,0,.286f,.032f,.003f,dark);
+            break;
         case LockerBank:
             for(int i=-1;i<=1;++i) {
                 const float x=i*.61f;
@@ -167,6 +328,89 @@ struct Builder {
             box(0,0,.84f,.71f,.6f,.06f,dark);
             for(int i=-1;i<=1;++i) round(.16f*i,.1f,.9f,.063f,.10f+i*.03f,steel);
             break;
+        case HomeBed: {
+            const unsigned linen[]={0xd4b47d,0x577675,0x385064,0x927d78,0x864734};
+            const unsigned oak=0x855c40;
+            for(float x:{-.90f,.90f}) for(float y:{-.39f,.39f}) box(x,y,0,.09f,.09f,.29f,oak);
+            box(0,0,.23f,2.f,.96f,.15f,oak);
+            box(-.97f,0,.16f,.08f,.98f,.77f,0x654331);
+            box(.965f,0,.23f,.065f,.97f,.27f,oak);
+            box(0,0,.38f,1.87f,.90f,.16f,0xece5cf);
+            box(-.70f,.025f,.54f,.39f,.69f,.11f,cream);
+            const float fold=style==3?.27f:.04f;
+            box(.22f+fold*.5f,0,.54f,1.41f-fold,.945f,.085f,linen[style]);
+            box(-.41f+fold,0,.62f,.17f,.95f,.043f,0xe1cfab);
+            for(float y:{-.465f,.465f}) {
+                box(.22f+fold*.5f,y,.34f,1.41f-fold,.026f,.25f,linen[style]);
+                box(.68f,y,.34f,.045f,.029f,.29f,cream);
+                box(.68f,y*.5f,.626f,.045f,.465f,.008f,cream);
+            }
+            break;
+        }
+        case Wardrobe: {
+            const unsigned wood=style%2?0x825940:0x76574a;
+            box(0,0,.05f,1.59f,.58f,1.62f,0x533b30);
+            box(0,0,1.67f,1.65f,.63f,.066f,wood);
+            for(int side:{-1,1}) {
+                box(.396f*side,-.31f,.34f,.77f,.05f,1.30f,wood);
+                box(.396f*side,-.34f,.49f,.64f,.012f,1.01f,0x916947);
+                box(.075f*side,-.37f,.88f,.035f,.06f,.16f,gold);
+                box(.71f*side,0,0,.09f,.48f,.10f,wood);
+            }
+            box(0,-.31f,.085f,1.56f,.05f,.23f,wood);
+            box(0,-.36f,.17f,.22f,.055f,.035f,gold);
+            box(.29f,0,1.736f,.62f,.42f,.21f,0x617473);
+            box(.29f,0,1.946f,.65f,.44f,.035f,0xa6a18b);
+            break;
+        }
+        case WashBasin: {
+            // Cabinet, enamel rim, recessed basin, faucet and folded towel.
+            box(0,0,.06f,.70f,.53f,.69f,0x6b807d);
+            for(float x:{-.17f,.17f}) {
+                box(x,-.272f,.12f,.325f,.04f,.57f,0x91a89d);
+                box(x*.30f,-.30f,.54f,.027f,.04f,.085f,steel);
+            }
+            box(0,0,.75f,.78f,.61f,.07f,0xe2e4d6);
+            box(0,-.035f,.821f,.57f,.34f,.007f,0x7a9ea1);
+            for(float x:{-.34f,.34f}) box(x,-.035f,.82f,.102f,.34f,.064f,0xe4e7df);
+            for(float y:{-.253f,.183f}) box(0,y,.82f,.78f,.10f,.064f,0xe4e7df);
+            round(0,.18f,.88f,.025f,.25f,steel);
+            box(0,.105f,1.11f,.045f,.19f,.042f,steel);
+            round(0,-.03f,.828f,.038f,.005f,dark);
+            box(.256f,.184f,.885f,.14f,.087f,.041f,cream);
+            box(-.20f,-.31f,.62f,.20f,.03f,.265f,0x3c757f);
+            box(-.20f,-.328f,.646f,.20f,.007f,.016f,cream);
+            break;
+        }
+        case Kitchen: {
+            box(0,0,0,1.82f,.66f,.80f,0x695345);
+            box(0,0,.80f,1.92f,.74f,.07f,0xd0bca2);
+            box(0,.33f,.87f,1.92f,.06f,.23f,0x8e948c);
+            for(int door=-1;door<=1;door++) {
+                box(.60f*door,-.34f,.08f,.575f,.036f,.68f,0x6b7a72);
+                box(.60f*door,-.378f,.65f,.21f,.05f,.027f,steel);
+            }
+            box(-.4f,0,.87f,.76f,.46f,.025f,steel);
+            box(-.4f,0,.896f,.69f,.39f,.005f,0x50606a);
+            round(-.4f,.26f,.87f,.025f,.32f,steel);
+            box(-.4f,.175f,1.17f,.05f,.19f,.045f,steel);
+            box(.45f,0,.87f,.67f,.50f,.039f,dark);
+            round(.43f,0,.909f,.20f,.21f,0x86888a);
+            round(.43f,0,1.119f,.216f,.025f,steel);
+            round(.43f,0,1.144f,.065f,.04f,dark);
+            for(float x:{.20f,.66f}) box(x,0,1.03f,.12f,.07f,.045f,steel);
+            break;
+        }
+        case ShoeRack: {
+            for(float x:{-.31f,.31f}) box(x,0,0,.05f,.36f,.54f,0x755543);
+            for(float z:{.03f,.26f,.50f}) box(0,0,z,.67f,.38f,.044f,0x976d4c);
+            for(int row=0;row<2;row++) for(float x:{-.18f,-.06f,.09f,.21f}) {
+                const float z=row?.304f:.074f;
+                box(x,0,z,.10f,.26f,.029f,0x443628);
+                box(x,-.028f,z+.029f,.10f,.20f,.063f,(x>0)==(row==0)?0x8e5338:0x445769);
+            }
+            break;
+        }
         case Bed: {
             // Reading light, call panel and adjustable pole at the headboard.
             round(-.91f,.39f,.7f,.022f,1.05f,steel);
@@ -310,6 +554,22 @@ struct Builder {
             }
             break;
         }
+        case Pick:
+            round(0,0,-.16f,.033f,.86f,0xa47d51);
+            round(0,0,.02f,.039f,.17f,0x493c32);
+            box(0,0,.60f,.44f,.106f,.092f,0x627678);
+            for(float side:{-1.f,1.f}) {
+                box(side*.245f,0,.56f,.09f,.08f,.078f,0x748586);
+                box(side*.305f,0,.52f,.055f,.06f,.068f,0x8b9d9e);
+            }
+            break;
+        case Drill:
+            box(0,0,0,.11f,.09f,.29f,0x313a3f);
+            box(0,0,.20f,.21f,.165f,.33f,0xc28032);
+            for(int i=0;i<4;++i) box(0,-.083f,.27f+.045f*i,.15f,.013f,.019f,0x373b3b);
+            round(0,0,.53f,.079f,.12f,0x485554);
+            round(0,0,.65f,.029f,.22f,0x99a199);
+            break;
         case RawWater: case Water:
             round(0,0,0,.19f,.49f,item==Water?0x369bd1:0x617d70);
             round(0,0,.18f,.196f,.15f,cream);round(0,0,.49f,.12f,.08f,steel);
@@ -349,6 +609,27 @@ struct Builder {
         case Stone: case Ore: case Clay:
             for(int i=-1;i<=1;++i) round(i*.18f,i==0?.09f:-.08f,0,.163f,i==0?.32f:.21f,
                 item==Stone?0x959896:item==Ore?0x6c5966:0xb96742);
+            break;
+        case Shaft:
+            box(0,0,.045f,.68f,.105f,.105f,steel);
+            for(float x:{-.27f,.27f}) {
+                box(x,0,0,.082f,.20f,.20f,dark);
+                box(x,0,.20f,.056f,.12f,.013f,gold);
+            }
+            break;
+        case Seed:
+            box(0,0,0,.26f,.11f,.31f,0xbba36c);
+            box(0,0,.31f,.26f,.076f,.037f,cream);
+            box(0,-.058f,.075f,.21f,.012f,.18f,0x50734a);
+            for(float x:{-.052f,0.f,.052f}) box(x,-.066f,.127f,.031f,.006f,.067f,gold);
+            break;
+        case EmptyCell:
+            for(float x:{-.14f,.14f}) {
+                round(x,0,0,.135f,.37f,0x545c5f);
+                round(x,0,.13f,.14f,.12f,dark);
+                box(x,-.143f,.18f,.11f,.009f,.02f,red);
+                round(x,0,.37f,.07f,.03f,steel);
+            }
             break;
         case Fiber: case Ration: case Cell:
             for(float x:{-.14f,.14f}) {

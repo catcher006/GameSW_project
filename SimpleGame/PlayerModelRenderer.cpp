@@ -17,9 +17,10 @@ void Renderer::DeletePlayerModel()
 {
     const auto& rig=m_PlayerRig;
     glDeleteVertexArrays(1,&rig.vao);
-    const GLuint rigBuffers[]={rig.vertices,rig.indices,rig.palette};
-    glDeleteBuffers(3,rigBuffers);
+    const GLuint rigBuffers[]={rig.vertices,rig.indices,rig.palette,rig.strapBuffer};
+    glDeleteBuffers(4,rigBuffers);
     if(rig.albedo) glDeleteTextures(1,&rig.albedo);
+    if(rig.strapPoses) glDeleteTextures(1,&rig.strapPoses);
     if(rig.program) glDeleteProgram(rig.program);
 }
 
@@ -31,49 +32,149 @@ bool Renderer::LoadPlayerModel()
     GetModuleFileNameW(nullptr,module,MAX_PATH);
     std::wstring dir(module);
     dir.resize(dir.find_last_of(L"\\/")+1);
-    std::ifstream input;
-    const std::wstring filename=L"Assets/Models/Player/player_male.rig";
-    for(const auto& path:{filename,dir+filename,L"SimpleGame/"+filename}) {
-        input.open(path,std::ios::binary|std::ios::ate);
-        if(input) break;
-        input.clear();
-    }
     struct Header {char magic[4];uint32_t vertices,indices,bones,samples,textureSide;};
     struct Vertex {float position[3],normal[3],uv[2];uint8_t joints[4];float weights[4];};
-    static_assert(sizeof(Vertex)==52 && sizeof(Header)==24,"Player rig file layout");
-    const auto bytes=input.tellg();
+    // PRG2 appends the draw ranges for the body, backpack shell and remaining straps.
+    struct Wearable {uint32_t bodyIndices,shellIndices,bone;};
+    static_assert(sizeof(Vertex)==52 && sizeof(Header)==24 && sizeof(Wearable)==12,"Player rig file layout");
     Header h={};
-    input.seekg(0);
-    input.read(reinterpret_cast<char*>(&h),sizeof(h));
-    if(!input || std::memcmp(h.magic,"PRG1",4) || !h.bones || h.bones>128 ||
-        h.samples<2 || h.samples>120 || !h.vertices || h.vertices>500000 ||
-        !h.indices || h.indices%3 || h.indices>1500000 || h.textureSide<4 || h.textureSide>2048)
-        return false;
-    const size_t matrixFloats=size_t(3)*h.samples*h.bones*16;
-    const size_t colorBytes=size_t(h.textureSide)*h.textureSide*3;
-    const size_t expected=sizeof(h)+h.vertices*sizeof(Vertex)+h.indices*sizeof(uint32_t)+
-        matrixFloats*sizeof(float)+colorBytes;
-    if(bytes!=std::streamoff(expected)) return false;
-    std::vector<Vertex> vertices(h.vertices);
-    std::vector<uint32_t> indices(h.indices);
-    std::vector<unsigned char> colors(colorBytes);
-    rig.clips.resize(matrixFloats);
-    auto read=[&](auto& values) {
-        input.read(reinterpret_cast<char*>(values.data()),values.size()*sizeof(values[0]));
+    Wearable wearable={};
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<unsigned char> colors;
+    auto readRig=[&](const std::wstring& path,bool withBackpack) {
+        std::ifstream input(path,std::ios::binary|std::ios::ate);
+        if(!input) return false;
+        const auto bytes=input.tellg();
+        input.seekg(0);
+        input.read(reinterpret_cast<char*>(&h),sizeof(h));
+        if(!input || std::memcmp(h.magic,withBackpack?"PRG2":"PRG1",4) || !h.bones || h.bones>128 ||
+            h.samples<2 || h.samples>120 || !h.vertices || h.vertices>500000 ||
+            !h.indices || h.indices%3 || h.indices>1500000 || h.textureSide<4 || h.textureSide>2048)
+            return false;
+        const size_t matrixFloats=size_t(3)*h.samples*h.bones*16;
+        const size_t colorBytes=size_t(h.textureSide)*h.textureSide*3;
+        const size_t expected=sizeof(h)+h.vertices*sizeof(Vertex)+h.indices*sizeof(uint32_t)+
+            matrixFloats*sizeof(float)+colorBytes+(withBackpack?sizeof(Wearable):0);
+        if(bytes!=std::streamoff(expected)) return false;
+        vertices.resize(h.vertices);
+        indices.resize(h.indices);
+        colors.resize(colorBytes);
+        rig.clips.resize(matrixFloats);
+        auto read=[&](auto& values) {
+            input.read(reinterpret_cast<char*>(values.data()),values.size()*sizeof(values[0]));
+        };
+        read(vertices);read(indices);read(rig.clips);read(colors);
+        wearable={h.indices,0,0};
+        if(withBackpack) {
+            input.read(reinterpret_cast<char*>(&wearable),sizeof(wearable));
+            if(!wearable.bodyIndices || wearable.bodyIndices%3 || wearable.bodyIndices>=h.indices ||
+                !wearable.shellIndices || wearable.shellIndices%3 ||
+                wearable.shellIndices>=h.indices-wearable.bodyIndices || wearable.bone>=h.bones) return false;
+        }
+        if(!input || *std::max_element(indices.begin(),indices.end())>=h.vertices) return false;
+        for(const auto& v:vertices) for(auto index:v.joints) if(index>=h.bones) return false;
+        return true;
     };
-    read(vertices);read(indices);read(rig.clips);read(colors);
-    if(!input || *std::max_element(indices.begin(),indices.end())>=h.vertices) return false;
-    for(const auto& v:vertices) for(auto index:v.joints) if(index>=h.bones) return false;
+    auto loadRig=[&](const std::wstring& filename,bool withBackpack) {
+        return readRig(filename,withBackpack) || readRig(dir+filename,withBackpack) ||
+            readRig(L"SimpleGame/"+filename,withBackpack);
+    };
+    if(!loadRig(L"Assets/Models/Player/player_male_e01.rig",true) &&
+        !loadRig(L"Assets/Models/Player/player_male.rig",false)) return false;
     rig.program=CompileShaders("./Shaders/PlayerRig.vs","./Shaders/PlayerRig.fs");
     if(!rig.program) return false;
     glUseProgram(rig.program);
     auto uniform=[&](const char* name){return glGetUniformLocation(rig.program,name);};
     rig.viewport=uniform("viewport");rig.origin=uniform("origin");rig.yaw=uniform("yaw");
     rig.scale=uniform("pixelsPerMetre");rig.depth=uniform("rootDepth");rig.sun=uniform("sun");
+    rig.bodyLimit=1+int(*(std::max_element)(indices.begin(),indices.begin()+wearable.bodyIndices));
+    rig.clothes=uniform("clothes");
     rig.tint=uniform("tint");rig.shadow=uniform("shadowPass");rig.sunStrength=uniform("sunStrength");
+    rig.packMatrix=uniform("packMatrix");rig.poseMode=uniform("poseMode");
+    rig.strapFrame=uniform("strapFrame");rig.strapMix=uniform("strapMix");rig.strapTranslation=uniform("strapTranslation");
     glUniform1i(uniform("albedo"),0);
+    glUniform1i(uniform("strapPoses"),1);
     glUniformBlockBinding(rig.program,glGetUniformBlockIndex(rig.program,"Pose"),0);
     rig.boneCount=h.bones;rig.samples=h.samples;rig.indexCount=h.indices;
+    rig.bodyIndices=wearable.bodyIndices;rig.backpackShellIndices=wearable.shellIndices;
+    if(rig.backpackShellIndices) {
+        const unsigned end=rig.bodyIndices+rig.backpackShellIndices;
+        for(int axis=0;axis<3;++axis) {
+            float low=vertices[indices[rig.bodyIndices]].position[axis],high=low;
+            for(unsigned i=rig.bodyIndices+1;i<end;++i) {
+                const float value=vertices[indices[i]].position[axis];
+                low=(std::min)(low,value);high=(std::max)(high,value);
+            }
+            rig.backpackGroundOrigin[axis]=axis==2?low:(low+high)*.5f;
+        }
+        const auto range=std::minmax_element(indices.begin()+end,indices.end());
+        LoadBackpackAction(dir,*range.first,*range.second-*range.first+1);
+    }
+    // Build independent, skinned garment surfaces once. Reuse the original
+    // vertex weights and preserve the exact PRG body/strap index ranges.
+    auto unit=[](float f){return (std::min)(1.f,(std::max)(0.f,f));};
+    auto clothing=[&](int piece) {
+        std::vector<unsigned> garment(rig.bodyLimit,0);
+
+        for(unsigned i=0;i+2<rig.bodyIndices;i+=3) {
+            float x=0,z=0;
+            for(int j=0;j<3;++j) {
+                const auto& v=vertices[indices[i+j]];
+                x+=std::abs(v.position[0])/3.f;z+=v.position[2]/3.f;
+            }
+            const bool sleeve=x>.225f && z>1.30f;
+            const bool coat=sleeve?x<.675f:(z>.912f && z<1.524f);
+            const bool work=sleeve?x<.663f:(z>.265f && z<1.524f);
+            if(!(piece==0?coat:piece==1?work:(z>.018f && z<.247f))) continue;
+            for(unsigned j=0;j<3;++j) {
+                const auto index=indices[i+j];
+                auto& out=garment[index];
+                if(!out) {
+                    Vertex v=vertices[index];
+                    const float h=v.position[2],u=std::abs(v.position[0]);
+                    // Tailor the outer silhouette in bind space. Preserve all
+                    // joint influences and original body/backpack vertices.
+                    if(piece==2) {
+                        if(h<.085f) {
+                            v.position[1]-=.023f*unit(-v.position[1]/.14f);
+                            v.position[2]=(std::max)(.014f,h-.009f);
+                        }
+                    } else if(u<.225f && h>.9f) {
+                        const float pleat=unit((1.25f-h)*3.f);
+                        v.position[1]*=1.f+(piece==0?.16f:.06f)*pleat;
+                        if(h>1.42f && u<.117f) {
+                            const float collar=unit((h-1.42f)*10.f);
+                            v.position[2]+=collar*(piece==0?.033f:.012f);
+                            v.position[1]-=collar*.012f;
+                        }
+                    }
+                    out=unsigned(vertices.size());
+                    vertices.push_back(v);
+                }
+                indices.push_back(out);
+            }
+        }
+        return unsigned(indices.size());
+    };
+    rig.jacketEnd=clothing(0);
+    rig.workEnd=clothing(1);
+    rig.bootsEnd=clothing(2);
+    // Preserve the same skeleton and outfit at distance. Weld vertices
+    // within 45 mm cells in bind space, discarding collapsed triangles.
+    std::unordered_map<uint64_t,unsigned> cells;
+    std::vector<unsigned> simplified(rig.bodyLimit);
+    for(int i=0;i<rig.bodyLimit;++i) {
+        const auto& v=vertices[i];
+        auto bin=[](float x){return uint64_t(int(std::floor(x/.045f))&65535);};
+        const auto key=bin(v.position[0])|(bin(v.position[1])<<16)|(bin(v.position[2])<<32);
+        simplified[i]=cells.emplace(key,unsigned(i)).first->second;
+    }
+    for(unsigned i=0;i+2<rig.bodyIndices;i+=3) {
+        const unsigned a=simplified[indices[i]],b=simplified[indices[i+1]],c=simplified[indices[i+2]];
+        if(a!=b && b!=c && a!=c) indices.insert(indices.end(),{a,b,c});
+    }
+    rig.distantCount=unsigned(indices.size())-rig.bootsEnd;
     rig.pose.resize(h.bones*16);
     glGenBuffers(1,&rig.palette);
     glBindBuffer(GL_UNIFORM_BUFFER,rig.palette);
@@ -82,7 +183,7 @@ bool Renderer::LoadPlayerModel()
     glGenBuffers(1,&rig.vertices);glBindBuffer(GL_ARRAY_BUFFER,rig.vertices);
     glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(Vertex),vertices.data(),GL_STATIC_DRAW);
     glGenBuffers(1,&rig.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,rig.indices);
-    if(h.vertices<=65536u) {
+    if(vertices.size()<=65536u) {
         const std::vector<uint16_t> compact(indices.begin(),indices.end());
         rig.indexType=GL_UNSIGNED_SHORT;
         glBufferData(GL_ELEMENT_ARRAY_BUFFER,compact.size()*sizeof(uint16_t),compact.data(),GL_STATIC_DRAW);
@@ -105,8 +206,58 @@ bool Renderer::LoadPlayerModel()
     return true;
 }
 
+void Renderer::LoadBackpackAction(const std::wstring& directory,unsigned strapBase,unsigned strapCount)
+{
+    auto& rig=m_PlayerRig;
+    const std::wstring name=L"Assets/Models/Player/player_backpack_action.bin";
+    for(const auto& path:{name,directory+name,L"SimpleGame/"+name}) {
+        std::ifstream input(path,std::ios::binary|std::ios::ate);
+        struct Header { char magic[4]; uint32_t bones,samples; float x,y,groundContact; } h{};
+        const auto size=input.tellg();
+        input.seekg(0);
+        input.read(reinterpret_cast<char*>(&h),sizeof(h));
+        const bool hasStraps=std::memcmp(h.magic,"BPK2",4)==0;
+        if(!input || (!hasStraps && std::memcmp(h.magic,"BPK1",4)) || h.bones!=rig.boneCount || h.samples<2 || h.samples>120 ||
+            h.x!=BackpackMotion::GroundX || h.y!=BackpackMotion::GroundY || h.groundContact!=BackpackMotion::GroundContact) continue;
+        uint32_t band[2]={};
+        if(hasStraps) {
+            input.read(reinterpret_cast<char*>(band),sizeof(band));
+            if(!input || band[0]!=strapBase || band[1]!=strapCount || band[1]>1024) continue;
+        }
+        const size_t elements=size_t(h.samples)*(h.bones+1)*16;
+        const size_t strapElements=size_t(h.samples)*band[1]*8;
+        if(size!=std::streamoff(sizeof(h)+(hasStraps?sizeof(band):0)+(elements+strapElements)*sizeof(float))) continue;
+        rig.backpackAction.resize(elements);
+        input.read(reinterpret_cast<char*>(rig.backpackAction.data()),elements*sizeof(float));
+        const auto finite=[](float v){return std::isfinite(v);};
+        if(!input || !std::all_of(rig.backpackAction.begin(),rig.backpackAction.end(),finite)) continue;
+        if(hasStraps) {
+            std::vector<float> frames(strapElements);
+            input.read(reinterpret_cast<char*>(frames.data()),strapElements*sizeof(float));
+            if(!input || !std::all_of(frames.begin(),frames.end(),finite)) continue;
+            rig.strapBase=band[0];rig.strapCount=band[1];
+            glGenBuffers(1,&rig.strapBuffer);
+            glBindBuffer(GL_TEXTURE_BUFFER,rig.strapBuffer);
+            glBufferData(GL_TEXTURE_BUFFER,frames.size()*sizeof(float),frames.data(),GL_STATIC_DRAW);
+            glGenTextures(1,&rig.strapPoses);
+            glBindTexture(GL_TEXTURE_BUFFER,rig.strapPoses);
+            glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,rig.strapBuffer);
+            glBindTexture(GL_TEXTURE_BUFFER,0);
+            glBindBuffer(GL_TEXTURE_BUFFER,0);
+        }
+        rig.actionSamples=h.samples;
+        return;
+    }
+    rig.backpackAction.clear();
+}
+
+bool Renderer::DrawGroundBackpack(float x,float ground,float elevation,int facing,bool outdoors,float action)
+{
+    return DrawPlayerModel(x,ground,elevation,0,facing,0.f,outdoors,0,0.f,1.f,{false,true,action,0.f});
+}
+
 bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,int facing,
-    float phase,bool outdoors,int previousMotion,float previousPhase,float transition)
+    float phase,bool outdoors,int previousMotion,float previousPhase,float transition,BackpackMotion::Visual backpack)
 {
     auto& rig=m_PlayerRig;
     if(rig.attempted && !rig.vao) return false;
@@ -119,7 +270,11 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         std::cerr<<"Player rig unavailable, using sprite fallback\n";
         return false;
     }
-    DrawPlayerShadow(x,ground,WorldContent::ProjectedHeight(WorldContent::kPlayerHeightMetres),false);
+    if(backpack.groundOnly && !rig.backpackShellIndices) {
+        glBindVertexArray(previousVao);
+        return false;
+    }
+    DrawPlayerShadow(x,ground,WorldContent::ProjectedHeight(backpack.groundOnly?.45f:WorldContent::kPlayerHeightMetres),false);
     FlushBatch();
     const auto stride=rig.pose.size();
     auto sampleClip=[&](int clip,float cycle,float mix) {
@@ -134,29 +289,166 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             rig.pose[i]=mix==1.f?posed:rig.pose[i]+(posed-rig.pose[i])*mix;
         }
     };
-    if(transition<1.f) sampleClip(previousMotion,previousPhase,1.f);
-    sampleClip(motion,phase,transition);
+    const bool duringAction=!backpack.groundOnly && backpack.action>=0.f;
+    std::array<float,16> packMatrix={{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1}};
+    std::array<float,3> strapTranslation={};
+    unsigned actionFrame=0;
+    float actionMix=0.f;
+    if(rig.actionSamples && (duringAction || backpack.groundOnly)) {
+        const float sample=(std::max)(0.f,(std::min)(1.f,backpack.action))*(rig.actionSamples-1);
+        actionFrame=(std::min)(unsigned(sample),rig.actionSamples-2);
+        actionMix=sample-actionFrame;
+        const float* from=rig.backpackAction.data()+actionFrame*(stride+16);
+        const float* to=from+stride+16;
+        if(duringAction)
+            for(size_t i=0;i<stride;++i) rig.pose[i]=from[i]+(to[i]-from[i])*actionMix;
+        for(unsigned i=0;i<16;++i) packMatrix[i]=from[stride+i]+(to[stride+i]-from[stride+i])*actionMix;
+        if(backpack.groundOnly) {
+            strapTranslation[0]=-BackpackMotion::GroundX;
+            strapTranslation[1]=-BackpackMotion::GroundY;
+        } else {
+            const float contact=(std::max)(0.f,(std::min)(1.f,(backpack.action-.5f)/(BackpackMotion::GroundContact-.5f)));
+            strapTranslation[2]=backpack.landingLift*contact;
+        }
+        for(unsigned axis=0;axis<3;++axis) packMatrix[12+axis]+=strapTranslation[axis];
+    } else if(backpack.groundOnly) {
+        for(int axis=0;axis<3;++axis) packMatrix[12+axis]=-rig.backpackGroundOrigin[axis];
+    } else {
+        if(transition<1.f) sampleClip(previousMotion,previousPhase,1.f);
+        sampleClip(motion,phase,transition);
+    }
+    // The PRG2 bind pose has contiguous shoulder-to-fingertip subtrees.
+    // Rotate after locomotion sampling, leaving the bag transfer clip untouched.
+    const bool arms=rig.backpackShellIndices && stride>=64*16 && !duringAction &&
+        !backpack.groundOnly && (m_Torch || m_ArmAction || m_RightTool>=0);
+    float hand[3]={},rightHand[3]={};
+    if(arms) {
+        auto point=[&](int bone,float x,float* out) {
+            const auto* b=rig.pose.data()+16*bone;
+            for(int i=0;i<3;++i) out[i]=b[i]*x+b[i+4]*.05f+b[i+8]*1.46f+b[i+12];
+        };
+        auto bend=[&](int first,int end,float x,float pitch,float swing) {
+            float p[3];point(first,x,p);
+            const float c=cosf(pitch),s=sinf(pitch),u=cosf(swing),v=sinf(swing);
+            for(int i=first;i<end;++i) for(int j=0;j<4;++j) {
+                float* b=rig.pose.data()+i*16+j*4;
+                const float a=b[0]-p[0]*b[3],d=b[1]-p[1]*b[3],h=b[2]-p[2]*b[3];
+                const float y=c*d-s*h;
+                b[0]=u*a-v*y+p[0]*b[3];
+                b[1]=v*a+u*y+p[1]*b[3];
+                b[2]=s*d+c*h+p[2]*b[3];
+            }
+        };
+        if(m_Torch) {
+            bend(15,38,.18f,-.47f,0);
+            bend(16,38,.425f,-1.05f,0);
+            point(17,.731f,hand);
+        }
+        const float t=(std::max)(0.f,(std::min)(1.f,m_ArmProgress));
+        const float stroke=m_ArmAction==3?(t<.38f?.5f*t/.38f:.5f+.5f*(t-.38f)/.62f):t;
+        const float w=sinf(3.14159f*stroke);
+        float raise=0,flex=0,arc=0;
+        switch(m_ArmAction) {
+        case 1:raise=1.07f;flex=.48f;arc=1.2f*(.52f-t);break;
+        case 2:raise=1.31f;flex=.25f+.14f*cosf(15*t);break;
+        case 3:raise=2.25f-1.86f*sinf(1.57f*t*t);flex=.25f+.50f*(1.f-t);arc=.36f*(.6f-t);break;
+        case 4:raise=.52f;flex=.72f;arc=.34f;break;
+        case 5:raise=.42f;flex=1.29f;arc=.85f;break;
+        case 6:raise=.88f+.06f*sinf(60*t);flex=.28f+.09f*sinf(54*t);arc=.09f*cosf(51*t);break;
+        case 7:raise=1.f;flex=1.27f;arc=.45f;break;
+        }
+        if(m_ArmAction) {
+            bend(42,64,-.18f,-w*raise,w*arc);
+            bend(43,64,-.425f,-w*flex,0);
+        } else if(m_RightTool>=0) {
+            bend(42,64,-.18f,m_RightTool==ItemArt::Drill?-.52f:-.30f,-.14f);
+            bend(43,64,-.425f,-.64f,0);
+        }
+        if(m_RightTool>=0) point(44,-.73f,rightHand);
+    }
+    if(!backpack.groundOnly && (m_ArmAction==8 || m_ArmAction==9)) {
+        // Recline the sampled skeleton in the bed frame. The interaction
+        // location stays beside the mattress, including after a save/load.
+        const float breath=.012f*std::sin(m_ArmProgress*6.2831853f);
+        const bool sofa=m_ArmAction==9;
+        for(size_t i=0;i<stride;i+=4) {
+            auto* v=rig.pose.data()+i;
+            const float x=v[0],y=v[1],z=v[2],w=v[3];
+            v[0]=.895f*w-z;
+            v[1]=x-(sofa?.082f:0.f)*w;
+            v[2]=-y+breath*z*.66f;
+        }
+    }
     glBindBufferBase(GL_UNIFORM_BUFFER,0,rig.palette);
-    glBufferSubData(GL_UNIFORM_BUFFER,0,stride*sizeof(float),rig.pose.data());
+    if(!backpack.groundOnly) glBufferSubData(GL_UNIFORM_BUFFER,0,stride*sizeof(float),rig.pose.data());
+    if(rig.strapPoses && (backpack.groundOnly || duringAction)) {
+        glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_BUFFER,rig.strapPoses);
+    }
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,rig.albedo);
     glUseProgram(rig.program);glBindVertexArray(rig.vao);
     const auto camera=CameraProjection::Fixed35();
     const float width=ViewWidth(),height=ViewHeight();
     const float px=m_ObjectPivotX*width*.5f,py=m_ObjectPivotY*height*.5f;
-    const float angle=-(1+facing)*.78539816339f; // local forward is -Y, facing zero is down-screen
+    const float angle=PlayerMotion::FacingAngle(facing)+backpack.facingOffset;
     glUniform2f(rig.viewport,width,height);
     glUniform2f(rig.origin,px+(x-px)*m_ObjectScale,py+(ground-py)*m_ObjectScale);
+    glUniform4i(rig.clothes,m_Garment,m_Bandage,rig.bodyLimit,int(m_RigPick));
+    if(m_Torch && !backpack.groundOnly && !m_RigPick) {
+        const float pixels=WorldContent::kPixelsPerMetre*m_ObjectScale*m_ViewZoom;
+        m_Beam[0]=.5f*m_WindowSizeX+(px+(x-px)*m_ObjectScale)*m_ViewZoom;
+        m_Beam[1]=.5f*m_WindowSizeY+(py+(ground-py)*m_ObjectScale)*m_ViewZoom+.42f*pixels;
+        m_Beam[2]=pixels*std::sin(angle+.78539816f);
+        m_Beam[3]=-pixels*std::cos(angle+.78539816f);
+    }
     glUniform2f(rig.yaw,std::cos(angle),std::sin(angle));
     glUniform1f(rig.scale,WorldContent::kPixelsPerMetre*m_ObjectScale);
     glUniform1f(rig.depth,-camera.eye.y/camera.up.y*ground/WorldContent::kPixelsPerMetre-elevation/camera.eye.z);
     glUniform3f(rig.sun,m_WorldSun.x,m_WorldSun.y,m_WorldSun.z);
-    glUniform3f(rig.tint,m_WorldTint.x,m_WorldTint.y,m_WorldTint.z);
+    // Preserve the silhouette at night, especially at the bedside under a roof.
+    const float bounce=outdoors?(m_Torch?.41f:.19f):(m_RigPick?.41f:.55f);
+    glUniform3f(rig.tint,(std::max)(m_WorldTint.x,bounce),
+        (std::max)(m_WorldTint.y,.94f*bounce),(std::max)(m_WorldTint.z,.87f*bounce));
     glUniform1f(rig.sunStrength,m_WorldSunStrength);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LESS);glDepthMask(GL_TRUE);glDisable(GL_CULL_FACE);
+    const unsigned indexBytes=rig.indexType==GL_UNSIGNED_SHORT?sizeof(uint16_t):sizeof(uint32_t);
+    glUniformMatrix4fv(rig.packMatrix,1,GL_FALSE,packMatrix.data());
+    glUniform3i(rig.strapFrame,2*rig.strapCount*actionFrame,2*rig.strapCount,rig.strapBase);
+    glUniform1f(rig.strapMix,actionMix);
+    glUniform3fv(rig.strapTranslation,1,strapTranslation.data());
+    enum PoseMode { Skinned, Rigid, SimulatedStraps, Outerwear, Footwear };
+    auto drawRange=[&](unsigned first,unsigned count,PoseMode mode) {
+        glUniform1i(rig.poseMode,mode);
+        glDrawElements(GL_TRIANGLES,count,rig.indexType,reinterpret_cast<const void*>(size_t(first)*indexBytes));
+        ++m_DrawCallsThisFrame;m_TriangleInstancesThisFrame+=count/3;
+    };
+    auto drawBackpack=[&](PoseMode base) {
+        drawRange(rig.bodyIndices,rig.backpackShellIndices,base);
+        const unsigned strapStart=rig.bodyIndices+rig.backpackShellIndices;
+        drawRange(strapStart,rig.indexCount-strapStart,rig.strapPoses?SimulatedStraps:base);
+    };
     auto draw=[&](bool shadow) {
         glUniform1i(rig.shadow,shadow);
-        glDrawElements(GL_TRIANGLES,rig.indexCount,rig.indexType,nullptr);
-        ++m_DrawCallsThisFrame;m_TriangleInstancesThisFrame+=rig.indexCount/3;
+        if(m_ReducedActor && rig.distantCount && !backpack.groundOnly) {
+            drawRange(rig.bootsEnd,rig.distantCount,Skinned);
+            return;
+        }
+        if(backpack.groundOnly) {
+            drawBackpack(Rigid);
+        } else if(!rig.backpackShellIndices || (!duringAction && backpack.worn)) {
+            drawRange(0,rig.indexCount,Skinned);
+        } else {
+            drawRange(0,rig.bodyIndices,Skinned);
+            if(duringAction && backpack.action<BackpackMotion::GroundContact) drawBackpack(rig.actionSamples?Rigid:Skinned);
+        }
+        if(!backpack.groundOnly) {
+            const int garment=m_Garment&15;
+            const bool resident=garment>=4 && garment<10;
+            if(garment==1) drawRange(rig.indexCount,rig.jacketEnd-rig.indexCount,Outerwear);
+            if(garment==2 || (resident && m_ViewZoom>=1.6f))
+                drawRange(rig.jacketEnd,rig.workEnd-rig.jacketEnd,Outerwear);
+            if((m_Garment&16) || garment==3 || (resident && m_ViewZoom>=1.6f))
+                drawRange(rig.workEnd,rig.bootsEnd-rig.workEnd,Footwear);
+        }
     };
     if(outdoors && m_WorldShadows && m_WorldSun.z>.03f && m_WorldSunStrength>.01f) {
         glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
@@ -166,5 +458,30 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
     draw(false);
     glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);
     glBindVertexArray(previousVao);glBindBuffer(GL_ARRAY_BUFFER,0);
+    if(arms && (m_RightTool==ItemArt::Pick || m_RightTool==ItemArt::Drill)) {
+        const float dx=cosf(angle)*rightHand[0]-sinf(angle)*rightHand[1];
+        const float dy=sinf(angle)*rightHand[0]+cosf(angle)*rightHand[1];
+        m_DrawingHand=true;
+        m_HandYaw=angle;
+        m_HandTilt=m_ArmAction==3?.28f+1.94f*m_ArmProgress:
+            m_ArmAction==6?2.f:m_RightTool==ItemArt::Drill?1.34f:.94f;
+        DrawSupply(m_RightTool,x+.70710678f*(dx-dy)*WorldContent::kPixelsPerMetre,
+            ground+(.40557979f*(dx+dy)-.81915204f*elevation)*WorldContent::kPixelsPerMetre,elevation+rightHand[2]);
+        m_DrawingHand=false;
+    }
+    if(arms && m_Torch) {
+        const float dx=cosf(angle)*hand[0]-sinf(angle)*hand[1];
+        const float dy=sinf(angle)*hand[0]+cosf(angle)*hand[1];
+        const float sx=x+.70710678f*(dx-dy)*WorldContent::kPixelsPerMetre;
+        const float sy=ground+(.40557979f*(dx+dy)-.81915204f*elevation)*WorldContent::kPixelsPerMetre;
+        m_BeamHand={dx,dy,hand[2]};
+        m_DrawingHand=true;
+        m_HandYaw=angle;
+        m_HandTilt=1.5707963f;
+        DrawSupply(ItemArt::Flashlight,sx,sy,elevation+hand[2]);
+        m_DrawingHand=false;
+        m_Beam[0]+=(sx-x)*m_ObjectScale*m_ViewZoom;
+        m_Beam[1]+=(.40557979f*(dx+dy)+.81915204f*hand[2]-.42f)*WorldContent::kPixelsPerMetre*m_ObjectScale*m_ViewZoom;
+    }
     return true;
 }

@@ -192,8 +192,8 @@
     <ClInclude Include="AlleySurface.h" />
     <ClInclude Include="UrbanPlanning.h" />
     <ClInclude Include="SceneGraph.h" />
-    <ClInclude Include="Backpack.h" />
     <ClInclude Include="PlayerAnimation.h" />
+    <ClInclude Include="Backpack.h" />
     <ClInclude Include="PlayerWeapons.h" />
     <ClInclude Include="GameInput.h" />
     <ClInclude Include="FrameProfile.h" />
@@ -271,6 +271,8 @@
     <RuntimeAsset Include="Assets\Background\Props\**\*.png" />
     <RuntimeAsset Include="Assets\Models\**\*.lfbm" />
     <RuntimeAsset Include="Assets\Models\Player\player_male.rig" />
+    <RuntimeAsset Include="Assets\Models\Player\player_male_e01.rig" />
+    <RuntimeAsset Include="Assets\Models\Player\player_backpack_action.bin" />
     <RuntimeAsset Include="Assets\Models\**\*.basecolor.png" />
     <RuntimeAsset Include="Shaders\\*.fs;Shaders\\*.vs" />
   </ItemGroup>
