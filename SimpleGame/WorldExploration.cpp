@@ -2133,8 +2133,15 @@ void PrototypeWorld::ShowInvestigation(int action)
     const bool compare=copies>=2 && districts.size()>=2;
     if(compare && action==1) m_Hypothesis=1-m_Hypothesis;
     std::string text="[조사 수첩] 대조 가능한 자료 "+std::to_string(copies)+"/5 · "+std::to_string(districts.size())+"개 구역";
-    if(!compare) text+="\n다른 구역 두 곳에서 Q 조사 후 Tab → 제작 → 자료 학습";
-    else {
+    if(!compare) {
+        if(copies>=2) text+="\n한 구역의 자료만 있습니다. 다른 구역에서 자료를 학습하세요.";
+        else if(copies==1) text+="\n다른 구역에서 다른 종류의 자료를 학습하세요. 사본은 한 번만 셉니다.";
+        else text+="\n시설에서 Q로 조사한 뒤 Tab → 제작 → 자료 학습을 선택하세요.";
+        for(int k=0;k<5;++k) if(visible[k]>=0 && m_Transcripts[k]<0) {
+            text+="\n학습할 곳 · "+WorkSiteAddress(visible[k]);
+            break;
+        }
+    } else {
         const int city=m_Interior.model>=0?WorkshopCityAt(HomeAddress(m_Interior)):-1;
         const bool lab=city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered;
         const bool ready=m_Transcripts[2]>=0 && m_Transcripts[m_Hypothesis?1:3]>=0 && copies>=3;
@@ -2144,10 +2151,24 @@ void PrototypeWorld::ShowInvestigation(int action)
             text+=m_Hypothesis?
                 "\n수동 밸브로 물을 흘릴 수 있다. 급수 중단 시각은 불명이다.":
                 "\n전원 기록과 수신 확인은 별개다. 응답 누락만으로 정전을 입증할 수 없다.";
-        } else if(!ready) text+=m_Hypothesis?"\n전력 점검표와 급수 흔적을 포함해 세 종류가 필요하다.":
-            "\n전력 점검표와 송신 기록을 포함해 세 종류가 필요하다.";
+        } else if(!ready) {
+            if(m_Transcripts[2]<0) text+="\n전력 시설이나 정비공방에서 점검표를 확보하자.";
+            else if(m_Transcripts[m_Hypothesis?1:3]<0)
+                text+=m_Hypothesis?"\n급수 시설이나 공동 세면장의 밸브 흔적을 살피자.":
+                    "\n통신 시설이나 방송국에서 송신 기록을 찾자.";
+            else text+="\n두 기록을 뒷받침할 다른 종류의 자료가 한 가지 더 필요하다.";
+        }
         else text+=lab?"\n여기서 기록을 대조할 수 있다.":"\n가동 중인 공방 안에서 기록을 대조하자.";
-        if(m_CheckedPredictions==3) text+="\n두 설명 모두 빈틈이 있다. 붕괴의 직접 원인은 아직 모른다.";
+        if(m_CheckedPredictions==3) {
+            if(m_Transcripts[0]<0) text+="\n대피 명부를 찾아 두 사건의 시점을 대조해 보자.";
+            else if(m_Transcripts[4]<0) text+="\n기록관의 이관 기록으로 명부의 날짜를 확인해 보자.";
+            else text+="\n퇴소일은 비었고 이관 날짜는 엇갈린다. 사건의 순서는 미정이다.";
+        }
+        if(m_Hypothesis && m_PumpState==PumpState::Operational)
+            text+="\n현재 관찰 · 복구한 수동 펌프는 전력 없이도 작동한다.";
+        if(!m_Hypothesis && m_MorseCount>0 && m_KnowsMorse)
+            text+="\n현재 관찰 · 모스 신호만으로 송신 시점과 위치는 확인할 수 없다.";
+        if(m_CheckedPredictions==3) text+="\n현재의 재현만으로 과거의 붕괴 원인을 확정할 수 없다.";
     }
     static const char* leads[]={"대피소·보건소","급수 시설·공동 세면장","전력 시설·정비공방","통신 시설·방송국","기록관·교육 시설"};
     for(int k=0;k<5;++k) {
@@ -2333,6 +2354,14 @@ void PrototypeWorld::ShowJournal()
         "\nJ 다음 장소 · Q 현장 조사 · Alt+J 주민 수첩"+WorkshopResearchNote(PlayerCity()));
 }
 
+void PrototypeWorld::PreviousInvestigationPage()
+{
+    if(!m_Investigating || m_DialoguePages.empty() || !m_DialoguePage) return;
+    m_DialogueText=m_DialoguePages[--m_DialoguePage];
+    if(!m_DialogueText.empty() && m_DialogueText.back()==L'\n') m_DialogueText.pop_back();
+    m_DialogueRemaining=90.f;
+}
+
 void PrototypeWorld::NextDialoguePage()
 {
     if(m_CraftingOpen) {CycleCrafting();return;}
@@ -2349,7 +2378,7 @@ void PrototypeWorld::NextDialoguePage()
 	m_DialoguePage=m_DialoguePage>=m_DialoguePages.size()?0:(m_DialoguePage+1)%m_DialoguePages.size();
 	m_DialogueText=m_DialoguePages[m_DialoguePage];
     if(!m_DialogueText.empty() && m_DialogueText.back()==L'\n') m_DialogueText.pop_back();
-	m_DialogueRemaining=(std::min)(10.f,(std::max)(HasDialoguePages()?5.f:3.f,static_cast<float>(m_DialogueText.size())*.055f));
+	m_DialogueRemaining=m_Investigating?90.f:(std::min)(10.f,(std::max)(HasDialoguePages()?5.f:3.f,static_cast<float>(m_DialogueText.size())*.055f));
 }
 std::string PrototypeWorld::InteriorLocationText() const
 {

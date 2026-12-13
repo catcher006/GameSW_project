@@ -926,6 +926,9 @@ int BagChoice() {
     if(bagChoiceRevision!=g_World->BagRevision() || !g_World->BagOpen()) bagChoice=-1;
     return bagChoice;
 }
+RECT PreviousPageButton(int width,int height) {
+    return {width-236,height-31,width-126,height-6};
+}
 RECT InvestigationButton(int i,int height) {
     return {140+150*i,height-31,286+150*i,height-6};
 }
@@ -1196,6 +1199,10 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
                     if(PtInRect(&bounds,point)) {g_World->ShowInvestigation(i+1);return 0;}
                 }
             }
+            if(g_World->Investigating() && g_World->DialoguePage()>1) {
+                auto prev=PreviousPageButton(width,height);
+                if(PtInRect(&prev,point)) {g_World->PreviousInvestigationPage();return 0;}
+            }
             if(g_World->HasDialoguePages() && point.y>=height-32 && point.x>=width-120) g_World->NextDialoguePage();
             else g_World->DismissDialogue();
             return 0;
@@ -1342,6 +1349,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
                     DrawActionButton(dc,InvestigationButton(0,logicalHeight),L"다른 가설");
                     DrawActionButton(dc,InvestigationButton(1,logicalHeight),L"기록 대조");
                 }
+                if(g_World->Investigating() && g_World->DialoguePage()>1)
+                    DrawActionButton(dc,PreviousPageButton(logicalWidth,logicalHeight),L"이전");
                 const RECT next={logicalWidth-120,logicalHeight-31,logicalWidth-10,logicalHeight-6};
                 DrawActionButton(dc,next,g_World->LastDialoguePage()?L"닫기 Esc":L"다음 Space");
             }

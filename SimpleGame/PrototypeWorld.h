@@ -114,6 +114,7 @@ public:
     void ShowCityHistory();
     void ShowFieldJournal();
     void ShowInvestigation(int action=0);
+    void PreviousInvestigationPage();
     bool Investigating() const {return m_Investigating;}
     bool Comparing() const {return m_Comparing;}
     void ShowMemorial(bool bury=false);

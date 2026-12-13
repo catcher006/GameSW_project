@@ -2263,6 +2263,11 @@ struct WorldExplorationTests
         w.DismissDialogue();
         w.ShowInvestigation();
         assert(w.Investigating() && !w.Comparing());
+        const auto cover=w.GetDialogueText();
+        w.NextDialoguePage();
+        assert(w.DialoguePage()==2 && w.m_DialogueRemaining==90.f);
+        w.PreviousInvestigationPage();
+        assert(w.DialoguePage()==1 && w.GetDialogueText()==cover);
         w.DismissDialogue();
         assert(!w.Investigating());
         auto& bag=w.m_Resources;
@@ -2298,6 +2303,16 @@ struct WorldExplorationTests
         w.ShowInvestigation(2);assert(w.m_CheckedPredictions==1);
         w.ShowInvestigation(1);assert(w.m_Hypothesis==1);
         w.ShowInvestigation(2);assert(w.m_CheckedPredictions==3);
+        w.m_PumpState=W::PumpState::Operational;
+        w.ShowInvestigation();
+        const auto mentions=[&](const wchar_t* text) {
+            for(const auto& page:w.m_DialoguePages) if(page.find(text)!=std::wstring::npos) return true;
+            return false;
+        };
+        assert(mentions(L"수동 펌프"));
+        w.m_MorseCount=1;w.m_KnowsMorse=true;
+        w.ShowInvestigation(1);
+        assert(mentions(L"모스 신호") && !mentions(L"수동 펌프"));
         std::cout<<"PASS: E sleep and wake, split batches, spoilage, v54 import, investigation gates\n";
     }
 
