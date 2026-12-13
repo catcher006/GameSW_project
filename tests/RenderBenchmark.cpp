@@ -1554,8 +1554,31 @@ struct WorldExplorationTests {
         using namespace DayLighting;
         const auto seed=w.GetWorldSeed();
         assert(WeatherAt(seed,0.f).rain==0.f);
+        int days[4]{};
+        bool snow=false,nightRain=false;
+        float snowAt=0.f;
+        float lastSunrise=CalendarAt(0.f).sunrise;
+        for(int day=0;day<365;++day) {
+            const auto season=CalendarAt(day*SecondsPerDay);
+            ++days[season.season];
+            assert(season.day==day+1 && season.year==1 && season.sunset-season.sunrise>=14.49f);
+            assert(std::abs(season.sunrise-lastSunrise)<.02f);
+            lastSunrise=season.sunrise;
+            for(int hour=0;hour<24;++hour) {
+                const auto sky=WeatherAt(seed,day*SecondsPerDay+hour*SecondsPerHour);
+                if(sky.snow>.5f) {snow=true;snowAt=day*SecondsPerDay+hour*SecondsPerHour;}
+                if(WithWeather(WorldHour(day*SecondsPerDay+hour*SecondsPerHour),sky).lamps>.9f && sky.rain>.25f) nightRain=true;
+                assert(sky.snow>=0 && sky.rain+sky.snow<=1.0001f);
+            }
+        }
+        assert(days[0]==92 && days[1]==92 && days[2]==91 && days[3]==90 && snow);
+        assert(CalendarAt(365*SecondsPerDay).day==1 && CalendarAt(365*SecondsPerDay).year==2);
+        w.m_WorldSeconds=DaysPerYear*SecondsPerDay;
+        for(int frame=0;frame<1440;++frame) w.AdvanceClock(1.f/144.f);
+        assert(w.m_WorldSeconds==DaysPerYear*SecondsPerDay+10.f);
+        w.m_WorldSeconds=0.f;w.m_ClockRemainder=0.;
         float peak=0,peakAt=0;
-        bool drying=false,nightRain=false;
+        bool drying=false;
         for(int frame=0;frame<14400;++frame) {
             const float t=frame*.25f;
             const auto sky=WeatherAt(seed,t);
@@ -1565,10 +1588,12 @@ struct WorldExplorationTests {
             assert(std::abs(sky.rain-WeatherAt(seed,t+.25f).rain)<.04f);
             if(sky.rain>peak && t<300.f) {peak=sky.rain;peakAt=t;}
             if(sky.rain==0.f && sky.wetness>.1f) drying=true;
-            if(At(WorldHour(t)).lamps>.9f && sky.rain>.25f) nightRain=true;
         }
-        assert(peak>.6f && drying && nightRain);
-        const auto sky=WeatherAt(seed,peakAt);
+        std::cerr<<"Weather peak "<<peak<<" drying "<<drying<<" night "<<nightRain<<std::endl;
+        assert(peak>.6f);
+        assert(drying);
+        assert(nightRain);
+        auto sky=WeatherAt(seed,peakAt);
         const auto storm=WithWeather(14.f,sky);
         assert(storm.strength<At(14.f).strength && WithWeather(0.f,sky).lamps==1.f);
         r.SetViewZoom(1.f);
@@ -1595,6 +1620,11 @@ struct WorldExplorationTests {
         assert(sheltered!=wet && sheltered!=dry && ids==RendererAssetTests::PickPixels(r));
         for(size_t i=0;i<ids.size();++i) for(int ch=0;ch<3;++ch)
             assert(sheltered[i*3+ch]==(ids[i]?dry:wet)[i*3+ch]);
+        const auto rainSky=sky;
+        sky=WeatherAt(seed,snowAt);
+        auto flakes=frame(snowAt,true,false);
+        assert(flakes!=dry && flakes!=frame(snowAt+.2f,true,false) && ids==RendererAssetTests::PickPixels(r));
+        sky=rainSky;
         // Hold clock, ambient light and wave phase fixed to isolate impacts.
         auto water=[&](float rain) {
             auto light=storm;light.rain=rain;
@@ -1624,6 +1654,13 @@ struct WorldExplorationTests {
             std::sort(timings.begin(),timings.end());
             std::cout<<"WEATHER rain="<<w.SoundScene().rain<<" median_ms="<<timings[15]
                 <<" p95_ms="<<timings[29]<<"\n";
+        }
+        if(std::getenv("REASCEND_CAPTURE_HINTS")) {
+            for(int day:{45,137,228,320,-1}) {
+                w.m_WorldSeconds=day<0?snowAt:day*SecondsPerDay;
+                w.Render(1.f);
+                assert(SaveFrameBitmap(("../Release/season"+std::to_string(day)+".bmp").c_str(),ReadFramePixels()));
+            }
         }
         w.m_WorldSeconds=peakAt;
         assert(w.SoundScene().rain==peak && !w.SoundScene().inside);
@@ -1708,7 +1745,8 @@ struct WorldExplorationTests {
         click();assert(w.m_ConversingResident<0);
         Position(w,nearX,npc.worldY,w.ActiveChunkRadius());
         r.SetViewZoom(3.f);
-        click();assert(w.m_ConversingResident==index && w.ResidentMenuOpen() && glGetError()==GL_NO_ERROR);
+        w.OpenStreetMap();
+        click();assert(!w.MapOpen() && w.m_ConversingResident==index && w.ResidentMenuOpen() && glGetError()==GL_NO_ERROR);
         w.DismissDialogue();
         npc.drinkingWater=1;npc.health=0;
         w.FinishResidentDeath(index,PrototypeWorld::Dehydration);
@@ -1911,15 +1949,11 @@ struct WorldExplorationTests {
         r.SetPointer(-1,-1);
         w.InteractAt(-r.ViewWidth()*.48f,-r.ViewHeight()*.48f);
         assert(w.ResourceLoad()==0);
+        w.m_PlayerFloor=1;
         w.OpenCrafting();
         assert(w.CraftingOpen());pick();
-        assert(!w.ResourceLoad() && w.CraftingOpen());
-        w.DismissDialogue();
-        w.ShowResources();
-        assert(w.BagOpen());pick();
-        assert(!w.ResourceLoad() && w.BagOpen());
-        w.DismissDialogue();
-        w.m_PlayerFloor=1;pick();w.m_PlayerFloor=0;
+        assert(!w.ResourceLoad() && !w.CraftingOpen());
+        w.m_PlayerFloor=0;
         assert(w.ResourceLoad()==0);
         // A is still nearby, B is now too far away. Never substitute A.
         const float saved=w.m_PlayerX;
@@ -1931,14 +1965,20 @@ struct WorldExplorationTests {
         assert(w.ResourceLoad()==0);
         if(std::getenv("REASCEND_CAPTURE_HINTS")) assert(SaveFrameBitmap("../Release/farloot.bmp",ReadFramePixels()));
         w.m_PlayerX=saved;
+        w.ShowResources();
+        assert(w.BagOpen());
         w.Render(1.f);hover();
-        w.CollectFocusedLoot();
+        pick();
+        assert(!w.BagOpen());
         r.SetPointer(-1,-1);
-        std::cout<<"PASS: proximity key, hovered item priority, out-of-range denial and focused F collection\\n";
+        std::cout<<"PASS: proximity key, hovered item priority, out-of-range F denial and direct pickup with inventory open\\n";
         assert(w.m_Resources[ItemArt::Ration]==1 && !w.m_Resources[ItemArt::Water]);
         pick();assert(w.ResourceLoad()==1);
         w.Render(2.f);
         assert(RendererAssetTests::PickPixel(r,Kind::Supply,1)==size_t(captureWidth*captureHeight));
+        w.CollectFocusedLoot();
+        assert(w.m_Resources[ItemArt::Water]==1 && w.m_Resources[ItemArt::Ration]==1);
+        w.m_Resources[ItemArt::Water]=0;
         assert(glGetError()==GL_NO_ERROR);
         std::cout<<"PASS: exact indoor target despite nearer pickup, range, wrong floor, duplicate click and removal\n";
         w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerElevation=0;w.m_PlayerUsesBuildingSurface=false;
@@ -2053,7 +2093,7 @@ struct WorldExplorationTests {
             glFinish();
             assert(GlDiagnostics::Error("world-interior.frame")==GL_NO_ERROR);
             if(profile) {
-                if(std::strcmp(stage,"interior-floor")==0)
+                if(std::strcmp(stage,"dense-steady")!=0)
                     std::cout<<"TIMES prep "<<stages.backgroundPreparationMs<<" viewport "<<world.m_WindowWidth<<" "<<world.m_WindowHeight
                         <<" cached "<<world.m_BackgroundWidth<<" "<<world.m_BackgroundHeight
                         <<" offset "<<world.m_CameraX-world.m_BackgroundCenterX<<" "<<world.m_CameraY-world.m_BackgroundCenterY
