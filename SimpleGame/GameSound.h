@@ -16,6 +16,8 @@ struct Scene {
     float night=0;
     bool inside=false;
     bool title=false;
+    float rain=0;
+    bool workshop=false;
 };
 
 // One producer (the world) and a frame-local drain. Repeated events in the
@@ -32,6 +34,8 @@ class Mixer {
     std::uint32_t random=0x8172ea59;
     std::uint64_t cursor=0;
     float breeze[2]={},rustle[2]={},gain=0,night=0,indoors=0,title=0;
+    float rain=0.f,machinery=0.f;
+    float patter[2]={},roof[2]={};
     float noise() {
         random^=random<<13;random^=random>>17;random^=random<<5;
         return float(random>>8)/8388608.f-1.f;
@@ -89,10 +93,15 @@ public:
             voices[i]={0,(i>=int(Cue::Paved) && i<=int(Cue::Gather))?1.f+.07f*noise():1.f};
         }
         for(int f=0;f<frames;++f,++cursor) {
-            gain+=.002f*(volume-gain);
+            // Muting is immediate, resuming fades back in. Keep the score and
+            // room filters running so focus changes never restart the scene.
+            if(volume<=0.f) gain=0.f;
+            else gain+=.002f*(volume-gain);
             night+=.00008f*(scene.night-night);
             indoors+=.00016f*(float(scene.inside)-indoors);
             title+=.00016f*(float(scene.title)-title);
+            rain+=.000075f*((scene.title?0.f:scene.rain)-rain);
+            machinery+=.00009f*(float(scene.workshop && scene.inside && !scene.title)-machinery);
             const float t=float(cursor%(32*Rate))/Rate;
             float center=score(t);
             for(int i=0;i<int(Cue::Count);++i) {
@@ -107,13 +116,24 @@ public:
             const float chirp=std::fmod(t,8.f);
             const float bird=chirp<.65f?.016f*(bell(1390+580*chirp,chirp,12)+bell(1860-320*chirp,chirp-.24f,13)):0;
             const float cricket=.007f*tone(3680,t)*std::pow((std::max)(0.f,tone(5,t)),4.f)*(.5f+.5f*tone(.5f,t));
+            // A running workshop adds a quiet motor and an uneven belt pulse.
+            const float motor=machinery>.0001f?machinery*(.014f*tone(88,t)+
+                .006f*tone(176,t)+.008f*tone(44,t)*tone(1.5f,t)):0.f;
             for(int ch=0;ch<2;++ch) {
                 const float n=noise();
                 breeze[ch]+=.016f*(n-breeze[ch]);
                 rustle[ch]+=.095f*(n-rustle[ch]);
                 const float wind=gust*breeze[ch]+.023f*(rustle[ch]-breeze[ch]);
                 const float room=.011f*indoors*tone(60,t);
-                const float ambient=air*(wind+(1-night)*(ch?.45f:1.f)*bird+night*(ch?1.f:.6f)*cricket)+room;
+                const float fauna=(1-night)*(ch?.45f:1.f)*bird+night*(ch?1.f:.6f)*cricket;
+                // Sparse droplets excite a separate roof filter per channel.
+                // Inside, the sharp spray falls away but the roof is audible.
+                patter[ch]*=.996f;
+                if(n>.9988f) patter[ch]+=(n-.9988f)*600.f;
+                const float spray=.029f*(n-rustle[ch])+.12f*rustle[ch]+.086f*patter[ch]*n;
+                roof[ch]+=.068f*(spray-roof[ch]);
+                const float shower=rain*((1.f-indoors)*spray+indoors*.87f*roof[ch]);
+                const float ambient=air*(wind*(1.f+.31f*rain)+(1.f-.82f*rain)*fauna)+room+motor+shower;
                 const float x=gain*(center+ambient);
                 stereo[f*2+ch]=std::int16_t(30000*x/(1+std::abs(x)));
             }

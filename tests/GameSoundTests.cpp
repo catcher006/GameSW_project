@@ -34,6 +34,25 @@ int main(int argc,char** argv) {
     mixer.render(block.data(),Rate,{},0,0);
     if(std::any_of(block.end()-Rate,block.end(),[](int v){return v!=0;})) return 4;
 
+    const Scene storm{0,false,false,1.f,false},roof{0,true,false,1.f,false},shop{0,true,false,1.f,true};
+    auto outside=sample(storm,0),inside=sample(roof,0);
+    if(outside==day || inside==outside || inside==sample(shop,0) || sample(shop,0,0)!=PCM(day.size())) return 7;
+    auto energy=[](const PCM& a,const PCM& b) {
+        double sum=0;
+        for(size_t i=a.size()/2;i<a.size();++i) {
+            const double d=double(a[i])-b[i];
+            sum+=d*d;
+        }
+        return sum;
+    };
+    if(energy(inside,sample({0,true,false},0))>=energy(outside,day)) return 8;
+    Mixer wetMixer;
+    wetMixer.render(block.data(),720,storm,0,.7f);
+    wetMixer.render(block.data()+1440,Rate-720,storm,0,.7f);
+    if(block!=outside) return 9;
+    wetMixer.render(block.data(),Rate,shop,bit(Cue::Door),0);
+    if(block!=PCM(day.size())) return 10;
+
     // Optional offline preview. Never open an audio device.
     Mixer preview;
     const Cue sequence[]={Cue::Confirm,Cue::Soil,Cue::Paved,Cue::Gather,Cue::Bag,

@@ -14,8 +14,8 @@ namespace GameSound {
 class Output {
     static constexpr int Frames=720;
     std::atomic<Mask> pending{0};
-    std::atomic<int> night{0},volume{70};
-    std::atomic<bool> inside{false},title{true},focused{false},stopping{false};
+    std::atomic<int> night{0},volume{70},rain{0};
+    std::atomic<bool> inside{false},workshop{false},title{true},focused{false},stopping{false};
     HANDLE wake=nullptr;
     std::thread worker;
     void play() {
@@ -43,7 +43,8 @@ class Output {
             }
             const float level=focused.load()?volume.load()*.01f:0.f;
             const Mask events=pending.exchange(0);
-            mixer.render(b.pcm,Frames,{night.load()*.001f,inside.load(),title.load()},level?events:0,level);
+            mixer.render(b.pcm,Frames,{night.load()*.001f,inside.load(),title.load(),
+                rain.load()*.001f,workshop.load()},level?events:0,level);
             ok=waveOutWrite(device,&b.header,sizeof(WAVEHDR))==MMSYSERR_NOERROR;
             next=(next+1)%int(buffers.size());
         }
@@ -67,6 +68,7 @@ public:
     void push(Mask events) { if(events && focused && volume.load()) pending.fetch_or(events); }
     void update(Scene scene,Mask events) {
         title=scene.title;inside=scene.inside;night=int(scene.night*1000);
+        rain=int(scene.rain*1000);workshop=scene.workshop;
         push(events);
     }
     ~Output() {
