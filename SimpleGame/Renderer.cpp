@@ -1172,6 +1172,7 @@ void Renderer::PrepareBuildingMaterials()
 void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
 {
     if(m_LivingGpu[id].vao) return;
+    const auto uploadBegin=SubmissionClock::now();
     if(!m_LivingOpaqueProgram.id) {
         PrepareBuildingMaterials();
         // Two RGBA texels per part store the XY yaw and XYZ translation.
@@ -1371,6 +1372,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
     }
     gpu.indices=GLsizei(drawableCorners);
     m_LivingGpu[id]=std::move(gpu);
+    m_LivingStats.meshMs+=SubmissionMilliseconds(uploadBegin,SubmissionClock::now());
 }
 
 void Renderer::DrawLivingMesh(const LivingGpuModel& mesh,bool exterior)
@@ -1473,11 +1475,15 @@ bool Renderer::DrawLivingModel(int id,float sx,float sy,int facingX,int facingY,
 // desk lamps. Bake once per room, independent of the number of pixels on screen.
 void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<RoomMark>& marks)
 {
+    const auto roomBegin=SubmissionClock::now();
     m_RoomActive=!marks.empty();
     if(!m_RoomActive) return;
     m_RoomKey=key;m_RoomSeed=seed;m_RoomModel=model;
     constexpr int side=512;
     std::vector<unsigned char> data(side*side*4);
+    // Compose shadows as minimum squared edge distance. Falloff decreases
+    // monotonically, so only one reciprocal per pixel is needed after merging.
+    std::vector<float> nearest(side*side,256.f);
     m_RoomExtent=8;
     for(const auto& m:marks)
         m_RoomExtent=(std::max)(m_RoomExtent,(std::max)(std::abs(m.x),std::abs(m.y))+4.f);
@@ -1486,29 +1492,36 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
         const float cx=side*.5f+m.x*scale,cy=side*.5f+m.y*scale;
         const int span=int((m.light>0?3.7f:2.2f)*scale)+1;
         const int left=(std::max)(0,int(cx)-span),right=(std::min)(side,int(cx)+span+1);
-        float offsets[side],edges[side];
+        float offsets[side],edges[side],weave[side];
+        const bool rug=m.textile && m.floorZ>=0.f && m.floorZ<25.f;
+        const bool entryMat=m.textile==3;
         for(int x=left;x<right;++x) {
             offsets[x]=(x+.5f-cx)/scale;
-            edges[x]=(std::max)(0.f,std::abs(offsets[x])-m.w*.87f);
+            const float edge=(std::max)(0.f,std::abs(offsets[x])-m.w*.87f);
+            edges[x]=edge*edge;
+            if(rug) weave[x]=std::abs(std::fmod(std::abs(offsets[x]),.52f)-.26f);
         }
         for(int y=(std::max)(0,int(cy)-span);y<(std::min)(side,int(cy)+span+1);++y) {
             const float dy=(y+.5f-cy)/scale;
             const float ay=(std::max)(0.f,std::abs(dy)-m.d*.87f);
+            float* row=nearest.data()+y*side;
+            for(int x=left;x<right;++x)
+                row[x]=(std::min)(row[x],edges[x]+ay*ay);
+            const float vOffset=std::abs(dy+(entryMat?.43f:.34f));
+            const bool rugRow=rug && vOffset<(entryMat?.38f:.96f);
+            if(!m.light && !rugRow) continue;
+            const float weaveY=rugRow?std::abs(std::fmod(vOffset,.52f)-.26f):0.f;
             for(int x=left;x<right;++x) {
-                const float dx=offsets[x],ax=edges[x];
-                const float falloff=1.f/(1+13*(ax*ax+ay*ay));
+                const float dx=offsets[x];
                 auto* v=&data[(y*side+x)*4];
-                v[0]=(std::max)(v[0],static_cast<unsigned char>(255*falloff));
-                if(!m.light && !m.textile) continue;
                 const float light=m.light*(std::max)(0.f,1.f-(dx*dx+dy*dy)/12.f);
                 v[1]=(std::max)(v[1],static_cast<unsigned char>(255*light*light*light));
                 // Woven mats are floor finishes, never pickable geometry.
-                if(m.textile && m.floorZ>=0.f && m.floorZ<25.f) {
-                    const bool entryMat=m.textile==3;
-                    const float u=std::abs(dx),vOffset=std::abs(dy+(entryMat?.43f:.34f));
+                if(rugRow) {
+                    const float u=std::abs(dx);
                     const float edge=(std::min)((entryMat?.78f:1.35f)-u,(entryMat?.38f:.96f)-vOffset);
                     if(edge>0.f) {
-                        const float diamond=std::abs(std::fmod(u,.52f)-.26f)+std::abs(std::fmod(vOffset,.52f)-.26f);
+                        const float diamond=weave[x]+weaveY;
                         const bool stripe=edge<.045f || (edge>.11f && edge<.16f) ||
                             (!entryMat && edge>.24f && std::abs(diamond-.185f)<.03f);
                         const int dye=stripe?4:1+int((seed+unsigned(key)+m.textile)%3);
@@ -1519,6 +1532,8 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
             }
         }
     }
+    for(int i=0;i<side*side;++i) if(nearest[i]<20.f)
+        data[i*4]=static_cast<unsigned char>(255*(1.f/(1+13*nearest[i])));
     if(!m_RoomMap) glGenTextures(1,&m_RoomMap);
     glActiveTexture(GL_TEXTURE7);
     GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
@@ -1529,6 +1544,7 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D,old);glActiveTexture(GL_TEXTURE0);
+    m_LivingStats.marksMs=SubmissionMilliseconds(roomBegin,SubmissionClock::now());
 }
 
 void Renderer::DrawSupply(int item,float x,float ground,float elevation,unsigned pick)

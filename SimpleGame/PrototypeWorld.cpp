@@ -3943,7 +3943,10 @@ void PrototypeWorld::PrepareWorldBackground() {
     if(m_Interior.model>=0 && request.radius<=m_BackgroundRadius &&
        request.stageHash==m_BackgroundStageHash && request.width<=m_BackgroundWidth && request.height<=m_BackgroundHeight) {
         const float dx=m_CameraX-m_BackgroundCenterX,dy=m_CameraY-m_BackgroundCenterY;
-        if(std::abs(dx)<5.f && std::abs(dy)<5.f &&
+        // The radius includes six guard tiles, plus any drop in visible radius
+        // when fitting a smaller floor. Both projected edges must still fit.
+        const float guardTiles=float(m_BackgroundRadius-request.radius+6);
+        if(std::abs(dx)<=guardTiles && std::abs(dy)<=guardTiles &&
            std::abs(dx-dy)*WorldContent::kTileHalfWidthPixels<=.5f*(m_BackgroundWidth-request.width)+150.f*WorldContent::kGameplayZoom &&
            std::abs(dx+dy)*WorldContent::kTileHalfHeightPixels<=.5f*(m_BackgroundHeight-request.height)+140.f*WorldContent::kGameplayZoom)
             return;

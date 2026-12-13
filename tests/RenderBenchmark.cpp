@@ -1,3 +1,4 @@
+#include "../SimpleGame/FrameProfile.h"
 #include "../SimpleGame/AlleySurface.h"
 #include "../SimpleGame/FacilityArtRules.h"
 #include "../SimpleGame/WorldBackground.h"
@@ -2017,10 +2018,19 @@ struct WorldExplorationTests {
         world.Resize(int(std::lround(renderer.ViewWidth())),int(std::lround(renderer.ViewHeight())));
         auto draw=[&](const char* stage,int model) {
             const double start=profile?glfwGetTime():0.;
-            world.Render(2.f);
+            RenderStageProfile stages;
+            world.Render(2.f,profile?&stages:nullptr);
+            const double submitted=profile?glfwGetTime():0.;
             glFinish();
             assert(GlDiagnostics::Error("world-interior.frame")==GL_NO_ERROR);
             if(profile) {
+                if(std::strcmp(stage,"interior-floor")==0)
+                    std::cout<<"TIMES prep "<<stages.backgroundPreparationMs<<" viewport "<<world.m_WindowWidth<<" "<<world.m_WindowHeight
+                        <<" cached "<<world.m_BackgroundWidth<<" "<<world.m_BackgroundHeight
+                        <<" offset "<<world.m_CameraX-world.m_BackgroundCenterX<<" "<<world.m_CameraY-world.m_BackgroundCenterY
+                        <<" setup "<<stages.setupMs<<" ground "<<stages.groundMs<<" background "
+                        <<stages.backgroundDrawMs<<" actors "<<stages.actorsMs<<" post "<<stages.frameEndMs
+                        <<" wait "<<(glfwGetTime()-submitted)*1000.<<std::endl;
                 const auto pos=world.GetFrameProfilePositions();
                 std::cout<<"SCENE "<<stage<<" "<<model<<" "<<(glfwGetTime()-start)*1000.
                          <<" "<<pos[2]<<" "<<pos[3]<<std::endl;
@@ -2090,6 +2100,12 @@ struct WorldExplorationTests {
             auto captureFloor=[&](int floor) {
                 assert(world.m_Interior.model==model && world.m_PlayerFloor==floor);
                 const auto frame=draw("interior-floor",model);
+                if(profile) {
+                    const auto metrics=renderer.ModelStats();
+                    std::cout<<"ROOM "<<model<<" marks_ms "<<metrics.marksMs<<" meshes_ms "<<metrics.meshMs
+                             <<" parts "<<metrics.parts<<std::endl;
+                    draw("interior-steady",model);
+                }
                 Visibility visibility;
                 visibility.activeFloor=floor;
                 visibility.hideRoof=true;

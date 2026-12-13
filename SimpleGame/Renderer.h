@@ -156,7 +156,7 @@ public:
         CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={},unsigned pick=0) {
         return DrawLivingModel(id,centerX,groundY,facingX,facingY,playerRelative,visibility,pick);
     }
-    struct LivingModelStats {unsigned models=0,parts=0,fadedParts=0,hiddenParts=0,triangles=0;};
+    struct LivingModelStats {unsigned models=0,parts=0,fadedParts=0,hiddenParts=0,triangles=0; double marksMs=0,meshMs=0;};
     LivingModelStats ModelStats() const {return m_LivingStats;}
     void DrawGroundShadow(float centerX, float centerY,
         float width, float height, float opacity);
