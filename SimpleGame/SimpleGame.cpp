@@ -967,7 +967,8 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
         const auto& shelf=g_World->Shelf(side!=0);
         const int left=side?width/2+6:14,right=side?width-14:width/2-6;
         if(dc) {
-            const std::wstring title=(side?L"보관함   ":L"배낭   ")+std::to_wstring(shelf.total)+(side?L"개":L" / 120");
+            const std::wstring title=(side?L"보관함   ":L"배낭   ")+std::to_wstring(shelf.total)+
+                (side?L"개    ·    꺼내기":L" / 120    ·    넣기");
             HudLabel(dc,{left+5,51,right-137,86},title,side?paper:mint,g_DetailFont);
             if(shelf.items.empty()) HudLabel(dc,{left,165,right,225},side?L"보관한 물품이 없습니다.":L"배낭이 비어 있습니다.",muted,g_DetailFont,DT_CENTER);
         }
@@ -985,7 +986,8 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
                 DrawItemRow(dc,{left,y,right,y+53},row.item,side!=0);
                 HudLabel(dc,{left+56,y+2,right-157,y+(row.detail.empty()?51:28)},ItemArt::Name(row.item),RGB(235,241,235),g_DetailFont);
                 HudLabel(dc,{left+56,y+26,right-111,y+51},row.detail,muted,g_LabelFont);
-                HudLabel(dc,{right-156,y+2,right-111,y+28},std::to_wstring(row.count),paper,g_LabelFont,DT_RIGHT);
+                HudLabel(dc,{right-156,y+2,right-111,y+(row.detail.empty()?51:28)},
+                    std::to_wstring(row.count),paper,g_LabelFont,DT_RIGHT);
             }
             if(row.count==1 && button({right-105,y+6,right-6,y+47},side?L"1개 꺼내기":L"1개 넣기",!side)) {
                 g_World->TransferStorage(side!=0,row.item,false);return;
@@ -998,7 +1000,7 @@ void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
     }
     if(dc) {
         const auto& result=g_World->BagResult();
-        HudLabel(dc,{16,380,width-16,416},result.empty()?L"왼쪽에서 보관  →     ←  오른쪽에서 꺼내기     ·     식품은 오래된 순서로 이동":result,
+        HudLabel(dc,{16,380,width-16,416},result.empty()?L"전부를 누르면 해당 품목만 옮깁니다. 식품은 오래된 것부터 옮깁니다.":result,
             result.empty()?muted:mint,g_DetailFont,DT_CENTER);
     }
 }
