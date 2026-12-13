@@ -661,7 +661,10 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         const bool working=npc.jobProgress>0.f && !npc.walking &&
                             m_ConversingResident!=entry.index && npc.machineRecovery<=0.f && npc.threatWait<=0.f;
                         const int gesture=npc.jobTask==MakeShaft || npc.jobTask==MakeDrill?3:4;
-                        m_Renderer->SetGesture(working?gesture:0,std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
+                        const int manner=npc.woundAge>0.f?11:working?gesture:
+                            npc.mournUntil>m_WorldSeconds?12:m_ConversingResident==entry.index?13:0;
+                        m_Renderer->SetGesture(manner,manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
+                            std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
                         m_Renderer->SetClothing(4+2*(npc.role%3)+variant,0,false,pick,!fullRig);
                         skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,npc.facing,phase,npc.interior.model<0,
                             PlayerMotion::Idle,idle,blend,noPack);
@@ -732,6 +735,47 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             WorldToScreen(decor.scatterX,decor.scatterY,&x,&y);
             m_Renderer->DrawSupply(decor.scatter,x,y,decor.z);
         }
+    }
+    for(int index=0;index<int(m_Remains.size());++index) {
+        const auto& body=m_Remains[index];
+        auto drawAt=[&](const MovementLocation& loc,int asset,float shift) {
+            if(loc.floor!=m_PlayerFloor || HomeAddress(loc.interior)!=HomeAddress(m_Interior)) return;
+            float x,y;
+            WorldToScreen(loc.x,loc.y,&x,&y);
+            if(std::abs(x)>m_WindowWidth*.5f+50.f ||
+               std::abs(y+WorldContent::ProjectedHeight(loc.elevation))>m_WindowHeight*.5f+65.f) return;
+            if(asset==SupplyMesh::Shroud && body.resident>=0) {
+                const auto& n=m_Residents[body.resident];
+                const float elapsed=m_WorldSeconds-n.diedAt;
+                if(n.diedAt>=0.f && elapsed>=0.f && elapsed<3.f) {
+                    BackpackMotion::Visual empty;
+                    empty.worn=false;
+                    const int variant=(body.resident/3+int(n.isLegacy))&1;
+                    m_Renderer->SetClothing(4+2*(n.role%3)+variant,0,false);
+                    m_Renderer->SetGesture(10,(std::min)(1.f,elapsed/1.08f));
+                    const bool drawn=m_Renderer->DrawPlayerModel(x,y+WorldContent::ProjectedHeight(loc.elevation),
+                        loc.elevation,PlayerMotion::Idle,n.facing,0.f,loc.interior.model<0,
+                        PlayerMotion::Idle,0.f,1.f,empty);
+                    m_Renderer->SetGesture(0,0.f);
+                    m_Renderer->SetClothing(0,0,false);
+                    if(drawn) return;
+                }
+            }
+            const bool bag=asset==SupplyMesh::PropertyBag;
+            const auto id=m_Renderer->RegisterPick(bag?Pick::EstateBag:Pick::Memorial,index,
+                bag?FindNearbyRemains(index).bag:CanVisitMemorial(index));
+            m_Renderer->DrawSupply(asset,x+shift,y,loc.elevation,id);
+        };
+        int marker=SupplyMesh::Shroud;
+        if(body.resident>=0 && m_Residents[body.resident].interred) {
+            const auto terrain=GetTerrain(int(std::lround(body.body.x)),int(std::lround(body.body.y)));
+            marker=body.body.interior.model>=0 || terrain==Terrain::Road || terrain==Terrain::Bridge?
+                SupplyMesh::Plaque:SupplyMesh::Memorial;
+        }
+        drawAt(body.body,marker,0.f);
+        if(std::any_of(body.items.begin(),body.items.end(),[](int count){return count>0;}))
+            drawAt(body.bag,SupplyMesh::PropertyBag,body.body.x==body.bag.x && body.body.y==body.bag.y?
+                WorldContent::kPixelsPerMetre*.52f:0.f);
     }
     for(const auto& drop:m_Dropped) {
         const auto& loc=drop.location;
@@ -1826,7 +1870,7 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
             BackpackMotion::Visual sleeping;
             sleeping.worn=false;
             const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
-            m_Renderer->SetClothing(clothes+(m_Boots?16:0),m_Wrapped?m_InjurySite:0,false);
+            m_Renderer->SetClothing(clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,false);
             m_Renderer->SetGesture(kind==SupplyMesh::Sofa?9:8,std::fmod(m_WorldSeconds*.022f,1.f));
             const bool drawn=m_Renderer->DrawPlayerModel(x,y+WorldContent::ProjectedHeight(bed.z+lift),
                 bed.z+lift,PlayerMotion::Idle,7,0,false,0,0.f,1.f,sleeping);
@@ -1861,9 +1905,11 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         const auto pose=PlayerMotion::PoseAtSpeed(m_PlayerPoseSpeed);
         const float fromPhase=pose.from==PlayerMotion::Idle?m_PlayerIdlePhase:m_PlayerGaitPhase;
         const float left=m_GestureEnd-m_WorldSeconds;
-        m_Renderer->SetGesture(left>0.f?m_Gesture:0,1.f-left/.72f);
+        const bool hurt=left<=0.f && !hasAction && m_WoundRestRemaining>0.f && !m_Wrapped &&
+            m_HandTool<0 && !m_FlashlightOn;
+        m_Renderer->SetGesture(hurt?11:left>0.f?m_Gesture:0,hurt?m_PlayerGaitPhase:1.f-left/.72f);
         const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
-        m_Renderer->SetClothing(clothes+(m_Boots?16:0),m_Wrapped?m_InjurySite:0,m_FlashlightOn && !m_Sleeping && !hasAction);
+        m_Renderer->SetClothing(clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,m_FlashlightOn && !m_Sleeping && !hasAction);
         if(!m_Sleeping && !hasAction && !IsIncapacitated()) {
             const int held=left<=0.f?m_HandTool:m_Gesture==3?ItemArt::Pick:m_Gesture==6?ItemArt::Drill:-1;
             m_Renderer->SetHandTool(held);

@@ -8,7 +8,7 @@
 namespace SupplyMesh {
 using namespace ModularBuildings;
 enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, AssetCount=Outlet+2;
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, AssetCount=Plaque+1;
 inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
 inline int kind(int id) {
     return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
@@ -69,6 +69,45 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
+        if(item==Plaque) {
+            // Flat remembrance plate for paved surfaces and occupied rooms.
+            box(0,0,.008f,.58f,.39f,.022f,0x756654);
+            box(0,0,.030f,.53f,.34f,.008f,0x434f4e);
+            for(int i=0;i<3;++i) box(.054f,.058f-i*.057f,.038f,.17f+i*.032f,.015f,.003f,0xddca9f);
+            box(-.165f,-.034f,.038f,.015f,.18f,.003f,0x96af87);
+            for(int i=0;i<5;++i) round(-.165f+.039f*cosf(i*1.25664f),.055f+.039f*sinf(i*1.25664f),
+                .04f,.032f,.012f,0xf3ebd8);
+            round(-.165f,.055f,.045f,.024f,.014f,0xe8ae55);
+            return finish();
+        }
+        if(item==Memorial) {
+            box(0,0,.01f,.58f,.36f,.1f,0x626463);
+            box(0,.05f,.1f,.41f,.14f,.48f,0x949792);
+            box(0,-.028f,.27f,.32f,.03f,.19f,0x4e5857);
+            for(int i=0;i<3;++i) box(0,-.048f,.315f+i*.044f,.16f+i*.035f,.012f,.009f,0xd0c4a7);
+            round(.17f,-.12f,.105f,.047f,.12f,0xe7d7ae);
+            return finish();
+        }
+        if(item==PropertyBag) {
+            box(0,0,.02f,.44f,.31f,.29f,0x5f4939);
+            box(0,0,.29f,.46f,.33f,.065f,0x987554);
+            for(float x:{-.14f,.14f}) box(x,0,.028f,.046f,.35f,.34f,0x403b32);
+            box(0,-.165f,.16f,.13f,.03f,.085f,0xd9cdac);
+            return finish();
+        }
+        if(item==Shroud) {
+            const float widths[]={.07f,.16f,.16f,.25f,.27f,.25f,.23f,.21f,.18f,.15f,.12f,.07f};
+            auto fold=[&](int i,int j) {
+                const float angle=j*3.141593f/8.f;
+                return Point{widths[i]*std::cos(angle),-.88f+.16f*i,.015f+widths[i]*std::sin(angle)};
+            };
+            for(int i=0;i<11;++i) for(int j=0;j<8;++j) {
+                const float angle=(j+.5f)*3.141593f/8.f;
+                quad(fold(i,j),fold(i+1,j),fold(i+1,j+1),fold(i,j+1),
+                    {std::cos(angle),0,std::sin(angle)},i==3 || i==8?0x867b68:0xc1b9a4);
+            }
+            return finish();
+        }
         if(item>=Outlet) {
             // Public refill point. The blue tiled backboard distinguishes it
             // from the turquoise hand pump and its larger indoor reservoir.
@@ -168,14 +207,47 @@ struct Builder {
             box(0,0,.025f,1.89f,.83f,.006f,home?0x905846:0x66797a);
         }
         switch(item) {
-        case CleanCloth: case Jacket: case Workwear: {
-            const unsigned fabric=item==CleanCloth?0xeee8d6:item==Jacket?0x914e37:0x436382;
-            for(int j=0;j<3;++j) box(0,.004f*j,.038f*j,.38f,.28f,.036f,fabric);
-            if(item!=CleanCloth) {
-                box(0,.085f,.113f,.14f,.085f,.036f,dark);
-                box(0,-.032f,.113f,.012f,.21f,.009f,steel);
-                for(float x:{-.118f,.118f}) box(x,-.03f,.114f,.09f,.19f,.033f,fabric);
-            } else box(0,0,.114f,.058f,.281f,.007f,steel);
+        case CleanCloth: {
+            // Three folded sheets. The turn of the hem remains visible on the shelf.
+            for(int i=0;i<3;++i) {
+                const float z=.034f*i,x=i==1?-.012f:.006f;
+                box(x,.004f*i,z,.35f,.264f,.031f,i==1?0xd9d9cd:0xf0ebdb);
+                box(x,-.132f+.004f*i,z+.014f,.327f,.004f,.005f,0xbdb7a5);
+            }
+            box(.079f,.005f,.100f,.036f,.28f,.004f,0x70948c);
+            box(.079f,-.136f,0,.036f,.005f,.103f,0x64887f);
+            box(.079f,.032f,.105f,.068f,.049f,.004f,0xece0bd);
+            box(.079f,.032f,.110f,.044f,.009f,.001f,0x4a706e);
+            break;
+        }
+        case Jacket: case Workwear: {
+            // Folded sleeves, contrasting placket, turned lapels and pocket flaps.
+            const bool coat=item==Jacket;
+            const unsigned cloth=coat?0xb95d32:0x316170,edge=coat?0x713326:0x193943;
+            const unsigned trim=coat?0xe19a5b:0xe0bb61;
+            box(0,0,0,.31f,.278f,.052f,edge);
+            box(0,-.004f,.052f,.324f,.266f,.026f,cloth);
+            box(0,.098f,.079f,.139f,.079f,.031f,dark);
+            box(0,.128f,.108f,.114f,.018f,.023f,trim);
+            box(0,-.04f,.079f,.019f,.198f,.006f,edge);
+            for(float x:{-.134f,.134f}) {
+                box(x,.026f,.068f,.083f,.189f,.035f,cloth);
+                box(x,-.068f,.078f,.084f,.047f,.023f,edge);
+                box(x,-.05f,.102f,.079f,.012f,.002f,trim);
+                const float pocket=x*.48f;
+                box(pocket,-.048f,.079f,.057f,.084f,.006f,edge);
+                box(pocket,-.065f,.085f,.05f,.045f,.004f,cloth);
+                box(pocket,-.018f,.087f,.058f,.019f,.005f,coat?0xcc7648:trim);
+            }
+            for(int i=0;i<4;++i) box(0,.009f-.042f*i,.085f,.01f,.012f,.004f,cream);
+            quad({-.094f,.098f,.11f},{-.027f,.014f,.089f},{0,.042f,.092f},{-.047f,.132f,.133f},
+                {0,-.35f,.94f},trim);
+            quad({.047f,.132f,.133f},{0,.042f,.092f},{.027f,.014f,.089f},{.094f,.098f,.11f},
+                {0,-.35f,.94f},trim);
+            if(!coat) {
+                box(-.061f,.012f,.083f,.055f,.013f,.004f,cream);
+                box(.061f,.012f,.083f,.055f,.013f,.004f,cream);
+            }
             break;
         }
         case Boots:

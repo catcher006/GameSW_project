@@ -60,7 +60,30 @@ void PrototypeWorld::RecordMonitorEvent(int city,const std::string& type,const s
     m_Monitor.Record(city,district,m_WorldSeconds,type,message);
 }
 
+std::string PrototypeWorld::Monitor::RecentChanges(int city,int limit) const
+{
+    if(city<0 || city>=int(history.size())) return {};
+    const auto& local=history[city];
+    std::string summary;
+    for(auto it=local.rbegin();it!=local.rend() && limit>0;++it,--limit)
+        summary+="\n"+std::to_string(1+int(DayLighting::WorldDay(it->time)))+"일차 "+
+            std::to_string(int(DayLighting::WorldHour(it->time)))+"시 · "+it->message;
+    return summary;
+}
+
 void PrototypeWorld::Monitor::Record(int city,int district,float time,const std::string& type,const std::string& message) {
+    // Player-visible history outlives the monitoring stream, including after a load.
+    if(city>=0 && city<int(history.size()) && !message.empty() && message.size()<=2048 &&
+       (type=="resident_died" || type=="resident_buried" || type=="resident_aid" ||
+        type=="workshop_inherited" || type=="resident_exchange" || type=="resident_work_trade" ||
+        type=="resident_meal_trade" || type=="missing_property" || type=="crate_produced" ||
+        type=="found_supplies" || type=="resident_reserve_trade" || type=="neighbor_reunion" ||
+        type=="player_succeeded" || type=="promise_broken" || type=="knowledge_shared" ||
+        type=="workshop_powered" || type=="shaft_assembled" || type=="drill_built")) {
+        auto& local=history[city];
+        if(local.size()>=HistoryLimit) local.erase(local.begin());
+        local.push_back({time,message});
+    }
     // Keep a bounded recent history for each city, including quiet cities.
     int count=0;
     for(const auto& e:events) if(e.city==city) ++count;

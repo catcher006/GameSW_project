@@ -73,6 +73,7 @@ public:
 	void GatherResource(int requestedSupply=-1);
 	void ShowResources();
 	void StoreResources();
+    void InspectLocker(bool take=false,bool restore=false);
 	void CraftGatheringTool();
     void ShowWorkshopGuide();
     void OperatePoweredWorkshop();
@@ -100,6 +101,9 @@ public:
 	void ReceiveMorse();
 	void ShowJournal();
     void ShowRequestJournal();
+    void ShowSettlement();
+    void ShowCityHistory();
+    void ShowMemorial(bool bury=false);
 	void ShowLocation();
 	void NextDialoguePage();
     bool HasDialoguePages() const { return m_ConversingResident>=0 || m_DialoguePages.size()>1; }
@@ -109,7 +113,37 @@ public:
     void QuickCollect(bool includeNearbyLoot=true);
     void CollectFocusedLoot();
     struct BagEntry { int item,count,stored; std::wstring action; };
+    struct MapPlace {
+        float x,y,metres;
+        std::wstring name,address;
+    };
+    struct StreetMap {
+        static constexpr int Width=504, Height=324, Rows=6;
+        std::vector<unsigned> pixels;
+        std::vector<MapPlace> places;
+        int first=0;
+        float tileScale=1.f;
+        float x=0.f,y=0.f;
+    };
+    void OpenStreetMap();
+    void ChangeMapPage(int step);
+    void SelectMapPlace(int row);
+    const StreetMap& MapView() const {return m_StreetMap;}
+    bool MapOpen() const {return m_MapOpen;}
     bool BagOpen() const { return m_BagOpen; }
+    struct TradeRow {int item,stock,selected,need;};
+    static constexpr int TradeRows=8;
+    bool ResidentMenuOpen() const {return m_ResidentPanel!=0;}
+    bool ExchangeOpen() const {return m_ResidentPanel==2;}
+    void OpenResidentMenu(int resident,bool exchange=false);
+    void ResidentAction(int choice);
+    TradeRow TradeLine(int row,bool take) const;
+    void ChangeOffer(int row,bool take,int delta);
+    std::wstring TradeAdvice() const;
+    bool ConfirmOffer();
+    bool CanOfferTeaching() const;
+    bool TeachingOffered() const {return m_TeachOffer;}
+    void ToggleTeachingOffer();
     bool BackpackEquipped() const { return m_BackpackState==BackpackState::Worn; }
     bool BackpackBusy() const;
     void ToggleBackpack();
@@ -120,6 +154,7 @@ public:
     int BagPage() const { return m_BagPage; }
     void UseBagSlot(int slot);
     void DropBagSlot(int slot);
+    void DragBagSlot(int slot,int destination);
     void HoldBagSlot(int slot);
     static int HouseholdRecipeCount();
     void OpenCrafting();
@@ -163,15 +198,6 @@ private:
     template<class Archive> bool ArchiveSocial(Archive& archive);
 	friend struct WorldTerrainTests;
 	friend struct WorldExplorationTests;
-	enum class ItemType
-	{
-		Water,
-		Food,
-		MedKit,
-		WeaponUpgrade,
-		ExperienceChip,
-	};
-
     struct InteriorTarget {
         int model=-1, x=0, y=0, facingX=0, facingY=-1, index=-1;
         bool facility=false;
@@ -184,7 +210,7 @@ private:
     enum class SocialEvent {
         None, Greeting, Reunion, SmallTalk, Interrupted, Refused, Surplus, Food, Water, Material,
         Trade, Teaching, Trespass, Repaid, Apology, SharedMeal, Witness, Request, Promise, Fulfilled,
-        Broken, Cooperative, Treated, Count
+        Broken, Cooperative, Treated, Theft, Restitution, Count
     };
     struct Encounter {
         SocialEvent event=SocialEvent::None;
@@ -231,6 +257,12 @@ private:
         std::array<int,17> belongings{};
         std::array<int,17> homeSupplies{};
         float hydration=100.f, health=100.f;
+        float dryTime=0.f, hungryTime=0.f, woundAge=0.f, nextAidCheck=0.f;
+        float diedAt=-1.f;
+        int deathCause=0;
+        bool interred=false;
+        float mournUntil=0.f;
+        int lostFriend=-1;
         bool wasPlayer=false, warnedIntruder=false;
         bool IsAutonomous() const { return !wasPlayer && health>0.f; }
         int drinkingWater=0, homeWater=0, waterToCarry=0, waterOutlet=-1;
@@ -246,6 +278,15 @@ private:
         int generosity=50;
         ResidentRest rest=ResidentRest::Awake;
         float nextFoodRequestAt=0.f, nextMaterialRequestAt=0.f;
+        int missingItem=-1,thefts=0;
+        bool theftWitnessed=false,noticedLoss=false;
+        // Derived from the seed, home district and stable resident ID.
+        int relative=-1,market=-1;
+        float cropDue=-1.f;
+        bool debtOverdue=false;
+        float nextMarketCheck=0.f,lastMarketVisit=-1.f;
+        bool goingToMarket=false;
+        float nextEncounter=0.f;
         float nextBarterCheck=0.f; // transient, no persisted obligation
         std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
@@ -266,7 +307,7 @@ private:
 
 	struct LootItem
 	{
-		ItemType type;
+		int type;
 		float worldX;
 		float worldY;
 		bool collected;
@@ -476,12 +517,18 @@ private:
     bool m_HasDrill=false;
     int FindSuccessor() const;
     void ResolvePlayerDeath();
+    enum DeathReason { UnknownDeath, GuardInjury, Dehydration, Starvation, Infection };
     void ApplyResidentHit(int resident);
+    void FinishResidentDeath(int resident,DeathReason reason);
+    void UpdateResidentHealth(int resident,float dt);
+    bool SeekResidentAid(int resident);
     void MoveResidentPossessions(ResidentNpc& npc,PlayerInventory& items,PersonalLockers& lockers);
     bool IsPlayersHome(int site) const;
     struct NearbyRemains { int index=-1; bool body=false; bool bag=false; };
-    NearbyRemains FindNearbyRemains() const;
-    bool RecoverRemains();
+    NearbyRemains FindNearbyRemains(int requested=-1) const;
+    bool CanVisitMemorial(int index) const;
+    void InspectMemorial(int index);
+    bool RecoverRemains(int requested=-1);
 	std::array<std::array<int,17>,29> m_DistrictStores{};
     int WorkshopDistrict() const;
 	bool KnowsCropCratePlan() const;
@@ -515,6 +562,10 @@ private:
         void Record(int city,int district,float time,const std::string& type,const std::string& message);
         Snapshot Capture(const PrototypeWorld& world) const;
         void Publish(const PrototypeWorld& world);
+        static constexpr int HistoryLimit=48;
+        struct News {float time;std::string message;};
+        std::array<std::vector<News>,10> history;
+        std::string RecentChanges(int city,int limit=4) const;
     private:
         struct Map;
         struct Publisher;
@@ -584,6 +635,15 @@ private:
     void RememberExchange(int first,int second,int firstReceived,int secondReceived);
     bool CanBuyMeal(int requester,int donor) const;
     bool TryBarterReserve(int buyer);
+    bool TryLocalExchange(int index);
+    void AssignNeighbors();
+    bool VisitMarket(int index);
+    void MeetNeighbor(int first,int second);
+    bool TryClaimDrop(int index);
+    bool EstateAddress(int address) const;
+    bool NearLocker() const;
+    bool TakeEstateStock(int address,bool take);
+    void ChangePrivateStock(int owner,bool take,bool restore);
     bool TryShareWorkMaterial(int requester,int item);
     void ConsiderStorageProject(int index);
     std::string ResidentTaskNote(int index) const;
@@ -657,6 +717,13 @@ private:
     bool CompleteBarter(int resident,int item);
     struct PendingBarter { int resident=-1,item=-1; };
     PendingBarter m_PendingBarter;
+    int m_ResidentPanel=0;
+    bool m_TeachOffer=false;
+    std::array<int,TradeRows> m_TradeBalance{};
+    std::wstring ReviewOffer(bool& accepted) const;
+    int TradePrice(int resident,int item) const;
+    int* TradeStorage(ResidentNpc& resident,int item);
+    int TradeAvailable(int resident,int item) const;
     bool UpdateResidentWater(ResidentNpc& npc);
     bool ObtainResidentMaterial(ResidentNpc& npc,int item,int needed);
     bool GatherResidentSupply(ResidentNpc& npc,int item);
@@ -739,7 +806,7 @@ private:
     std::array<std::vector<int>,kWorldSide/32+1> m_GuardCandidates;
     static int GuardStrip(float x);
     void IndexGuardCandidates();
-    mutable std::array<int,8> m_EquipmentState{};
+    mutable std::array<int,11> m_EquipmentState{};
     mutable std::wstring m_EquipmentLabel;
     std::wstring m_RenderedPrompt;
     void UpdateSupplyGuard(DistrictGuard& guard,float dt);
@@ -857,8 +924,6 @@ private:
     void UseLootSupply(int item);
 	bool IsNearEquipmentCache() const;
 	int NearestGuard(float range) const;
-	void AddCombatExperience(float amount);
-	void AddSurvivalExperience(float amount);
 	void InterruptGuard(int index,float power);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;
@@ -953,11 +1018,6 @@ private:
     bool m_Bleeding=false;
     float m_WoundRestRemaining=0.f;
 	float m_Contamination = 8.f;
-	float m_ExerciseDistance = 0.f;
-	float m_CombatExperience = 0.f;
-	float m_SurvivalExperience = 0.f;
-	int m_CombatLevel = 1;
-	int m_SurvivalLevel = 1;
 	PlayerWeapons m_Weapons;
 	bool m_MoveLeft = false;
 	bool m_MoveRight = false;
@@ -978,13 +1038,18 @@ private:
 	size_t m_DialoguePage = 0;
 	float m_DialogueRemaining = 0.f;
 	bool m_InspectionPanel = false;
+    bool m_MapOpen=false;
+    StreetMap m_StreetMap;
+    MapPlace m_Destination{};
     bool m_BagOpen=false;
     float m_FlashlightCharge=0.f;
     bool m_FlashlightOn=false;
     int m_Outfit=-1,m_HandTool=-1;
     bool m_Boots=false;
     float m_CookUntil=0.f;
-    int m_Recipe=-1;
+    int m_Recipe=-1,m_InterruptedRecipe=-1;
+    float m_InterruptedSeconds=0.f;
+    std::wstring CraftProgress() const;
     int m_FavoriteRecipe=-1;
     bool m_CraftingOpen=false;
     int m_CraftPage=0;
@@ -993,6 +1058,11 @@ private:
     bool CanShareFurniture(int address) const;
     void WashAtBasin(int address);
     float m_Stress=0.f,m_RecreationReady=0.f;
+    float m_Wetness=0.f,m_Chill=0.f;
+    void UpdateExposure(float dt,float rain);
+    int ClothingFlags() const {
+        return (m_Boots?16:0) | (m_Wetness>=25.f?32:0) | (m_Contamination>=55.f?64:0);
+    }
     void TryHouseholdItem(int item);
     std::wstring RecipeError(int index) const;
     enum class BackpackState { Worn, PuttingDown, Grounded, Approaching, PickingUp };
@@ -1013,13 +1083,13 @@ private:
 	std::vector<ResidentNpc> m_Residents;
 	std::array<LootItem, 8> m_Loot =
 	{{
-		{ ItemType::Water, 0.f, 0.f, false },
-		{ ItemType::Food, 0.f, 0.f, false },
-		{ ItemType::MedKit, 0.f, 0.f, false },
-		{ ItemType::ExperienceChip, 0.f, 0.f, false },
-		{ ItemType::WeaponUpgrade, 0.f, 0.f, false },
-		{ ItemType::Water, 0.f, 0.f, false },
-		{ ItemType::Food, 0.f, 0.f, false },
-		{ ItemType::MedKit, 0.f, 0.f, false },
+		{ ItemArt::Water, 0.f, 0.f, false },
+		{ ItemArt::Ration, 0.f, 0.f, false },
+		{ ItemArt::Medkit, 0.f, 0.f, false },
+		{ ItemArt::Chip, 0.f, 0.f, false },
+		{ ItemArt::Upgrade, 0.f, 0.f, false },
+		{ ItemArt::CleanCloth, 0.f, 0.f, false },
+		{ ItemArt::Thread, 0.f, 0.f, false },
+		{ ItemArt::Bandage, 0.f, 0.f, false },
 	}};
 };

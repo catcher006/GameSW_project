@@ -359,6 +359,19 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         case 5:raise=.42f;flex=1.29f;arc=.85f;break;
         case 6:raise=.88f+.06f*sinf(60*t);flex=.28f+.09f*sinf(54*t);arc=.09f*cosf(51*t);break;
         case 7:raise=1.f;flex=1.27f;arc=.45f;break;
+        case 10: // Reach forward as the knees buckle.
+            raise=.86f;flex=.45f;arc=-.22f;
+            bend(15,38,.18f,-w*.58f,.18f*w);
+            break;
+        case 11: // Hold the injured side while walking.
+            bend(42,64,-.18f,-.38f-.08f*w,.52f);
+            bend(43,64,-.425f,-1.04f,.42f);
+            break;
+        case 12: // Mourning
+            bend(42,64,-.18f,-.46f,.33f);
+            bend(43,64,-.425f,-1.73f-.12f*w,.22f);
+            break;
+        case 13:raise=.24f;flex=.61f;arc=-.23f;break;
         }
         if(m_ArmAction) {
             bend(42,64,-.18f,-w*raise,w*arc);
@@ -368,6 +381,29 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             bend(43,64,-.425f,-.64f,0);
         }
         if(m_RightTool>=0) point(44,-.73f,rightHand);
+    }
+    if(m_ArmAction==10 && !backpack.groundOnly) {
+        const float t=(std::max)(0.f,(std::min)(1.f,m_ArmProgress));
+        const float fall=t*t*(3.f-2.f*t);
+        if(rig.actionSamples>=2) {
+            // Reuse the planted-foot crouch from the same skeleton before ground contact.
+            const float sample=(rig.actionSamples-1)*.48f;
+            const auto frame=unsigned(sample);
+            const auto first=rig.backpackAction.data()+frame*(stride+16);
+            const auto next=first+stride+16;
+            const float crouch=.78f*sinf(3.14159265f*t);
+            for(size_t i=0;i<stride;++i) {
+                const float bent=first[i]+(next[i]-first[i])*(sample-frame);
+                rig.pose[i]+=(bent-rig.pose[i])*crouch;
+            }
+        }
+        const float c=cosf(1.5707963f*fall),s=sinf(1.5707963f*fall);
+        for(size_t i=0;i<stride;i+=4) {
+            float* v=rig.pose.data()+i;
+            const float y=v[1],z=v[2];
+            v[1]=c*y+s*(z-.87f*v[3]);
+            v[2]=c*z-s*y+.16f*fall*v[3];
+        }
     }
     if(!backpack.groundOnly && (m_ArmAction==8 || m_ArmAction==9)) {
         // Recline the sampled skeleton in the bed frame. The interaction

@@ -55,7 +55,7 @@ public:
 	void BeginFrame(float elapsedSeconds);
     void BeginInteriorLayer();
     // IDs identify one rendered frame, never inventory types or proximity ranks.
-    enum class PickKind { Empty, Ground, Cache, Resident, Water, Door, Supply, Dropped, Furniture, Wreck, Backpack, Outlet, BenchOutput };
+    enum class PickKind { Empty, Ground, Cache, Resident, Water, Door, Supply, Dropped, Furniture, Wreck, Backpack, Outlet, BenchOutput, EstateBag, Memorial };
     struct Pick { PickKind kind=PickKind::Empty; int index=-1; };
     void BeginPicking(const void* owner,int site,int floor,bool canPickBackpack);
     unsigned RegisterPick(PickKind kind,int index,bool inReach);

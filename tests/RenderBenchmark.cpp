@@ -1663,7 +1663,7 @@ struct WorldExplorationTests {
             auto pixels=ReadFramePixels();
             assert(pixels!=previous && glGetError()==GL_NO_ERROR);
             previous.swap(pixels);
-            if(i==0) for(int action:{3,4}) {
+            if(i==0) for(int action:{3,4,10,11,12,13}) {
                 r.BeginFrame(1.f);r.BeginPicking(&w,-1,0,false);
                 r.SetGesture(action,.45f);
                 r.SetClothing(4,0,false,r.RegisterPick(Kind::Resident,i,true));
@@ -1708,7 +1708,36 @@ struct WorldExplorationTests {
         click();assert(w.m_ConversingResident<0);
         Position(w,nearX,npc.worldY,w.ActiveChunkRadius());
         r.SetViewZoom(3.f);
-        click();assert(w.m_ConversingResident==index && glGetError()==GL_NO_ERROR);
+        click();assert(w.m_ConversingResident==index && w.ResidentMenuOpen() && glGetError()==GL_NO_ERROR);
+        w.DismissDialogue();
+        npc.drinkingWater=1;npc.health=0;
+        w.FinishResidentDeath(index,PrototypeWorld::Dehydration);
+        const int body=int(w.m_Remains.size())-1;
+        const auto capture=[&](const char* path) {
+            if(std::getenv("REASCEND_CAPTURE_HINTS")) assert(SaveFrameBitmap(path,ReadFramePixels()));
+        };
+        w.m_WorldSeconds+=.54f;
+        w.Render(2.f);
+        capture("../Release/collapse.bmp");
+        assert(glGetError()==GL_NO_ERROR);
+        w.m_WorldSeconds+=4.f;
+        w.Render(2.f);
+        assert(body>=0 && RendererAssetTests::PickPixel(r,Kind::Memorial,body)<captureWidth*captureHeight);
+        assert(RendererAssetTests::PickPixel(r,Kind::EstateBag,body)<captureWidth*captureHeight);
+        capture("../Release/shroud.bmp");
+        const int water=w.m_Resources[ItemArt::Water];
+        Position(w,npc.worldX,npc.worldY,w.ActiveChunkRadius());
+        w.ShowMemorial(true);
+        assert(npc.interred && w.m_Remains[body].items[ItemArt::Water]==1);
+        Position(w,nearX,npc.worldY,w.ActiveChunkRadius());
+        w.Render(2.f);
+        assert(RendererAssetTests::PickPixel(r,Kind::Memorial,body)<captureWidth*captureHeight);
+        assert(RendererAssetTests::PickPixel(r,Kind::EstateBag,body)<captureWidth*captureHeight);
+        capture("../Release/memorial.bmp");
+        Position(w,npc.worldX,npc.worldY,w.ActiveChunkRadius());
+        assert(w.RecoverRemains(body) && w.m_Resources[ItemArt::Water]==water+1);
+        assert(!w.RecoverRemains(body) && w.m_Resources[ItemArt::Water]==water+1);
+        assert(glGetError()==GL_NO_ERROR);
         std::cout<<"PASS: six resident outfits, rig pick mask, distance detail and conversation range\n";
     }
     static void CheckGuards(PrototypeWorld& w,Renderer& r,const char* preview) {

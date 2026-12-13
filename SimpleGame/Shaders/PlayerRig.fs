@@ -100,6 +100,13 @@ vec3 fabric(vec3 base) {
     }
     if(h<.256 && (resident || clothes.x==3 || (clothes.x&16)!=0))
         base=vec3(.35,.215,.125)*(h<.041?.4:(h>.207?.6:1.));
+    if(!resident && h<1.48 && (garment!=0 || h<.92)) {
+        if((clothes.x&32)!=0) base*=vec3(.67,.73,.79);
+        if((clothes.x&64)!=0) {
+            float soil=smoothstep(.3,.95,sin(h*36.+sin(x*63.))*.45+.5);
+            base=mix(base,vec3(.27,.19,.12),soil*(h<.4?.42:.20));
+        }
+    }
     if((clothes.y==1 && arm && bindPoint.x>.48 && x<.62) ||
        (clothes.y==2 && bindPoint.x>0. && h>.292 && h<.455) ||
        (clothes.y==3 && h>1.11 && h<1.235))
