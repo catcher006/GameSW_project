@@ -1,13 +1,30 @@
 import unittest
+import re
+from pathlib import Path
 from frame_stats import distribution,frame_stats
-from run_checks import CASES,KNOWN,matches_baseline_failure
+from run_checks import CASES,KNOWN,EXPLORATION,launch,matches_baseline_failure
 
 
 class ValidationTests(unittest.TestCase):
     def test_baseline_membership(self):
         self.assertEqual(len(CASES),len(set(CASES)))
-        self.assertEqual(len(set(CASES)-{"combat-reload"}),57)
+        self.assertTrue({"combat-reload", "exploration-tests", "render-benchmark-release",
+                         "terrain-tests", "monitoring", "runtime-assets"} <= set(CASES))
         self.assertTrue(KNOWN.keys()<=set(CASES))
+
+    def test_exploration_dispatch(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "tests/ExplorationTests.cpp").read_text(encoding="utf-8")
+        modes = set(re.findall(r'std::strcmp\(argv\[1\],"--([\w-]+)"\)', source))
+        # These two are inspection commands requiring a user-selected input.
+        self.assertEqual(modes - {"house-candidate", "village-route"}, set(EXPLORATION))
+        for name in EXPLORATION:
+            with self.subTest(name=name):
+                command, cwd, _, _ = launch(name, root, root, {"exploration-tests"})
+                self.assertEqual(cwd, root)
+                self.assertEqual(command[1], "--"+name)
+                if 'argc>=3 && std::strcmp(argv[1],"--'+name+'")' in source:
+                    self.assertTrue(command[2:] and all(x.isdigit() for x in command[2:]))
 
     def test_known_failure_requires_matching_evidence(self):
         mismatch=KNOWN["asset-audit"]

@@ -22,7 +22,10 @@ PYTHON = {
 }
 OFFICIAL = ("exploration-tests", "terrain-tests", "render-benchmark", "render-benchmark-release",
             "camera-preview-tests", "junction-ground-tests", "living-model-tests")
-EXPLORATION = ("street-view", "item-controls", "workshop-research", "starter-loop",
+SEEDED = ("flow", "transit", "lounge", "containers")
+EXPLORATION = (*SEEDED, "storage-day", "storage", "daily-controls", "living-details",
+               "interior-links", "layout-save", "street-encounters", "district-life", "resident-life",
+               "street-view", "item-controls", "workshop-research", "starter-loop",
                "ordinary-workshop", "resident-day", "world-exploration", "combat-reload",
                "settlement", "room-supplies", "first-pump", "rebuild-day", "household", "social-memory",
                "resident-threat", "home-visits", "player-survival", "material-barter",
@@ -84,6 +87,8 @@ def launch(name, work, output, built):
         suite = name
     elif name in EXPLORATION:
         suite, args, cwd = "exploration-tests", ["--"+name], work
+        if name in SEEDED:
+            args.extend(("42", "20260915"))
         if name in ("settlement", "room-supplies", "first-pump", "rebuild-day"):
             args.extend(("20260915", "2779643124"))
         if name == "first-pump":
@@ -142,7 +147,7 @@ def main():
             (work/config).mkdir(exist_ok=True)
     input_root = work if work.exists() else ROOT
     sources = [p for d in ("SimpleGame","tests","tools","data") for p in (input_root/d).rglob("*")
-               if p.is_file() and p.suffix.lower() in (".cpp",".h",".fs",".vs",".cmd",".vcxproj",".py",".json")
+               if p.is_file() and p.suffix.lower() in (".cpp",".h",".inl",".fs",".vs",".cmd",".vcxproj",".py",".json")
                and not {"Debug","Release","x64","Dependencies","__pycache__"}.intersection(p.relative_to(input_root/d).parts)]
     state = {p.relative_to(input_root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     (output/"inputs.json").write_text(json.dumps(state,indent=2),encoding="utf-8")
@@ -181,6 +186,8 @@ def main():
                     status = "unavailable"
             elif name in OFFICIAL:
                 built.add(name)
+            elif name in EXPLORATION:
+                built.add("exploration-tests")
         except (OSError, subprocess.SubprocessError) as exc:
             reason = str(exc)
             with log.open("ab") as stream:
