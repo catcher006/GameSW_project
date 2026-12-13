@@ -246,6 +246,7 @@ private:
         int generosity=50;
         ResidentRest rest=ResidentRest::Awake;
         float nextFoodRequestAt=0.f, nextMaterialRequestAt=0.f;
+        float nextBarterCheck=0.f; // transient, no persisted obligation
         std::vector<WalkTile> workRoute; // Next waypoint is at the back.
         int crateWorkshop=-1;
         bool crateOrderPending=false;
@@ -580,6 +581,9 @@ private:
     void RecordTrade(int resident,int item);
     void ChangeSocialIdentity(int successor);
     void ShareAidMemory(int requester,int donor,int item);
+    void RememberExchange(int first,int second,int firstReceived,int secondReceived);
+    bool CanBuyMeal(int requester,int donor) const;
+    bool TryBarterReserve(int buyer);
     bool TryShareWorkMaterial(int requester,int item);
     void ConsiderStorageProject(int index);
     std::string ResidentTaskNote(int index) const;

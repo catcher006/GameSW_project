@@ -1928,6 +1928,14 @@ struct WorldExplorationTests
                  <<restDistricts.size()<<" districts"<<std::endl;
         std::cout<<"Autonomous drinking over "<<seconds<<" seconds: "<<watered.size()<<" residents in "
                  <<waterDistricts.size()<<" districts"<<std::endl;
+        int traders=0, outstanding=0;
+        for(const auto& peer:world.m_PeerMemories) {
+            const auto& memory=peer.second.social;
+            if(memory.lastTrade>=0.f && peer.first.first<peer.first.second) ++traders;
+            assert(memory.cropDebt>=0 && memory.cropDebt<=3);
+            outstanding+=memory.cropDebt;
+        }
+        std::cout<<"Resident trade pairs: "<<traders<<", outstanding crop units: "<<outstanding<<std::endl;
         std::cout<<"Autonomous living residents: "<<std::count_if(world.m_Residents.begin(),world.m_Residents.end(),
             [](const auto& n){return n.IsAutonomous();})<<" / "<<world.m_Residents.size()<<std::endl;
         if(seconds>=3600) for(int i=0;i<int(world.m_Residents.size());++i) if(!rested.count(i) || !watered.count(i)) {
@@ -3011,6 +3019,27 @@ struct WorldExplorationTests
         hungry.hunger=PrototypeWorld::ResidentNpc::MealHunger;
         world->EatResidentMeal(hungry);
         assert(hungry.belongings[5]==crops && hungry.mealsToday==1);
+        hungry.nextFoodRequestAt=0.f;
+        hungry.drinkingWater=2; hungry.hydration=90.f;
+        neighbor.homeWater=neighbor.drinkingWater=neighbor.waterToCarry=0;
+        neighbor.hunger=0.f; neighbor.belongings[5]=2;
+        const auto foodPair=std::make_pair(friendId,requester);
+        const int outstanding=world->m_PeerMemories.at(foodPair).social.cropDebt;
+        assert(world->TryShareResidentMeal(requester));
+        assert(neighbor.drinkingWater==1 && hungry.drinkingWater==1);
+        assert(neighbor.belongings[5]==1 && hungry.belongings[5]==crops+1);
+        assert(world->m_PeerMemories.at(foodPair).social.cropDebt==outstanding);
+        assert(world->m_PeerMemories.at(foodPair).social.history[0].event==PrototypeWorld::SocialEvent::Trade);
+        --hungry.belongings[5];
+        const int savedPantry=hungry.pantry;
+        hungry.pantry=0;
+        neighbor.drinkingWater=0; neighbor.belongings[5]=2;
+        assert(!world->TryBarterReserve(requester));
+        hungry.drinkingWater=2;
+        assert(world->TryBarterReserve(requester));
+        assert(hungry.drinkingWater==1 && neighbor.drinkingWater==1);
+        assert(hungry.belongings[5]==1 && neighbor.belongings[5]==1);
+        hungry.pantry=savedPantry; --hungry.belongings[5];
 
         for(auto* other:{&neighbor,&hostile}) {
             other->worldX=other->goalX=float(world->m_StartX);
@@ -3232,6 +3261,11 @@ struct WorldExplorationTests
         assert(w.m_PeerMemories.at(pair).social.history.front().event==World::SocialEvent::Repaid);
         npc.belongings[ItemArt::Wood]=3;
         neighbor.belongings[ItemArt::Wood]=2;
+        neighbor.generosity=0;
+        w.m_PeerMemories[pair].liking=5;
+        neighbor.hydration=90.f; neighbor.hunger=0.f;
+        npc.nextMaterialRequestAt=0.f;
+        assert(!w.TryShareWorkMaterial(worker,ItemArt::Wood));
         neighbor.hydration=10.f; neighbor.drinkingWater=0;
         npc.hydration=90.f; npc.hunger=0.f; npc.drinkingWater=1;
         npc.nextMaterialRequestAt=0.f;
@@ -3250,6 +3284,19 @@ struct WorldExplorationTests
         assert(w.TryShareWorkMaterial(worker,ItemArt::Wood));
         assert(neighbor.belongings[ItemArt::Crop]==1 && npc.belongings[ItemArt::Crop]==1);
         assert(w.m_PeerMemories.at(pair).social.trust==afterTrade);
+        // Repeat across a month with external daily replenishment and consumption.
+        for(int day=1;day<=30;++day) {
+            w.m_WorldSeconds+=DayLighting::SecondsPerDay;
+            npc.belongings[ItemArt::Wood]=3;
+            neighbor.belongings[ItemArt::Wood]=2;
+            npc.belongings[ItemArt::Crop]=2;
+            neighbor.belongings[ItemArt::Crop]=0;
+            assert(w.TryShareWorkMaterial(worker,ItemArt::Wood));
+            assert(neighbor.belongings[ItemArt::Crop]==1 && npc.belongings[ItemArt::Crop]==1);
+            assert(npc.belongings[ItemArt::Wood]==4 && neighbor.belongings[ItemArt::Wood]==1);
+            assert(w.m_PeerMemories.at(pair).social.trust==World::SocialBound(afterTrade+day));
+            assert(w.m_PeerMemories.at(pair).social.cropDebt==debt);
+        }
         std::cout<<"PASS: household demand, taught recipe, safe local workshop and in-person cooperative handover\n";
     }
 

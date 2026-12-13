@@ -668,6 +668,25 @@ bool PrototypeWorld::HasResidentPowerOrder(int resident) const
         (shop.stage==WorkshopStage::ShaftOrdered || shop.stage==WorkshopStage::Powered);
 }
 
+void PrototypeWorld::RememberExchange(int first,int second,int firstReceived,int secondReceived)
+{
+    for(int actor:{first,second}) {
+        const int peer=actor==first?second:first;
+        const int prior=ResidentAffinity(actor,peer);
+        auto& entry=m_PeerMemories[{actor,peer}];
+        auto& memory=entry.social;
+        const bool reward=memory.lastTrade<0.f ||
+            m_WorldSeconds-memory.lastTrade>=DayLighting::SecondsPerDay;
+        entry.liking=SocialBound(prior+int(reward));
+        if(reward) {
+            memory.trust=SocialBound(memory.trust+1);
+            memory.lastTrade=m_WorldSeconds;
+        }
+        Remember(memory,SocialEvent::Trade,actor==first?firstReceived:secondReceived,
+                 m_WorldSeconds,entry.liking-prior);
+    }
+}
+
 bool PrototypeWorld::TryShareWorkMaterial(int requester,int item)
 {
     auto& worker=m_Residents[requester];
@@ -687,8 +706,9 @@ bool PrototypeWorld::TryShareWorkMaterial(int requester,int item)
            (size_t(i)<m_ResidentThreats.size() && m_ResidentThreats[i]>=0)) continue;
         if(item==ItemArt::Wood && donor.crateOrderPending && donor.belongings[item]<=kCrateWood) continue;
         const auto distance=std::hypot(worker.worldX-donor.worldX,worker.worldY-donor.worldY);
-        if(distance>WorldContent::MetresToTiles(3.f) || ResidentAffinity(i,requester)<0 ||
-           donor.generosity+ResidentAffinity(i,requester)<70) continue;
+        if(distance>WorldContent::MetresToTiles(3.f)) continue;
+        const int affinity=ResidentAffinity(i,requester);
+        if(affinity<0) continue;
         if(!CanReachResident({worker.worldX,worker.worldY,worker.elevation,worker.floor,
                worker.usesBuildingSurface,worker.interior},donor,distance)) continue;
         const bool thirsty=donor.hydration<35.f;
@@ -703,25 +723,13 @@ bool PrototypeWorld::TryShareWorkMaterial(int requester,int item)
             int& received=thirsty?donor.drinkingWater:donor.belongings[ItemArt::Crop];
             --payment; ++received;
             --donor.belongings[item]; ++worker.belongings[item];
-            for(int actor:{i,requester}) {
-                const int peer=actor==i?requester:i;
-                const int prior=ResidentAffinity(actor,peer);
-                auto& entry=m_PeerMemories[{actor,peer}];
-                auto& memory=entry.social;
-                const bool reward=memory.lastTrade<0.f ||
-                    m_WorldSeconds-memory.lastTrade>=DayLighting::SecondsPerDay;
-                entry.liking=SocialBound(prior+int(reward));
-                if(reward) {
-                    memory.trust=SocialBound(memory.trust+1);
-                    memory.lastTrade=m_WorldSeconds;
-                }
-                Remember(memory,SocialEvent::Trade,actor==i?(thirsty?ItemArt::Water:ItemArt::Crop):item,
-                         m_WorldSeconds,entry.liking-prior);
-            }
+            RememberExchange(i,requester,thirsty?ItemArt::Water:ItemArt::Crop,item);
             RecordMonitorEvent(worker.village,"resident_work_trade",
                 std::string(thirsty?"식수":"작물")+" 1개와 "+SocialItemName(item)+" 1개를 교환했습니다.");
             return true;
         }
+        // Gifts depend on generosity. A fair exchange already meets a need.
+        if(donor.generosity+affinity<70) continue;
         --donor.belongings[item];
         ++worker.belongings[item];
         ShareAidMemory(requester,i,item);
@@ -781,6 +789,7 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i,float dt)
         const bool hungry=npc.hunger>=ResidentNpc::MealHunger && npc.mealsToday<2 &&
             npc.meals==0 && npc.belongings[5]==0;
         if(hungry && npc.pantry==0) TryShareResidentMeal(int(i));
+        else if(npc.drinkingWater>=2) TryBarterReserve(int(i));
         EatResidentMeal(npc);
     }
     auto& shop=m_CityWorkshops[npc.village];

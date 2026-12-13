@@ -5453,6 +5453,43 @@ int PrototypeWorld::ResidentAffinity(int first,int second) const
     return int(pair%201u)-100;
 }
 
+bool PrototypeWorld::CanBuyMeal(int requester,int donor) const
+{
+    const auto& buyer=m_Residents[requester];
+    const auto& seller=m_Residents[donor];
+    // Water in a distant pantry cannot pay for a meal in the street.
+    return buyer.drinkingWater>=2 && buyer.hydration>=35.f &&
+           seller.drinkingWater==0 && (seller.homeWater==0 || seller.hydration<35.f) && seller.waterToCarry==0 &&
+           seller.hunger<ResidentNpc::MealHunger && ResidentAffinity(donor,requester)>=0 &&
+           ResidentAffinity(requester,donor)>=0;
+}
+
+bool PrototypeWorld::TryBarterReserve(int buyer)
+{
+    auto& b=m_Residents[buyer];
+    // A resident returning with spare water can buy tomorrow's food before
+    // becoming hungry. Keep the trip reserve and leave loan repayment first.
+    if(b.drinkingWater<2 || b.waterToCarry || b.hydration<35.f || b.meals ||
+       b.belongings[ItemArt::Crop] || b.pantry || b.jobSite>=0 ||
+       b.machineRecovery>0.f || b.threatWait>0.f || !b.IsAutonomous() ||
+       b.rest!=ResidentRest::Awake || b.nextBarterCheck>m_WorldSeconds ||
+       (size_t(buyer)<m_ResidentThreats.size() && m_ResidentThreats[buyer]>=0)) return false;
+    b.nextBarterCheck=m_WorldSeconds+1.f;
+    for(int i=0;i<int(m_Residents.size());++i) {
+        auto& s=m_Residents[i];
+        if(i==buyer || s.village!=b.village || s.jobSite>=0 || s.rest!=ResidentRest::Awake ||
+           s.belongings[ItemArt::Crop]<2 || !CanBuyMeal(buyer,i) || !CanShareResidentMeal(buyer,i)) continue;
+        const auto past=m_PeerMemories.find({buyer,i});
+        if(past!=m_PeerMemories.end() && past->second.social.cropDebt>0) continue;
+        --b.drinkingWater; ++s.drinkingWater;
+        --s.belongings[ItemArt::Crop]; ++b.belongings[ItemArt::Crop];
+        RememberExchange(buyer,i,ItemArt::Crop,ItemArt::Water);
+        RecordMonitorEvent(b.village,"resident_reserve_trade","이웃과 여분의 식수와 다음 끼니에 쓸 작물을 교환했습니다.");
+        return true;
+    }
+    return false;
+}
+
 bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
 {
     if(requester==donor) return false;
@@ -5464,10 +5501,11 @@ bool PrototypeWorld::CanShareResidentMeal(int requester,int donor) const
     const auto lender=m_PeerMemories.find({requester,donor});
     const bool returning=lender!=m_PeerMemories.end() && lender->second.social.cropDebt>0;
     const auto limit=m_PeerMemories.find({donor,requester});
-    if(!returning && limit!=m_PeerMemories.end() && limit->second.social.cropDebt>=3 &&
+    const bool barter=!returning && CanBuyMeal(requester,donor);
+    if(!barter && !returning && limit!=m_PeerMemories.end() && limit->second.social.cropDebt>=3 &&
        hungry.hunger<1.5f*ResidentNpc::MealHunger) return false;
     const int affinity=ResidentAffinity(donor,requester)+(returning?25:0);
-    if(affinity<=-25 || affinity+neighbor.generosity<50) return false;
+    if(!barter && (affinity<=-25 || affinity+neighbor.generosity<50)) return false;
 
     const float distance=std::hypot(neighbor.worldX-hungry.worldX,neighbor.worldY-hungry.worldY);
     return distance<=WorldContent::MetresToTiles(3.f) &&
@@ -5491,6 +5529,14 @@ bool PrototypeWorld::TryShareResidentMeal(int requester)
     if(donor<0) return false;
     --m_Residents[donor].belongings[5];
     ++hungry.belongings[5];
+    const auto owed=m_PeerMemories.find({requester,donor});
+    if((owed==m_PeerMemories.end() || !owed->second.social.cropDebt) && CanBuyMeal(requester,donor)) {
+        --hungry.drinkingWater;
+        ++m_Residents[donor].drinkingWater;
+        RememberExchange(requester,donor,ItemArt::Crop,ItemArt::Water);
+        RecordMonitorEvent(hungry.village,"resident_meal_trade","주민끼리 식수와 작물을 하나씩 교환했습니다.");
+        return true;
+    }
     ShareAidMemory(requester,donor,ItemArt::Crop);
     RecordMonitorEvent(hungry.village,"resident_food_shared","주민이 여분 작물을 이웃에게 직접 건넸습니다.",
         MonitoringDistrictAt(hungry.worldX,hungry.worldY,hungry.village));
