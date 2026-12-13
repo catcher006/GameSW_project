@@ -188,6 +188,18 @@ public:
     const wchar_t* BagFilterName() const;
     bool FilteringBag() const {return m_BagFilter!=0;}
     int BagPage() const { return m_BagPage; }
+    struct StorageRow {int item,count; std::wstring detail;};
+    struct StorageShelf {
+        static constexpr int Rows=5;
+        std::vector<StorageRow> items;
+        int page=0,total=0;
+        int Pages() const {return (std::max)(1,(int(items.size())+Rows-1)/Rows);}
+    };
+    void OpenStorage(int focusItem=-1);
+    bool StorageOpen() const { return m_BagOpen && m_StorageOpen; }
+    const StorageShelf& Shelf(bool stored) const {return m_Shelves[stored];}
+    void TurnShelf(bool stored,int delta);
+    void TransferStorage(bool stored,int item,bool whole);
     void UseBagSlot(int slot);
     void DropBagSlot(int slot);
     void RepairBagSlot(int slot);
@@ -693,6 +705,12 @@ private:
     static const char* HomeUseName(HomeUse use);
     std::string HomeSpotDirections(HomeUse use) const;
     int InventoryLockerSite() const;
+    bool CanStoreAt(int site) const;
+    bool NearStorage() const;
+    int MoveStock(int site,int item,bool deposit,int requested);
+    void RefreshStorage(int focusItem=-1);
+    StorageShelf m_Shelves[2];
+    bool m_StorageOpen=false;
     static int SocialBound(int value,int low=-100);
     static void Remember(SocialMemory& s,SocialEvent event,int item,float time,int change);
     static const char* SocialItemName(int item);

@@ -123,7 +123,7 @@ constexpr Shortcut kNearbyActions[] = {
     {L"배낭", GLFW_KEY_B}, {L"지도", GLFW_KEY_M, GLFW_MOD_CONTROL},
     {L"생활 수첩", GLFW_KEY_L, GLFW_MOD_CONTROL}, {L"조사 수첩", GLFW_KEY_UNKNOWN},
     {L"생활 제작", GLFW_KEY_B, GLFW_MOD_CONTROL}, {L"손전등", GLFW_KEY_6},
-    {L"대화 · 방문 설정", GLFW_KEY_E, GLFW_MOD_SHIFT}, {L"시설 사용", GLFW_KEY_ENTER},
+    {L"개인 보관함", GLFW_KEY_V}, {L"시설 사용", GLFW_KEY_ENTER},
 };
 constexpr Shortcut kSurvivalActions[] = {
     {L"배낭 B", GLFW_KEY_B}, {L"식사", GLFW_KEY_F, GLFW_MOD_SHIFT},
@@ -279,7 +279,7 @@ GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
         panel.width=width;panel.height=height;
         return panel;
     }
-    if(g_World && (g_World->MapOpen() || g_World->VitalsOpen())) {
+    if(g_World && (g_World->MapOpen() || g_World->VitalsOpen() || g_World->StorageOpen())) {
         const int height=int(std::lround(424.f*layout.scale));
         panel.y+=panel.height-height;
         panel.height=height;
@@ -940,6 +940,57 @@ RECT BagDestination(int destination,int width)
     return {12+cell*destination,y,8+cell*(destination+1),y+34};
 }
 
+// Use the same logical rectangles for drawing and hit testing at every HUD scale.
+void StoragePanel(HDC dc,int width,const POINT* hit=nullptr)
+{
+    const auto mint=RGB(150,230,203),paper=RGB(235,222,189),muted=RGB(171,194,203);
+    auto button=[&](RECT box,const wchar_t* label,bool active=false) {
+        if(dc) {SelectObject(dc,g_LabelFont);DrawActionButton(dc,box,label,active);}
+        return hit && PtInRect(&box,*hit);
+    };
+    if(dc) HudLabel(dc,{18,6,width-260,44},g_VisibleDialogue,paper,g_TitleFont);
+    if(button({width-234,9,width-124,41},L"배낭 보기")) {g_World->ShowResources();return;}
+    if(button({width-118,9,width-16,41},L"닫기")) {g_World->DismissDialogue();return;}
+    for(int side=0;side<2;++side) {
+        const auto& shelf=g_World->Shelf(side!=0);
+        const int left=side?width/2+6:14,right=side?width-14:width/2-6;
+        if(dc) {
+            const std::wstring title=(side?L"보관함   ":L"배낭   ")+std::to_wstring(shelf.total)+(side?L"개":L" / 120");
+            HudLabel(dc,{left+5,51,right-137,86},title,side?paper:mint,g_DetailFont);
+            if(shelf.items.empty()) HudLabel(dc,{left,165,right,225},side?L"보관한 물품이 없습니다.":L"배낭이 비어 있습니다.",muted,g_DetailFont,DT_CENTER);
+        }
+        if(shelf.Pages()>1) {
+            if(button({right-136,51,right-100,83},L"‹")) {g_World->TurnShelf(side!=0,-1);return;}
+            if(dc) HudLabel(dc,{right-98,51,right-38,83},std::to_wstring(shelf.page+1)+L" / "+std::to_wstring(shelf.Pages()),muted,g_LabelFont,DT_CENTER);
+            if(button({right-36,51,right,83},L"›")) {g_World->TurnShelf(side!=0,1);return;}
+        }
+        for(int r=0;r<PrototypeWorld::StorageShelf::Rows;++r) {
+            int i=shelf.page*PrototypeWorld::StorageShelf::Rows+r;
+            if(i>=int(shelf.items.size())) break;
+            const auto& row=shelf.items[i];
+            const int y=90+r*57;
+            if(dc) {
+                DrawItemRow(dc,{left,y,right,y+53},row.item,side!=0);
+                HudLabel(dc,{left+56,y+2,right-157,y+(row.detail.empty()?51:28)},ItemArt::Name(row.item),RGB(235,241,235),g_DetailFont);
+                HudLabel(dc,{left+56,y+26,right-111,y+51},row.detail,muted,g_LabelFont);
+                HudLabel(dc,{right-156,y+2,right-111,y+28},std::to_wstring(row.count),paper,g_LabelFont,DT_RIGHT);
+            }
+            if(row.count==1 && button({right-105,y+6,right-6,y+47},side?L"1개 꺼내기":L"1개 넣기",!side)) {
+                g_World->TransferStorage(side!=0,row.item,false);return;
+            }
+            if(row.count>1) {
+                if(button({right-105,y+6,right-59,y+47},L"1개",!side)) {g_World->TransferStorage(side!=0,row.item,false);return;}
+                if(button({right-55,y+6,right-6,y+47},L"전부",!side)) {g_World->TransferStorage(side!=0,row.item,true);return;}
+            }
+        }
+    }
+    if(dc) {
+        const auto& result=g_World->BagResult();
+        HudLabel(dc,{16,380,width-16,416},result.empty()?L"왼쪽에서 보관  →     ←  오른쪽에서 꺼내기     ·     식품은 오래된 순서로 이동":result,
+            result.empty()?muted:mint,g_DetailFont,DT_CENTER);
+    }
+}
+
 void DrawBagPanel(HDC dc,int width)
 {
     RECT title={104,6,(std::min)(width-482,width>=1030?width/3:width),32};
@@ -968,10 +1019,10 @@ void DrawBagPanel(HDC dc,int width)
         SetTextColor(dc,RGB(164,249,222));
         DrawTextW(dc,ControlHint(g_World->BagResult()).c_str(),-1,&bar,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
     }
-    const wchar_t* labels[]={L"장착 · 들기",L"보관 · 회수",L"바닥에 놓기"};
+    const wchar_t* labels[]={L"장착 · 들기",L"개인 보관함 열기",L"바닥에 놓기"};
     const int selected=BagChoice();
     if(selected>=0) {
-        const wchar_t* options[]={L"장착 · 들기",L"보관 · 회수",L"위치 지정",L"수선",L"취소"};
+        const wchar_t* options[]={L"장착 · 들기",L"보관함 열기",L"위치 지정",L"수선",L"취소"};
         for(int i=0;i<5;++i) DrawActionButton(dc,BagOption(i,width),options[i]);
     } else for(int i=0;i<3;++i)
         DrawActionButton(dc,BagDestination(i,width),labels[i],bagDrag.moving);
@@ -1024,6 +1075,14 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         (g_World && (window==g_GuideWindow || window==g_StatusWindow || window==g_MiniWindow || (dialogue && g_InspectionVisible)));
     if(message==WM_NCHITTEST) return clickable?HTCLIENT:HTTRANSPARENT;
     if(clickable && message==WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if(bag && g_World->StorageOpen() && (message==WM_LBUTTONDOWN || message==WM_LBUTTONUP || message==WM_RBUTTONUP)) {
+        if(message==WM_LBUTTONUP) {
+            RECT area;GetClientRect(window,&area);
+            POINT p={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
+            StoragePanel(nullptr,int(std::lround(area.right/g_UiScale)),&p);
+        }
+        return 0;
+    }
     if(bag && (message==WM_RBUTTONUP || (message==WM_LBUTTONUP && BagChoice()>=0))) {
         RECT area;GetClientRect(window,&area);
         const int width=int(std::lround(area.right/g_UiScale));
@@ -1042,7 +1101,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         for(int i=0;i<5;++i) {
             auto r=BagOption(i,width);
             if(!PtInRect(&r,p)) continue;
-            if(i<2) g_World->DragBagSlot(slot,i);
+            if(i==0) g_World->DragBagSlot(slot,i);
+            if(i==1) g_World->OpenStorage(g_World->BagItems()[g_World->BagPage()*4+slot].item);
             if(i==2) g_World->BeginPlacement(slot);
             if(i==3) g_World->RepairBagSlot(slot);
             return 0;
@@ -1131,6 +1191,8 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             else g_World->DismissDialogue();
             return 0;
         }
+        const RECT storage=BagDestination(1,width);
+        if(PtInRect(&storage,point)) {g_World->OpenStorage();return 0;}
         const RECT filter=BagFilterButton();
         if(PtInRect(&filter,point)) {g_World->CycleBagFilter();return 0;}
         const RECT backpack=BackpackButton(width);
@@ -1231,6 +1293,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		else if(dialogue && g_World && g_World->MapOpen()) StreetMapPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->VitalsOpen()) VitalsPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->ResidentMenuOpen()) ResidentPanel(dc,logicalWidth);
+        else if(bag && g_World->StorageOpen()) StoragePanel(dc,logicalWidth);
         else if(bag) DrawBagPanel(dc,logicalWidth);
         else if(craft) DrawCraftPanel(dc,logicalWidth);
         else if(dialogue && g_World && g_World->PickupNotice()) {
@@ -1440,6 +1503,7 @@ void RunGameShortcut(int key, int mods)
         if(key==GLFW_KEY_SPACE) {g_World->CycleCrafting();return;}
         if(key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {g_World->SelectRecipe(key-GLFW_KEY_1,(mods & GLFW_MOD_SHIFT)!=0);return;}
     }
+    if(g_World->StorageOpen() && ((key>=GLFW_KEY_0 && key<=GLFW_KEY_5) || key==GLFW_KEY_SPACE)) return;
 	if (key == GLFW_KEY_SPACE) g_World->NextDialoguePage();
 	if (key == GLFW_KEY_G) {
         if(mods & GLFW_MOD_SHIFT) g_World->DrillBedrock();
@@ -1464,7 +1528,7 @@ void RunGameShortcut(int key, int mods)
 	if (key == GLFW_KEY_V) {
         if(mods & (GLFW_MOD_SHIFT|GLFW_MOD_CONTROL|GLFW_MOD_ALT))
             g_World->InspectLocker((mods & GLFW_MOD_CONTROL)!=0,(mods & GLFW_MOD_ALT)!=0);
-        else g_World->StoreResources();
+        else g_World->OpenStorage();
     }
     if(key==GLFW_KEY_ENTER) {
         if(mods & GLFW_MOD_CONTROL) g_World->OpenHomeLayout();
@@ -1576,6 +1640,11 @@ void KeyInput(GLFWwindow*, int key, int, int action, int mods)
        key==GLFW_KEY_P || key==GLFW_KEY_U || key==GLFW_KEY_Y || key==GLFW_KEY_O ||
        key==GLFW_KEY_T || key==GLFW_KEY_L || key==GLFW_KEY_H || key==GLFW_KEY_K ||
        key==GLFW_KEY_G || key==GLFW_KEY_I || key==GLFW_KEY_J)) return;
+    if(!Session::simple && key==GLFW_KEY_V && !mods && !g_World->StorageOpen() &&
+       !g_World->IsIncapacitated() && !g_World->IsSleeping() && !g_World->BackpackBusy() &&
+       !g_World->MapOpen() && !g_World->ResidentMenuOpen()) {
+        g_World->StoreResources();return;
+    }
     RunGameShortcut(key,mods);
 }
 

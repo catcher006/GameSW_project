@@ -2113,6 +2113,7 @@ void PrototypeWorld::ContextAction()
     if(model && !model->leaves.empty()) {Interact();return;}
     const int rest=NearbyRestFurniture();
     if(rest>=0) {ToggleSleep(rest);return;}
+    if(NearStorage()) {OpenStorage();return;}
     const int resident=FindNearbyResident();
     if(resident>=0) {OpenResidentMenu(resident);return;}
     if(ReachableOutlet()>=0 && TryFillWaterFromOutlet()) return;
@@ -2816,7 +2817,7 @@ void PrototypeWorld::SetDialogue(const std::wstring& text,int speaker)
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
     m_ConversingResident=speaker;
-    m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
+    m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
     m_InspectionPanel=false;
     m_DialogueText=text;
     m_CraftingOpen=false;
@@ -4206,6 +4207,7 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         if(SupplyMesh::kind(furniture.asset)==SupplyMesh::Sofa) return L"E 소파에서 휴식";
         return L"E 침대에서 수면";
     }
+    if(NearStorage()) return L"E 개인 보관함 열기";
     const int resident=FindNearbyResident();
     if(resident>=0) {
         const auto& npc=m_Residents[resident];
@@ -5084,7 +5086,7 @@ void PrototypeWorld::DismissDialogue()
     m_PendingBarter={};
     m_HomeLayoutOpen=false;
     m_ConversingResident=-1;
-    m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
+    m_StorageOpen=false;m_BagOpen=false;m_FeedbackItem=-1;m_PickupNotice=false;
 	m_InspectionPanel=false;
 	m_DialogueRemaining=0.f;
 	m_DialogueText.clear();

@@ -1978,7 +1978,13 @@ void PrototypeWorld::BuildPlaces(std::vector<MapPlace>& places)
         places.push_back({x,y,WorldContent::TilesToMetres(std::hypot(x-m_PlayerX,y-m_PlayerY)),name,address,kind});
     };
     const int home=PlayerHome();
-    if(home>=0) add(WorkAccess(home),L"내 거처",wide(WorkSiteAddress(home)),Residence);
+    const auto storedAt=[&](int site) {
+        const auto found=m_PlayerLockers.find(site);
+        int total=0;
+        if(found!=m_PlayerLockers.end()) for(int n:found->second) total+=n;
+        return total>0?L"보관 "+std::to_wstring(total)+L"개 · ":std::wstring{};
+    };
+    if(home>=0) add(WorkAccess(home),L"내 거처",storedAt(home)+wide(WorkSiteAddress(home)),Residence);
     add(m_WaterPoint,L"공동 급수 설비",L"시작 생활권",WaterSource);
     const auto firstLocal=places.size();
     for(const auto& o:m_NeighborhoodWater)
@@ -1996,10 +2002,12 @@ void PrototypeWorld::BuildPlaces(std::vector<MapPlace>& places)
     for(int i=0;i<count+int(m_Buildings.size());++i) {
         if(i==home) continue;
         const bool known=SiteInspected(i);
-        if(!known && i!=m_LocalWorkshop && i!=m_LocalField) continue;
         if(homes.count(i)) continue;
+        const auto stock=storedAt(i);
+        const bool identified=known || i==m_LocalWorkshop || i==m_LocalField;
+        if(!identified && stock.empty()) continue;
         const auto site=GetWorkSite(i);
-        add(site.access,wide(kSites[site.type].name),wide(WorkSiteAddress(i)),known?Survey:Landmark);
+        add(site.access,identified?wide(kSites[site.type].name):L"개인 보관함",stock+wide(WorkSiteAddress(i)),known?Survey:Landmark);
     }
     std::stable_sort(places.begin()+firstLocal,places.end(),
         [](const auto& a,const auto& b){return a.metres<b.metres;});
@@ -3361,10 +3369,7 @@ void PrototypeWorld::InteractFurniture(int index)
         const int owner=HomeResident(address);
         if(owner>=0 && !IsPlayersHome(address)) RequestGuestStorage(owner);
         else if(IsPlayersHome(address) && kind==SupplyMesh::Wardrobe) OpenWardrobe();
-        else if(InventoryLockerSite()==address && (IsPlayersHome(address) ||
-            GetWorkSite(address).type==TypeId(FacilityType::CommonStorage) ||
-            GetWorkSite(address).type==TypeId(FacilityType::FabricationRepairWorkshop) ||
-            WorkshopCityAt(address)>=0)) ShowResources();
+        else if(InventoryLockerSite()==address && CanStoreAt(address)) OpenStorage();
         else if(IsPlayersHome(address)) SetDialogue("[보관] "+HomeSpotDirections(HomeUse::Storage));
         else SetDialogue("[수납] 사용할 수 있는 개인 보관함이 아닙니다.");
     } else if(kind==SupplyMesh::WashBasin) WashAtBasin(address);
@@ -4086,17 +4091,12 @@ void PrototypeWorld::DragBagSlot(int slot,int destination)
     if(destination!=1 || item<0 || item>=int(m_Resources.size()) ||
        (item>ItemArt::Chip && item<ItemArt::Shaft)) return;
     const int site=m_BagSite;
-    if(site<0 || (!IsPlayersHome(site) && GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
-       GetWorkSite(site).type!=TypeId(FacilityType::FabricationRepairWorkshop) && WorkshopCityAt(site)<0)) {
+    if(!CanStoreAt(site)) {
         m_BagResult=L"거처의 보관 자리, 공방 또는 물류창고에서 보관할 수 있습니다.";
         ++m_BagRevision;return;
     }
     if(!m_Resources[item]) {UseBagSlot(slot);return;}
-    if(item==ItemArt::Flashlight) m_LockerLamps[site].push_back(RemoveLamps(1).front());
-    TransferAge(site,item,true,1);
-    --m_Resources[item];++m_PlayerLockers[site][item];
-    if(!m_Resources[item] && item==m_Outfit) m_Outfit=-1;
-    if(!m_Resources[item] && item==ItemArt::Boots) m_Boots=false;
+    if(!MoveStock(site,item,true,1)) {m_BagResult=L"보관할 공간이 없습니다."; ++m_BagRevision;return;}
     ShowResources();
     m_BagResult=std::wstring(ItemArt::Name(item))+L" 1개 보관";
 }
@@ -4199,6 +4199,7 @@ void PrototypeWorld::CycleBagFilter()
 
 void PrototypeWorld::OpenWardrobe()
 {
+    m_StorageOpen=false;
     if(!RequireBackpack()) return;
     m_BagPage=0;
     RefreshBag(ClothesGroup);
@@ -4207,6 +4208,7 @@ void PrototypeWorld::OpenWardrobe()
 
 void PrototypeWorld::ShowResources()
 {
+    m_StorageOpen=false;
     if(!RequireBackpack()) return;
     RefreshBag(m_BagOpen?m_BagFilter:AllItems);
 }
@@ -4215,6 +4217,11 @@ void PrototypeWorld::RefreshBag(int group)
 {
     m_Investigating=false;
     m_PlaceItem=m_MoveDecor=m_PlaceRoom=-1;
+    if(StorageOpen() && CanUseBackpack() && InventoryLockerSite()==m_BagSite && CanStoreAt(m_BagSite)) {
+        RefreshStorage();
+        return;
+    }
+    m_StorageOpen=false;
     m_BagFilter=group;
     m_CraftingOpen=false;
     if(!m_BagOpen) m_Sounds.emit(GameSound::Cue::Bag);
@@ -4372,9 +4379,8 @@ void PrototypeWorld::UseBagSlot(int slot)
         if(locker==m_PlayerLockers.end() || !locker->second[i]) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
         const int amount=(std::min)(120-ResourceLoad(),locker->second[i]);
         if(amount<=0) {SetDialogue("배낭이 가득 찼습니다.");return;}
-        if(i==ItemArt::Flashlight) ReceiveLamps(m_LockerLamps[m_BagSite],amount);
-        TransferAge(m_BagSite,i,false,amount);
-        m_Resources[i]+=amount;locker->second[i]-=amount;ShowResources();return;
+        if(!MoveStock(m_BagSite,i,false,amount)) {SetDialogue("해당 보관함에 가까이 가세요.");return;}
+        ShowResources();return;
     }
     if(inInventory && !m_Resources[i]) {ShowResources();return;}
     if(i>=ItemArt::CleanCloth && i<ItemArt::Count) {
@@ -4462,12 +4468,10 @@ void PrototypeWorld::UseBagSlot(int slot)
         if(site<0 && IsPlayersHome(HomeAddress(m_Interior))) {
             SetDialogue("[보관] 지정한 보관 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Storage));return;
         }
-        if(site<0 || (!IsPlayersHome(site) && GetWorkSite(site).type!=TypeId(FacilityType::CommonStorage) &&
-            GetWorkSite(site).type!=TypeId(FacilityType::FabricationRepairWorkshop) && WorkshopCityAt(site)<0)) {
+        if(!CanStoreAt(site)) {
             SetDialogue("공방이나 물류창고에 가면 이 물품을 개인 보관함에 넣을 수 있습니다.");return;
         }
-        TransferAge(site,i,true,m_Resources[i]);
-        m_PlayerLockers[site][i]+=m_Resources[i];m_Resources[i]=0;ShowResources();return;
+        MoveStock(site,i,true,m_Resources[i]);ShowResources();return;
     }
     }
 }
@@ -4586,38 +4590,161 @@ void PrototypeWorld::InspectLocker(bool take,bool restore)
     SetDialogue("[수납] 조사를 마쳤습니다. 남은 보관품이 없습니다.");
 }
 
+bool PrototypeWorld::CanStoreAt(int site) const
+{
+    if(site<0) return false;
+    if(IsPlayersHome(site)) return true;
+    if(HomeResident(site)>=0 || EstateAddress(site)) return false;
+    const int type=site<int(m_Facilities.size())?m_Facilities[site].type:m_Buildings[site-int(m_Facilities.size())].appearance;
+    return type==TypeId(FacilityType::CommonStorage) ||
+           type==TypeId(FacilityType::FabricationRepairWorkshop) || WorkshopCityAt(site)>=0;
+}
+
+bool PrototypeWorld::NearStorage() const
+{
+    if(m_Interior.model<0) return false;
+    const int address=HomeAddress(m_Interior);
+    if(IsPlayersHome(address) && HasHomeSpot(HomeUse::Storage)) return CanUseHomeSpot(HomeUse::Storage);
+    if(!CanStoreAt(address)) return false;
+    const auto& decor=RoomDecorations();
+    for(int i=0;i<int(decor.size());++i) {
+        const int kind=SupplyMesh::kind(decor[i].asset);
+        if((kind==SupplyMesh::LockerBank || kind==SupplyMesh::FileDrawers ||
+            kind==SupplyMesh::Wardrobe || kind==SupplyMesh::Cartons) && CanReachFurniture(i,1.25f)) return true;
+    }
+    return false;
+}
+
+// Shared by the two-column view, bag shortcuts and the original bulk action.
+// Validate the location again before mutating counts or per-item condition.
+int PrototypeWorld::MoveStock(int site,int item,bool deposit,int requested)
+{
+    if(requested<=0 || item<0 || item>=ItemArt::Count || (item>ItemArt::Chip && item<ItemArt::Shaft) ||
+       site<0 || InventoryLockerSite()!=site || !CanStoreAt(site) || !CanUseBackpack() ||
+       IsIncapacitated() || BackpackBusy() || m_Sleeping) return 0;
+    const auto it=m_PlayerLockers.find(site);
+    const int stored=it==m_PlayerLockers.end()?0:it->second[item];
+    const int limit=item==ItemArt::Flashlight?100000:1000000; // WorldSave bounds
+    const int amount=(std::min)({requested,deposit?m_Resources[item]:stored,
+                                 deposit?limit-stored:120-ResourceLoad()});
+    if(amount<=0) return 0;
+    if(item==ItemArt::Flashlight) {
+        auto& lamps=m_LockerLamps[site];
+        if(deposit) {
+            auto stack=RemoveLamps(amount);
+            lamps.insert(lamps.end(),stack.begin(),stack.end());
+        } else ReceiveLamps(lamps,amount);
+    }
+    TransferAge(site,item,deposit,amount);
+    m_MapDirty=true;
+    m_Resources[item]+=deposit?-amount:amount;
+    m_PlayerLockers[site][item]+=deposit?amount:-amount;
+    if(!m_Resources[item] && m_Outfit==item) m_Outfit=-1;
+    if(!m_Resources[item] && item==ItemArt::Boots) m_Boots=false;
+    return amount;
+}
+
+void PrototypeWorld::OpenStorage(int focusItem)
+{
+    if(IsIncapacitated() || m_Sleeping || BackpackBusy() || !RequireBackpack()) return;
+    const int site=InventoryLockerSite();
+    if(!CanStoreAt(site)) {
+        if(IsPlayersHome(HomeAddress(m_Interior))) SetDialogue("[보관] "+HomeSpotDirections(HomeUse::Storage));
+        else if(m_BagOpen) {m_BagResult=L"내 집, 공방 또는 물류창고에서 열 수 있습니다."; ++m_BagRevision;}
+        else SetDialogue("내 집, 공방 또는 물류창고에서 개인 보관함을 열 수 있습니다.");
+        return;
+    }
+    DismissDialogue();
+    m_BagSite=site;m_BagOpen=m_StorageOpen=true;m_BagFilter=AllItems;m_BagPage=0;
+    m_BagItems.clear();m_BagResult.clear();
+    m_Shelves[0].page=m_Shelves[1].page=0;
+    m_DialogueRemaining=1.f;
+    m_DialogueText=IsPlayersHome(site)?L"내 집 보관함":
+        (WorkshopCityAt(site)>=0 || GetWorkSite(site).type==TypeId(FacilityType::FabricationRepairWorkshop))?
+        L"공방 개인 보관함":L"물류창고 개인 보관함";
+    m_Sounds.emit(GameSound::Cue::Bag);
+    RefreshStorage(focusItem);
+}
+
+void PrototypeWorld::RefreshStorage(int focusItem)
+{
+    const auto locker=m_PlayerLockers.find(m_BagSite);
+    for(int side=0;side<2;++side) {
+        auto& shelf=m_Shelves[side];
+        shelf.items.clear();shelf.total=0;
+        if(side && locker==m_PlayerLockers.end()) {shelf.page=0;continue;}
+        const auto& items=side?locker->second:m_Resources;
+        auto& age=side?m_StoredAge[m_BagSite]:m_Age;
+        for(int i=0;i<ItemArt::Count;++i) {
+            if(!items[i] || (i>ItemArt::Chip && i<ItemArt::Shaft)) continue;
+            if(i==focusItem) shelf.page=int(shelf.items.size())/StorageShelf::Rows;
+            std::wstring detail;
+            if(ShelfDays(i)) {
+                age.Sync(i,items[i]);
+                const auto& lots=age.lots.at(i);
+                auto percent=[](float t){return std::to_wstring(int(ceilf(100.f*(1.f-t))))+L"%";};
+                detail=L"신선도 "+percent(lots.front().age);
+                if(lots.size()>1) detail+=L" ~ "+percent(lots.back().age);
+            } else if(!side && (m_Outfit==i || (i==ItemArt::Boots && m_Boots))) detail=L"착용 중";
+            else if(i==ItemArt::Flashlight) {
+                const auto lamps=m_LockerLamps.find(m_BagSite);
+                const float charge=!side?m_FlashlightCharge:lamps!=m_LockerLamps.end() && !lamps->second.empty()?lamps->second.back():0.f;
+                detail=L"배터리 "+std::to_wstring(int(ceilf(charge)))+L"%";
+            }
+            shelf.items.push_back({i,items[i],std::move(detail)});
+            shelf.total+=items[i];
+        }
+        shelf.page=(std::min)(shelf.page,shelf.Pages()-1);
+    }
+    ++m_BagRevision;
+}
+
+void PrototypeWorld::TurnShelf(bool stored,int delta)
+{
+    if(!StorageOpen()) return;
+    auto& s=m_Shelves[stored];
+    s.page=(s.page+s.Pages()+(delta<0?-1:1))%s.Pages();
+    ++m_BagRevision;
+}
+
+void PrototypeWorld::TransferStorage(bool stored,int item,bool whole)
+{
+    if(!StorageOpen()) return;
+    if(InventoryLockerSite()!=m_BagSite || !CanStoreAt(m_BagSite) || !CanUseBackpack() ||
+       IsIncapacitated() || m_Sleeping || BackpackBusy()) {DismissDialogue();return;}
+    const auto& shelf=m_Shelves[stored];
+    const int first=shelf.page*StorageShelf::Rows;
+    for(int i=first;i<(std::min)(first+StorageShelf::Rows,int(shelf.items.size()));++i) {
+        const auto& row=shelf.items[i];
+        if(row.item!=item) continue;
+        const int requested=whole?row.count:1;
+        const int moved=MoveStock(m_BagSite,item,!stored,requested);
+        if(!moved) m_BagResult=stored?L"배낭이 가득 찼습니다.":L"보관할 공간이 없습니다.";
+        else {
+            m_BagResult=std::wstring(ItemArt::Name(item))+L" "+std::to_wstring(moved)+(stored?L"개 꺼냄":L"개 보관");
+            if(moved<requested) m_BagResult+=stored?L" · 배낭 가득 참":L" · 보관함 가득 참";
+        }
+        RefreshStorage(item);
+        return;
+    }
+}
+
 void PrototypeWorld::StoreResources()
 {
     if(!RequireBackpack()) return;
     const int owner=HomeResident(HomeAddress(m_Interior));
     if(owner>=0 && owner!=m_ControlledResident) {RequestGuestStorage(owner);return;}
-    const int type=InteractionSiteType(),site=InventoryLockerSite();
-    if(site<0 && IsPlayersHome(HomeAddress(m_Interior))) {
-        SetDialogue("[보관] 지정한 보관 자리로 이동하세요. "+HomeSpotDirections(HomeUse::Storage));return;
-    }
-    if(!IsPlayersHome(site) && type!=TypeId(FacilityType::FabricationRepairWorkshop) &&
-       type!=TypeId(FacilityType::CommonStorage) && WorkshopCityAt(site)<0) {
-        SetDialogue("[보관] 내 거처, 공방 또는 물류창고에서 V를 누르세요."); return;
-    }
-    auto& store=m_PlayerLockers[site];
+    const int site=InventoryLockerSite();
+    if(!CanStoreAt(site)) {OpenStorage();return;}
     const bool deposit=ResourceLoad()>0;
-    for(int item=0;item<int(m_Resources.size());++item) {
-        const int amount=deposit?m_Resources[item]:(std::min)(store[item],120-ResourceLoad());
-        if(item==ItemArt::Flashlight && amount>0) {
-            auto& lamps=m_LockerLamps[site];
-            if(deposit) {
-                auto stack=RemoveLamps(amount);
-                lamps.insert(lamps.end(),stack.begin(),stack.end());
-            } else ReceiveLamps(lamps,amount);
-        }
-        if(deposit && m_Outfit==item) m_Outfit=-1;
-        if(deposit && item==ItemArt::Boots) m_Boots=false;
-        TransferAge(site,item,deposit,amount);
-        m_Resources[item]+=deposit?-amount:amount;
-        store[item]+=deposit?amount:-amount;
+    const auto locker=m_PlayerLockers.find(site);
+    for(int i=0;i<ItemArt::Count;++i) {
+        const int n=deposit?m_Resources[i]:(locker==m_PlayerLockers.end()?0:locker->second[i]);
+        if(n) MoveStock(site,i,deposit,n);
     }
     ShowResources();
 }
+
 void PrototypeWorld::CraftGatheringTool()
 {
     if(!RequireBackpack()) return;
