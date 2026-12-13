@@ -292,9 +292,14 @@ struct Visibility {
     bool cutaway=false;
 };
 inline bool PartVisible(const Part& part,const Visibility& v) {
+    // Show the supporting storeys using the same aligned indoor shell as the slab.
+    if(v.cutaway && (std::max)(0,part.floor)<v.activeFloor) {
+        if(part.collisionOnly || part.exteriorOnly || part.roofAttached || (v.hiddenRoles&(1u<<part.role))) return false;
+        return part.role==Floor || part.role==Wall || part.role==Window || part.role==Door ||
+            part.role==Frame || (part.role==Structural && part.side) || part.name.find("stair")!=std::string::npos;
+    }
     if(v.cutaway && (ShellPart(part) || SealedBay(part) || part.exteriorOnly ||
         (part.side && part.role==Equipment) ||
-        ((std::max)(0,part.floor)<v.activeFloor && part.name.find("stair")==std::string::npos) ||
         (part.role==Structural && part.side && part.name.find("step")==std::string::npos))) return false;
     return !part.collisionOnly && !(part.interiorOnly && v.activeFloor<0) && !(part.exteriorOnly && v.activeFloor>=0) &&
         !(v.hiddenRoles&(1u<<part.role)) && !(v.hideRoof && (part.role==Roof || part.roofAttached)) &&

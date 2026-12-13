@@ -154,6 +154,60 @@ const std::array<std::string,5>& ModelRoots() {
     }();
     return roots;
 }
+// Join the open treads on the detached home's cutaway. Derive the pitch
+// from the imported flight so the same geometry can be used at both levels.
+static void AddStairTrim(Model& model) {
+    std::vector<const Part*> treads;
+    for(const auto& part:model.parts)
+        if(part.name.find("detached_residence_f01_stair_tread_")==0) treads.push_back(&part);
+    if(treads.size()<2) return;
+    std::sort(treads.begin(),treads.end(),[](const Part* a,const Part* b) {
+        return a->bounds.minimum.z<b->bounds.minimum.z;
+    });
+    const auto& first=treads.front()->bounds;
+    const auto& last=treads.back()->bounds;
+    const float run=last.minimum.y-first.minimum.y;
+    if(run<.5f) return;
+    const float slope=(last.minimum.z-first.minimum.z)/run;
+    const float normal=1.f/std::sqrt(1.f+slope*slope);
+    Part trim{};
+    trim.name="stair_trim";trim.role=Detail;trim.material=treads.front()->material;
+    trim.interiorOnly=trim.visualOnly=true;
+    trim.first=unsigned(model.CornerCount());
+    trim.firstVertex=unsigned(model.vertices.size());
+    auto beam=[&](float x,float width,float y,float end,float z,float height,float pitch,Point color) {
+        Point p[8];
+        for(int i=0;i<8;++i) {
+            const float dy=(i&2)?end-y:0.f;
+            p[i]={x+((i&1)?.5f:-.5f)*width,y+dy,z+dy*pitch+((i&4)?height:0.f)};
+        }
+        auto face=[&](int a,int b,int c,int d,Point n) {
+            for(int i:{a,b,c,a,c,d}) {
+                const auto q=p[i];trim.bounds.Add(q);
+                model.vertices.push_back({q.x,q.y,q.z,n.x,n.y,n.z,color.x,color.y,color.z,1.f});
+            }
+        };
+        face(0,1,5,4,{0,-1,0});face(3,2,6,7,{0,1,0});
+        face(1,3,7,5,{1,0,0});face(2,0,4,6,{-1,0,0});
+        const float nz=pitch==0.f?1.f:normal;
+        face(4,5,7,6,{0,-pitch*nz,nz});face(2,3,1,0,{0,pitch*nz,-nz});
+    };
+    const Point iron{.22f,.24f,.24f},oak{.72f,.46f,.25f};
+    const float y=first.minimum.y,end=last.maximum.y;
+    for(float x:{first.minimum.x+.055f,first.maximum.x-.055f})
+        beam(x,.085f,y,end,first.minimum.z-.18f,.19f,slope,iron);
+    const float railX=first.minimum.x+.045f,railZ=first.maximum.z+.76f;
+    for(size_t i=0;i<treads.size();++i) {
+        if(i%3 && i+1<treads.size()) continue;
+        const auto& t=treads[i]->bounds;
+        const float center=.5f*(t.minimum.y+t.maximum.y);
+        beam(railX,.045f,center-.025f,center+.025f,t.maximum.z,railZ+(center-y)*slope-t.maximum.z+.02f,0,iron);
+    }
+    beam(railX,.075f,y,end,railZ,.067f,slope,oak);
+    trim.count=unsigned(model.vertices.size())-trim.firstVertex;
+    model.parts.push_back(trim);
+}
+
 // Walkable links between detached foundation slabs, in model-local metres.
 // Keep the imported facade and outdoor footprint unchanged.
 static void AddInteriorLinks(int id,Model& model) {
@@ -172,6 +226,28 @@ static void AddInteriorLinks(int id,Model& model) {
         model.parts.push_back(part);
     };
     const std::string slug=DefinitionAt(id).slug;
+    if(slug=="detached_residence") {
+        AddStairTrim(model);
+        // Extend the two west landing panels to the perimeter strip. The actual
+        // stairwell starts at x=0. Parts own disjoint ranges of indexed vertices.
+        for(auto& part:model.parts) {
+            // The former terrace divider is now inside the continuous floor.
+            if(part.name.find("fd01_terrace_room_glazing_")==0 ||
+               part.name.find("fd01_upper_terrace_rear_")==0)
+                part.visualOnly=true;
+            if(part.name!="detached_residence_f02_level_2_slab_010" &&
+               part.name!="detached_residence_f02_level_2_slab_011") continue;
+            const float west=part.bounds.minimum.x;
+            for(unsigned i=part.first;i<part.first+part.count;++i) {
+                auto& vertex=model.vertices[model.FirstVertex(part)+model.LocalIndex(part,i)];
+                // Move the inset with its edge and close the bevel at the shared
+                // seam. Otherwise a walk-grid sample can fall between panels.
+                if(std::abs(vertex.x-west)<.03f) vertex.x+=-5.4f-west;
+                if(std::abs(vertex.y+1.5f)<.03f) vertex.y=-1.5f;
+            }
+            part.bounds.minimum.x=-5.4f;
+        }
+    }
     if(slug=="mineral_extraction_sorting") link(-5.6f,1,-.35f,5,.45f);
     if(slug=="waste_resource_recovery") link(-5,-4,0,0,.42f);
     if(slug=="advanced_materials_plant") {

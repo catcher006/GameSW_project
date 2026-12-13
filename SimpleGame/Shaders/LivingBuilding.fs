@@ -51,7 +51,9 @@ uniform bool u_HasSunShadow;
 uniform mat4 u_LightFromLocal;
 uniform vec2 u_ShadowTexel;
 uniform float u_ShadowBias;
-out vec4 fragColor;
+layout(location=0) out vec4 fragColor;
+flat in uint v_Target;
+layout(location=1) out uint pickId;
 const float PI=3.14159265359;
 vec3 rotateModel(vec3 p) {
     return vec3(-u_Facing.y*p.x-u_Facing.x*p.y,u_Facing.x*p.x-u_Facing.y*p.y,p.z);
@@ -150,6 +152,7 @@ vec3 skyRadiance(vec3 direction,float roughness) {
     return environment*clamp(u_Ambient/vec3(.30,.34,.39),vec3(.05),vec3(2));
 }
 void main() {
+    pickId=v_Target;
     int m=(v_PartMaterial>>16)*3;
     vec4 properties=u_Material[m],detail=u_Material[m+1],mapping=u_Material[m+2];
 #ifndef OPAQUE_LIVING_BUILDING
@@ -261,15 +264,24 @@ void main() {
     vec3 linearColor=max((direct+ambient)*u_Tint,vec3(0));
     if(u_Room.x>0. && !glass && !water) {
         vec2 p=v_Position.xy;
-        vec2 ground=texture(u_RoomMap,p*u_Room.x+.5).rg;
+        vec4 ground=texture(u_RoomMap,p*u_Room.x+.5);
         float horizontal=smoothstep(.7,.95,geometricNormal.z);
         float patches=wearNoise(p*.44+u_Room.z)*.62+wearNoise(p*1.9)*.28+wearNoise(p*7.)*.1;
         float grime=smoothstep(.48,.74,patches);
         float light=sin(dot(p,vec2(.81,.39))+u_Room.z+v_LocalPosition.z*.4);
         float sun=smoothstep(.45,.98,light)*clamp(u_SunStrength,0.,1.);
         vec3 shade=mix(vec3(.38,.44,.52),vec3(1.05,.94,.74),sun);
+        if(ground.b>.08 && horizontal>.9 && abs(v_LocalPosition.z-ground.a*25.5)<.105) {
+            vec3 dye=ground.b<.35?vec3(.46,.16,.095):ground.b<.59?vec3(.085,.29,.30):
+                     ground.b<.83?vec3(.23,.29,.15):vec3(.77,.59,.34);
+            linearColor=linearColor*.28+dye*(.15+.34*sun+.14*patches);
+        }
         linearColor*=shade*mix(vec3(1),vec3(.50,.41,.31),grime*.84);
-        linearColor+=vec3(.19,.079,.021)*ground.y*(.24+.76*horizontal);
+        // Bounce across the unlit portions of the room. Keep wood grain and
+        // the treads distinct without brightening the exterior.
+        float evening=1.-smoothstep(.06,.55,u_SunStrength);
+        linearColor+=evening*albedo*vec3(.075,.086,.108)*(.5+.5*horizontal);
+        linearColor+=vec3(.122,.057,.023)*ground.y*(.24+.76*horizontal);
         linearColor*=1.-.77*ground.x*horizontal;
     } else if(u_Room.y>0.) {
         vec2 p=v_LocalPosition.xy+v_LocalPosition.z*vec2(.49,1.31);
@@ -281,6 +293,11 @@ void main() {
         if(u_Room.y==4. && v_LocalPosition.z>1.16 && v_LocalPosition.z<1.52 &&
            v_LocalPosition.x<-.04 && v_LocalPosition.y<.055)
             linearColor+=vec3(.03,.11,.12);
+    }
+    if(u_Room.x<0.) {
+        float fill=1.-smoothstep(.06,.55,u_SunStrength);
+        float up=.52+.48*max(geometricNormal.z,0.);
+        linearColor+=albedo*fill*up*vec3(.18,.152,.134);
     }
     // Shoulder compression preserves bright metallic highlights without
     // changing the display-encoded framebuffer used by the world renderer.

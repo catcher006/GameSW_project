@@ -377,7 +377,10 @@ private:
                         low = (std::min)(low, b[k].z);
                         high = (std::max)(high, b[k].z);
                     }
-                    if(ModularBuildings::ShellPart(part) && SharedFloor(centre.x,centre.y,low,high)) return;
+                    // Drop redundant facade panels between joined wings only. Authored
+                    // collision proxies deliberately have no matching render surface.
+                    if(!part.collisionOnly && ModularBuildings::ShellPart(part) &&
+                       SharedFloor(centre.x,centre.y,low,high)) return;
                     samples.push_back({cell, {low, high, triangleKind}});
                 });
             }

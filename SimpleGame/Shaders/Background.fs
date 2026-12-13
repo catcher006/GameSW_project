@@ -23,6 +23,7 @@ uniform vec3 u_Sun;
 uniform vec3 u_SunColor;
 uniform vec3 u_Ambient;
 uniform float u_SunStrength;
+uniform float u_Wetness;
 uniform float u_Lamps;
 uniform int u_LampCount;
 uniform vec3 u_LampPositions[2];
@@ -306,6 +307,14 @@ void main() {
         }
         if(courtyardStone) moisture=applyPavingWeather(paving,color,roughness);
         else if(continuousGround) moisture=applyGroundFinish(cell,finish,color,roughness);
+    }
+    // Rain settles on upward-facing ground. Preserve the baked variation in
+    // paving and let the existing sky, path lamps and reflected light respond.
+    if(u_Wetness>0. && geometricNormal.z>.62) {
+        float wet=u_Wetness*smoothstep(.62,.96,geometricNormal.z);
+        moisture=mix(moisture,1.,wet*.7);
+        roughness=mix(roughness,.29,wet*.64);
+        color*=mix(vec3(1.),vec3(.79,.83,.88),wet);
     }
     vec3 normal=surfaceNormal(geometricNormal,uv,du,dv,groundSlope);
     vec3 shadowCoord=v_Shadow.xyz*.5+.5;

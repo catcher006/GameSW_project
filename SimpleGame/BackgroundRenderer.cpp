@@ -87,7 +87,7 @@ struct BackgroundRenderer::Impl {
         GLint shadowClip=-1, clip=-1, light=-1, shadows=-1, screenPass=-1, screenScale=-1, screenOffset=-1;
         GLint sun=-1, surfaceResponse=-1, microNormals=-1, materialMaps=-1, toneMap=-1, groundLighting=-1;
         GLint hasGroundLight=-1, groundLightBounds=-1, hasGroundPathLamps=-1, groundPathLampBounds=-1;
-        GLint sunColor=-1, ambient=-1, sunStrength=-1, lamps=-1, lampCount=-1, lampPositions=-1, lampFromWorld=-1;
+        GLint sunColor=-1, ambient=-1, sunStrength=-1, wetness=-1, lamps=-1, lampCount=-1, lampPositions=-1, lampFromWorld=-1;
     } uniforms;
     GLuint sceneFbo=0,sceneColor=0,sceneDepth=0,shadowFbo=0,shadowDepth=0,lampFbo=0,lampDepth=0;
     GLuint aaFbo=0,aaColor=0,aaDepth=0;
@@ -137,7 +137,7 @@ void InitializeUniforms() {
         location("u_ScreenScale"),location("u_ScreenOffset"),location("u_Sun"),location("u_SurfaceResponse"),
         location("u_MicroNormals"),location("u_MaterialMaps"),location("u_ToneMap"),location("u_GroundLighting"),
         location("u_HasGroundLight"),location("u_GroundLightBounds"),location("u_HasGroundPathLamps"),
-        location("u_GroundPathLampBounds"),location("u_SunColor"),location("u_Ambient"),location("u_SunStrength"),
+        location("u_GroundPathLampBounds"),location("u_SunColor"),location("u_Ambient"),location("u_SunStrength"),location("u_Wetness"),
         location("u_Lamps"),location("u_LampCount"),location("u_LampPositions"),location("u_LampFromWorld")};
     glUseProgram(shader);
     const auto eye=CameraProjection::Fixed35().eye;
@@ -351,6 +351,7 @@ void Draw(const CameraProjection::Camera& camera,const DayLighting::State& state
     glUniform3f(uniforms.sunColor,state.sunColor.x,state.sunColor.y,state.sunColor.z);
     glUniform3f(uniforms.ambient,state.ambient.x,state.ambient.y,state.ambient.z);
     glUniform1f(uniforms.sunStrength,state.strength);
+    glUniform1f(uniforms.wetness,state.wetness);
     glUniform1f(uniforms.lamps,lampStrength);
     glUniform1i(uniforms.lampCount,visibleLampCount);
     if(visibleLampCount>0) {
