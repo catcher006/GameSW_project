@@ -78,3 +78,6 @@ __pycache__/
 /tools/generate_junction_surface_maps.py
 /tools/package_game.py
 /tools/validate_building_model.py
+!SimpleGame/Assets/Models/Materials/*/basecolor.png
+!SimpleGame/Assets/Models/Materials/*/normal_roughness.png
+!SimpleGame/Assets/Models/Living/detached_residence.basecolor.png
