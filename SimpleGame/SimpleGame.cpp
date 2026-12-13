@@ -722,7 +722,11 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
                 HBRUSH tint=CreateSolidBrush(RGB(28,65,63));
                 FillRect(dc,&hint,tint); DeleteObject(tint);
                 SetTextColor(dc,RGB(164,249,222));
-                DrawTextW(dc,g_NearbyAction.c_str(),-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+                // Exact selection lives in the world-space label. A different
+                // nearby item must never be advertised as the current F target.
+                const wchar_t* line=g_Renderer && g_Renderer->NearLootItem()>=0?
+                    L"F  가리킨 물품 우선  ·  B  배낭":g_NearbyAction.c_str();
+                DrawTextW(dc,line,-1,&hint,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
             }
 			for(int i=0;i<ARRAYSIZE(kHudActions);++i)
 				DrawActionButton(dc,ActionButtonRect(i,3,logicalWidth,90),kHudActions[i].label);

@@ -79,7 +79,7 @@ void main()
     if(u_LootHint.x!=0 || u_LootHint.w!=0) {
         int row=u_LootHint.x;
         bool farAway=false;
-        vec2 center=vec2(u_LootHint.yz)+vec2(0.,43.);
+        vec2 anchor=vec2(u_LootHint.yz);
         if(u_LootHint.w!=0) {
             uint raw=texelFetch(u_Targets,u_Pointer.xy,0).r;
             int id=int(raw&32767u);
@@ -88,7 +88,7 @@ void main()
                 if(label>0) {
                     row=label;
                     farAway=(raw&32768u)==0u;
-                    center=vec2(u_Pointer.xy)+vec2(0.,farAway?60.:42.);
+                    anchor=vec2(u_Pointer.xy);
                 }
             }
         }
@@ -96,12 +96,14 @@ void main()
             vec2 size=vec2(textureSize(u_Scene,0));
             float scale=clamp(size.y/850.,1.,2.);
             vec2 halfBox=vec2(103.,farAway?36.:22.);
-            if(center.y+halfBox.y*scale>size.y-6.) center.y-=108.*scale;
+            float lift=(halfBox.y+38.)*scale;
+            bool below=anchor.y+lift+halfBox.y*scale>size.y-6.;
+            vec2 center=anchor+vec2(0.,below?-lift:lift);
             vec2 margin=halfBox*scale+6.;
             vec2 p=(gl_FragCoord.xy-clamp(center,margin,max(margin,size-margin)))/scale;
             vec2 q=abs(p)-halfBox+7.;
-            float tail=-p.y-halfBox.y;
-            if(tail>0. && tail<6. && abs(p.x)<6.-tail)
+            float tail=(below?p.y:-p.y)-halfBox.y;
+            if(tail>0. && tail<6. && abs((gl_FragCoord.x-anchor.x)/scale)<6.-tail && abs(p.x)<halfBox.x-6.)
                 displayColor=mix(displayColor,farAway?vec3(1.,.76,.43):vec3(.49,.95,.81),.86);
             float edge=length(max(q,0.))+min(max(q.x,q.y),0.)-7.;
             if(edge<1.) {
