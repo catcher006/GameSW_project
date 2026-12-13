@@ -562,9 +562,12 @@ float PrototypeWorld::PedestrianDistance(const PublicCar& car) const
 {
     float nearest=10.f;
     const float cx=car.X(),cy=car.Y();
-    const int count=(std::min)(5,int(car.route.size()));
+    // At 16 m/s braking at 6 m/s² takes 21.3 m. Include the 5 m
+    // pedestrian buffer and one partially traversed 4 m cell.
+    constexpr int lookahead=8;
+    const int count=(std::min)(lookahead,int(car.route.size()));
     auto consider=[&](float x,float y) {
-        if(fabsf(x-cx)>6.f || fabsf(y-cy)>6.f) return;
+        if(fabsf(x-cx)>lookahead+1 || fabsf(y-cy)>lookahead+1) return;
         auto from=car.tile;
         for(int k=0;k<count && k-car.progress<nearest;++k) {
             const auto to=car.route[car.route.size()-1-k];
@@ -584,7 +587,7 @@ float PrototypeWorld::PedestrianDistance(const PublicCar& car) const
     }
     for(const auto& n:m_Residents) {
         if(n.car>=0 || !n.IsAutonomous() || n.interior.model>=0 ||
-           fabsf(n.worldX-cx)>7.f || fabsf(n.worldY-cy)>7.f) continue;
+           fabsf(n.worldX-cx)>lookahead+2 || fabsf(n.worldY-cy)>lookahead+2) continue;
         consider(n.worldX,n.worldY);
         if(!n.walking) continue;
         const float x=n.goalX-n.worldX,y=n.goalY-n.worldY;
@@ -664,7 +667,7 @@ void PrototypeWorld::CoordinateTransit()
         // at a painted line. An immediate conflict holds the next cell.
         rear.pace=fminf(rear.pace,available/clearIn);
     };
-    constexpr int horizon=7;
+    constexpr int horizon=9;
     for(size_t i=0;i<m_DrivingCars.size();++i) {
         auto& a=m_Cars[m_DrivingCars[i]];
         for(size_t j=i+1;j<m_DrivingCars.size();++j) {
@@ -733,7 +736,7 @@ void PrototypeWorld::UpdateTransit(float dt)
             cap=fminf(cap,sqrtf(4.f+12.f*remaining));
             // Ease off before a bend over several cells instead of stepping
             // directly from cruising speed to cornering speed at the turn.
-            for(int k=1;k<=3 && k<int(car.route.size());++k) {
+            for(int k=1;k<=5 && k<int(car.route.size());++k) {
                 const auto p=car.route[car.route.size()-k],q=car.route[car.route.size()-k-1];
                 if(q[0]-p[0]==car.direction[0] && q[1]-p[1]==car.direction[1]) continue;
                 cap=fminf(cap,sqrtf(25.f+48.f*(k-car.progress)));

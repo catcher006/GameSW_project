@@ -732,7 +732,7 @@ private:
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
     static constexpr int EmptyCar=-1, PlayerPassenger=-2;
-    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=12.f, LocalStreetSpeed=8.f;
+    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=16.f, LocalStreetSpeed=10.f;
     struct PublicCar {
         WalkTile tile{},direction{{0,-1}},destination{};
         int passenger=EmptyCar;
