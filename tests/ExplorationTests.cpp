@@ -70,7 +70,7 @@ struct WorldExplorationTests
         const auto survival=payload.rfind("\nPLAYER_SURVIVAL ");
         const auto loot=payload.rfind("\nLOOT_INVENTORY ");
         const auto backpack=payload.rfind("\nBACKPACK ");
-        const auto end=version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
+        const auto end=version==54?payload.rfind("\nLOTS "):version==53?payload.rfind("\nDETAILS "):version==52?payload.rfind("\nLIFE_LOG "):version==51?payload.rfind("\nCITY_HISTORY "):version==50?payload.rfind("\nLOANS "):version==49?payload.rfind("\nINTERRUPTED "):version==48?payload.rfind("\nPROPERTY "):version==47?payload.rfind("\nEXPOSURE "):version==46?payload.rfind("\nRESIDENT_HEALTH "):version==45?payload.rfind("\nCLOTHING "):version==44?payload.rfind("\nWELLBEING "):version==43?payload.rfind("\nGEAR "):version==42?payload.rfind("\nHOUSEHOLD "):version==41?payload.rfind("\nJOBS "):version==40?payload.rfind("\nMACHINES "):version==39?payload.rfind("\nREST "):version==38?payload.rfind("\nSOCIAL "):version==37?payload.rfind("\nROOM_SUPPLIES "):version==36?homeLayout:version==35?oreOrders:version==34?tradeOffer:version==33?homeVisits:version==32?succession:version==31?power:version==30?farming:version==29?threats:version==28?survival:version==27?loot:version==26?backpack:
             payload.rfind(version==25?"\nNEIGHBORHOOD_WATER ":version==24?"\nRESIDENT_SUPPLIES ":"\nRESIDENT_REST ");
         assert(end!=std::string::npos && (version!=23 || backpack!=std::string::npos));
         const auto legacyBackpack=version==23?payload.substr(backpack,
@@ -318,7 +318,7 @@ struct WorldExplorationTests
         for(const auto& page:w.m_DialoguePages)
         {
             result+=page;
-            std::wstring shown=page+(w.m_DialoguePages.size()>1?L"[1/2] Space: 다음 자막":L"");
+            const auto& shown=page;
             RECT rect={0,0,1068,132};
             DrawTextW(dc,shown.c_str(),-1,&rect,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX|DT_CALCRECT);
             assert(rect.bottom<=132 && rect.right<=1068);
@@ -1931,25 +1931,28 @@ struct WorldExplorationTests
                  <<restDistricts.size()<<" districts"<<std::endl;
         std::cout<<"Autonomous drinking over "<<seconds<<" seconds: "<<watered.size()<<" residents in "
                  <<waterDistricts.size()<<" districts"<<std::endl;
-        int family=0,markets=0,meetings=0,arrivals=0;
-        for(int i=0;i<int(world.m_Residents.size());++i) {
-            const auto& npc=world.m_Residents[i];
-            if(npc.relative>=0) {
-                assert(npc.relative!=i && world.m_Residents[npc.relative].relative==i);
-                if(npc.relative>i) ++family;
-            }
+        int markets=0,meetings=0,arrivals=0;
+        for(const auto& npc:world.m_Residents) {
             if(npc.market>=0) ++markets;
             if(npc.lastMarketVisit>=0.f) ++arrivals;
         }
-        int traders=0, outstanding=0;
+        int traders=0, outstanding=0, ties=0, mutual=0;
         for(const auto& peer:world.m_PeerMemories) {
             const auto& memory=peer.second.social;
+            const int a=peer.first.first,b=peer.first.second;
+            if(b>=0 && world.m_Residents[a].IsAutonomous() && world.m_Residents[b].IsAutonomous() &&
+               PrototypeWorld::HasPersonalBond(peer.second)) {
+                ++ties;
+                const auto back=world.m_PeerMemories.find({b,a});
+                if(a<b && back!=world.m_PeerMemories.end() && PrototypeWorld::HasPersonalBond(back->second)) ++mutual;
+            }
             if(memory.lastTrade>=0.f && peer.first.first<peer.first.second) ++traders;
             if(memory.lastTalk>=0.f && peer.first.first<peer.first.second) ++meetings;
             assert(memory.cropDebt>=0 && memory.cropDebt<=3);
             outstanding+=memory.cropDebt;
         }
-        std::cout<<"Resident family pairs "<<family<<", people near markets "<<markets<<", arrived "<<arrivals<<", encounters "<<meetings<<std::endl;
+        std::cout<<"Earned ties (directed): "<<ties<<", mutually close pairs: "<<mutual<<std::endl;
+        std::cout<<"Residents near markets "<<markets<<", arrived "<<arrivals<<", encounters "<<meetings<<std::endl;
         std::cout<<"Resident trade pairs: "<<traders<<", outstanding crop units: "<<outstanding<<std::endl;
         std::cout<<"Autonomous living residents: "<<std::count_if(world.m_Residents.begin(),world.m_Residents.end(),
             [](const auto& n){return n.IsAutonomous();})<<" / "<<world.m_Residents.size()<<std::endl;
@@ -1983,12 +1986,13 @@ struct WorldExplorationTests
             for(int i=0;i<int(world.m_Residents.size());++i) {
                 const auto& a=world.m_Residents[i];
                 const auto& b=restored->m_Residents[i];
-                assert(a.home==b.home && a.relative==b.relative && a.deathCause==b.deathCause &&
+                assert(a.home==b.home && a.lostFriend==b.lostFriend && a.mournUntil==b.mournUntil && a.deathCause==b.deathCause &&
                     a.belongings==b.belongings && a.homeSupplies==b.homeSupplies && a.pantry==b.pantry &&
                     a.drinkingWater==b.drinkingWater && a.homeWater==b.homeWater);
             }
             for(const auto& pair:world.m_PeerMemories) {
                 const auto& after=restored->m_PeerMemories.at(pair.first);
+                assert(PrototypeWorld::HasPersonalBond(pair.second)==PrototypeWorld::HasPersonalBond(after));
                 assert(pair.second.liking==after.liking && pair.second.social.cropDebt==after.social.cropDebt &&
                        pair.second.social.trust==after.social.trust);
             }
@@ -2123,6 +2127,139 @@ struct WorldExplorationTests
         }
         assert(checked>=35);
         std::cout<<"PASS: ground-floor links and cutaway visibility for "<<checked<<" models\n";
+    }
+
+    static void CheckDailyControls()
+    {
+        using W=PrototypeWorld;
+        using namespace ItemArt;
+        W w(nullptr,1280,720,20260915u);
+        w.StartAtHome();w.DismissDialogue();
+        const int home=w.PlayerHome();
+        w.m_Fatigue=70.f;
+        w.ContextAction();assert(w.IsSleeping());
+        w.ContextAction();assert(!w.IsSleeping());
+        w.DismissDialogue();
+        w.ShowInvestigation();
+        assert(w.Investigating() && !w.Comparing());
+        w.DismissDialogue();
+        assert(!w.Investigating());
+        auto& bag=w.m_Resources;
+        bag[Fish]=3;
+        w.m_Age.Add(Fish,1,.999f);
+        w.m_Age.Add(Fish,2,.12f);
+        w.TransferAge(home,Fish,true,2);
+        bag[Fish]-=2;w.m_PlayerLockers[home][Fish]+=2;
+        assert(w.m_Age[Fish]==.12f && w.m_StoredAge[home][Fish]==.999f);
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path,true));
+        auto saved=W::LoadGame(path,nullptr,1280,720);
+        assert(saved && saved->m_StoredAge[home].lots.at(Fish).size()==2);
+        saved->m_WorldSeconds+=10.f;saved->AgeSupplies(10.f);
+        assert(saved->m_PlayerLockers[home][Fish]==1 && saved->m_Resources[Fish]==1);
+        assert(saved->m_StoredAge[home][Fish]>.12f && saved->m_StoredAge[home][Fish]<.2f);
+        saved.reset();
+        WriteOlderSave(path,54);
+        auto legacy=W::LoadGame(path,nullptr,1280,720);
+        assert(legacy && legacy->m_StoredAge[home][Fish]==.999f);
+        ++legacy->m_PlayerLockers[home][Fish];
+        legacy->m_WorldSeconds+=10.f;legacy->AgeSupplies(10.f);
+        assert(legacy->m_PlayerLockers[home][Fish]==1 && legacy->m_StoredAge[home][Fish]<.1f);
+        DeleteFileW(path.c_str());
+        for(auto& f:w.m_Facilities) if(W::TraceType(f.type)>=0) {
+            f.inspected=true;f.studied=true;f.exteriorObserved=true;
+        }
+        w.ShowInvestigation(2);
+        assert(w.Comparing() && !w.m_CheckedPredictions);
+        auto& shop=w.m_CityWorkshops[w.m_StartCity];
+        w.m_Interior=w.HomeEntrance(shop.site);
+        shop.stage=W::WorkshopStage::Powered;
+        w.ShowInvestigation(2);assert(w.m_CheckedPredictions==1);
+        w.ShowInvestigation(1);assert(w.m_Hypothesis==1);
+        w.ShowInvestigation(2);assert(w.m_CheckedPredictions==3);
+        std::cout<<"PASS: E sleep and wake, split batches, spoilage, v54 import, investigation gates\n";
+    }
+
+    static void CheckLivingDetails()
+    {
+        using W=PrototypeWorld;
+        using namespace ItemArt;
+        W w(nullptr,1280,720,20260915u);
+        w.StartAtHome();
+        const int address=w.PlayerHome();
+        assert(address>=0 && w.RoomKey()==address*17);
+        auto& bag=w.m_Resources;
+        bag.fill(0);
+        bag[Jacket]=bag[Thread]=bag[Needle]=bag[CleanCloth]=1;
+        w.m_Outfit=Jacket;
+        w.m_PlayerMoving=true;w.AgeSupplies(120.f);w.m_PlayerMoving=false;
+        assert(w.m_Age[Jacket]>0.f);
+        w.ShowResources();
+        auto slot=[&](int item) {
+            for(int i=0;i<int(w.m_BagItems.size());++i)
+                if(w.m_BagItems[i].item==item) { w.m_BagPage=i/4;return i%4; }
+            return -1;
+        };
+        w.RepairBagSlot(slot(Jacket));
+        assert(!w.m_Age[Jacket] && !bag[Thread] && !bag[CleanCloth] && bag[Needle]);
+        const auto efficiency=w.SleepEfficiency();
+        w.m_Wetness=80.f;assert(w.SleepEfficiency()<efficiency);w.m_Wetness=0.f;
+        bag[Fish]=bag[Ration]=1;
+        w.m_Age[Fish]=.991f;
+        w.m_PlayerLockers[address][Bread]=2;
+        w.m_StoredAge[address][Bread]=.45f;
+        w.m_WorldSeconds=20.f;w.AgeSupplies(20.f);
+        assert(!bag[Fish] && bag[Ration] && w.m_StoredAge[address][Bread]>.45f);
+        w.ShowResources();
+        w.BeginPlacement(slot(Ration));
+        assert(w.m_PlaceItem==Ration && !w.PlaceAt(w.m_PlayerX+2,w.m_PlayerY) && bag[Ration]);
+        W::MovementLocation target{};
+        int facing=0;
+        assert(w.FindGroundPlacement(target,facing,true));
+        assert(w.PlaceAt(target.x,target.y) && !bag[Ration] && w.m_Dropped.size()==1);
+        w.DismissDialogue();
+        assert(w.CollectDrop(w.m_Dropped.front().id) && bag[Ration] && w.m_Dropped.empty());
+        const auto original=w.RoomDecorations();
+        bool moved=false;
+        for(int i=0;i<int(original.size()) && !moved;++i) {
+            const auto& piece=original[i];
+            for(int turn=0;turn<8 && !moved;++turn) {
+                const float a=turn*.78539816f;
+                w.m_PlayerX=piece.x+WorldContent::MetresToTiles(1.08f*cosf(a));
+                w.m_PlayerY=piece.y+WorldContent::MetresToTiles(1.08f*sinf(a));
+                if(!w.CanMoveDecor(i)) continue;
+                w.m_MoveDecor=i;w.m_PlaceRoom=w.RoomKey();
+                for(int j=0;j<12 && !moved;++j) {
+                    const float b=j*.52359878f;
+                    moved=w.PlaceAt(piece.x+WorldContent::MetresToTiles(.16f*cosf(b)),
+                                    piece.y+WorldContent::MetresToTiles(.16f*sinf(b)));
+                }
+            }
+        }
+        assert(moved && w.m_Placements.size()==1);
+        w.StartAtHome();
+        w.RecordMonitorEvent(w.m_StartCity,"pump_restored","급수");
+        w.RecordMonitorEvent(w.m_StartCity,"pump_restored","급수");
+        w.ShowFieldJournal();
+        assert(w.m_Landmarks.size()==1 && Text(w).find(L"첫 급수 복구")!=std::wstring::npos);
+        auto& source=w.m_Residents[1];
+        auto& peer=w.m_PeerMemories[{0,1}];
+        peer.liking=7;peer.social.trust=5;peer.social.lastTrade=10;
+        w.Remember(source.social,W::SocialEvent::Witness,-1,w.m_WorldSeconds,1);
+        const int reputation=w.m_Residents[0].social.reputation;
+        w.MeetNeighbor(0,1);w.MeetNeighbor(0,1);
+        assert(w.m_Residents[0].social.reputation==reputation+1);
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path,true));
+        auto restored=W::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_Placements.size()==1 && restored->m_Landmarks.size()==1 &&
+               restored->m_StoredAge.at(address)[Bread]==w.m_StoredAge.at(address)[Bread] &&
+               restored->m_Notices.back().text==w.m_Notices.back().text);
+        const int index=w.m_Placements.begin()->first.second;
+        assert(restored->RoomDecorations()[index].x==w.RoomDecorations()[index].x &&
+               restored->RoomDecorations()[index].y==w.RoomDecorations()[index].y);
+        DeleteFileW(path.c_str());
+        std::cout<<"PASS: wear, repair, storage, spoilage, placement, room replay, witness, chronicle, saved details\n";
     }
 
     static void CheckHousehold()
@@ -2632,6 +2769,18 @@ struct WorldExplorationTests
         w.PrintGeneratedNpcDialogue(w.m_LocalWorker);
         assert(w.GetDialogueText().find(L"정비공방")!=std::wstring::npos && w.GetDialogueText().find(L"주황") == std::wstring::npos);
         w.DismissDialogue();
+        w.UpdateMiniMap();
+        assert(!w.UpdateMiniMap() && w.LocalMap().pixels.size()==200*114);
+        assert(w.LocalMap().places.front().kind==PrototypeWorld::Residence);
+        for(int i=0;i<int(w.m_Residents.size());++i) {
+            auto& npc=w.m_Residents[i];
+            if(!npc.IsAutonomous() || npc.home<0 || npc.home==w.PlayerHome() || npc.addressKnown || w.GetWorkSite(npc.home).inspected) continue;
+            const auto size=w.LocalMap().places.size();
+            w.LearnAddress(i);
+            assert(w.UpdateMiniMap() && w.LocalMap().places.size()==size+1);
+            assert(!w.UpdateMiniMap());
+            break;
+        }
         w.OpenStreetMap();
         const auto& map=w.MapView();
         assert(w.MapOpen() && map.places.size()>=2 && map.pixels.size()==map.Width*map.Height);
@@ -3042,11 +3191,12 @@ struct WorldExplorationTests
         int friendId=-1, hostileId=-1;
         for(int i=1;i<int(world->m_Residents.size());++i) {
             if(world->m_Residents[i].village!=hungry.village) continue;
-            const int affinity=world->ResidentAffinity(requester,i);
-            if(affinity>=0 && affinity<50 && friendId<0) friendId=i;
-            if(affinity<=-25 && hostileId<0) hostileId=i;
+            assert(world->ResidentAffinity(requester,i)==0 && world->ResidentAffinity(i,requester)==0);
+            if(friendId<0 && world->m_Residents[i].restThreshold!=hungry.restThreshold) friendId=i;
+            else if(hostileId<0) hostileId=i;
         }
         assert(friendId>=0 && hostileId>=0);
+        world->m_PeerMemories[{hostileId,requester}].liking=-30;
         auto& neighbor=world->m_Residents[friendId];
         auto& hostile=world->m_Residents[hostileId];
         assert(neighbor.restThreshold!=hungry.restThreshold);
@@ -3126,7 +3276,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-52 ")==0);
+        assert(header.find("REASCEND-55 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         assert(loaded->m_Monitor.RecentChanges(town,48)==chronicle);
@@ -3215,6 +3365,14 @@ struct WorldExplorationTests
         assert(world.m_ConversingResident<0 && npc.walking && npc.workDestination==original);
 
         standNear(.2f,0.f);
+        npc.addressKnown=false;
+        world.ShowVillage();
+        assert(Text(world).find(L"[거처]")==std::wstring::npos);
+        world.LearnAddress(resident);
+        world.ShowVillage();
+        const auto details=Text(world);
+        assert(details.find(L"[거처]")!=std::wstring::npos && details.find(L"[주민 ")==std::wstring::npos);
+        world.DismissDialogue();
         world.Interact(true);
         assert(world.m_ConversingResident==resident);
         const size_t pages=world.m_DialoguePages.size();
@@ -4307,12 +4465,17 @@ struct WorldExplorationTests
         using W=PrototypeWorld;
         auto game=std::make_unique<W>(nullptr,1280,720,20260915u);
         auto& w=*game;
-        const auto candidate=std::find_if(w.m_Residents.begin(),w.m_Residents.end(),[](const auto& n){return n.relative>=0;});
-        assert(candidate!=w.m_Residents.end());
-        int i=int(candidate-w.m_Residents.begin()),j=candidate->relative;
+        const int i=0,j=1;
         auto& a=w.m_Residents[i];
         auto& b=w.m_Residents[j];
-        assert(b.relative==i && a.village==b.village);
+        assert(a.village==b.village && a.home>=0 && a.home!=b.home);
+        for(int u=0;u<int(w.m_Residents.size());++u) {
+            assert(w.m_Residents[u].relationship==0);
+            for(int v=0;v<int(w.m_Residents.size());++v)
+                if(u!=v) assert(w.ResidentAffinity(u,v)==0);
+        }
+        assert(w.m_PeerMemories.empty());
+        assert(w.SocialSummary(i,true).find("[가까운 이웃]")==std::string::npos);
         const auto site=w.WorkAccess(a.home);
         for(auto& n:w.m_Residents) {
             n.worldX=n.goalX=float(site[0])+50.f;
@@ -4326,8 +4489,6 @@ struct WorldExplorationTests
         a.hydration=90.f;b.hydration=30.f;
         a.meals=0;b.meals=2;
         a.belongings.fill(0);b.belongings.fill(0);
-        w.m_PeerMemories[{i,j}].liking=35;
-        w.m_PeerMemories[{j,i}].liking=35;
         b.floor=1;
         assert(!w.TryLocalExchange(i));
         b.floor=0;
@@ -4336,6 +4497,18 @@ struct WorldExplorationTests
         assert(w.m_PeerMemories.at({i,j}).social.lastTrade==w.m_WorldSeconds);
         const auto affinity=w.ResidentAffinity(i,j);
         w.MeetNeighbor(i,j);assert(w.ResidentAffinity(i,j)==affinity);
+        assert(!W::HasPersonalBond(w.m_PeerMemories.at({i,j})));
+        for(int day=0;day<4;++day) {
+            w.m_WorldSeconds+=DayLighting::SecondsPerDay;
+            w.MeetNeighbor(i,j);
+        }
+        assert(w.ResidentAffinity(i,j)==affinity && !W::HasPersonalBond(w.m_PeerMemories.at({i,j})));
+        a.hunger=W::ResidentNpc::MealHunger;
+        w.ShareAidMemory(i,j,ItemArt::Crop);
+        assert(W::HasPersonalBond(w.m_PeerMemories.at({i,j})));
+        assert(!W::HasPersonalBond(w.m_PeerMemories.at({j,i})));
+        assert(w.SocialSummary(i,true).find(std::string("[가까운 이웃] ")+w.ResidentGivenName(j))!=std::string::npos);
+        assert(w.SocialSummary(j,true).find("[가까운 이웃]")==std::string::npos);
         w.m_PlayerX=a.worldX+50.f;w.m_PlayerY=a.worldY;
         a.drinkingWater=0;a.hydration=2;a.homeWater=0;
         W::DroppedObject drop;
@@ -4345,8 +4518,11 @@ struct WorldExplorationTests
         assert(w.TryClaimDrop(i) && a.drinkingWater==1 && w.m_Dropped.empty() && !w.TryClaimDrop(i));
         b.health=0;
         w.FinishResidentDeath(j,W::Dehydration);
-        assert(a.lostFriend==j && a.mournUntil>w.m_WorldSeconds+DayLighting::SecondsPerDay);
-        std::cout<<"PASS: kinship, nearby meetings, inventory conservation, found goods and mourning"<<std::endl;
+        assert(a.lostFriend==j && a.mournUntil>w.m_WorldSeconds);
+        for(int k=0;k<int(w.m_Residents.size());++k)
+            if(k!=i) assert(w.m_Residents[k].lostFriend<0);
+        assert(w.SocialSummary(i,true).find("[가까운 이웃]")==std::string::npos);
+        std::cout<<"PASS: independent residents, earned trust, inventory conservation and mourning"<<std::endl;
     }
 
     static void CheckWorkshopSuccession()
@@ -4385,6 +4561,19 @@ struct WorldExplorationTests
         auto restored=W::LoadGame(path,nullptr,1280,720);
         assert(restored && restored->m_CityWorkshops[city].worker==trainee &&
             restored->m_PlayerLockers==w.m_PlayerLockers && restored->m_Monitor.RecentChanges(city)==w.m_Monitor.RecentChanges(city));
+        restored.reset();
+        WriteOlderSave(path,54);
+        restored=W::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_CityWorkshops[city].worker==trainee);
+        restored.reset();
+        WriteOlderSave(path,53);
+        restored=W::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_CityWorkshops[city].worker==trainee &&
+               restored->m_LastAging==restored->m_WorldSeconds);
+        restored.reset();
+        WriteOlderSave(path,52);
+        restored=W::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->VitalLog().empty() && restored->m_CityWorkshops[city].worker==trainee);
         restored.reset();
         WriteOlderSave(path,51);
         restored=W::LoadGame(path,nullptr,1280,720);
@@ -4598,6 +4787,14 @@ struct WorldExplorationTests
         using State=PrototypeWorld::GuardState;
         auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
         auto& w=*world;
+        w.OpenVitals();
+        assert(w.VitalsOpen() && w.VitalLog().size()==1);
+        w.DismissDialogue();
+        for(int i=1;i<=26;++i) {w.m_WorldSeconds=i*DayLighting::SecondsPerHour;w.RecordVitals();}
+        assert(w.VitalLog().size()==24 && w.VitalLog().front().hour==17);
+        w.m_WorldSeconds=0.f;
+        w.RecordVitals();
+        w.m_Residents.front().addressKnown=true;
         const auto start=w.m_FieldPath.front();
         const auto movement=[&](float food,float water,float fatigue,float stamina) {
             w.m_PlayerX=float(start[0]);w.m_PlayerY=float(start[1]);
@@ -4620,6 +4817,11 @@ struct WorldExplorationTests
         assert(w.PhysicalEffort(2.f)==2.f);
         w.m_Thirst=10.f;
         assert(w.PhysicalEffort(2.f)>2.f);
+        w.m_Fatigue=10.f;
+        assert(w.StaminaLimit()<90.f);
+        w.SetDialogue(L"수집 완료");
+        for(int tick=0;tick<16;++tick) w.Update(.25f);
+        assert(w.GetDialogueText().empty() && !w.m_InspectionPanel);
 
         auto& guard=w.m_Guards.front();
         const auto guardPos=guard.Position();
@@ -4642,6 +4844,8 @@ struct WorldExplorationTests
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path));
         auto restored=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_Residents.front().addressKnown && restored->VitalLog().size()==1 &&
+            restored->VitalLog().back().values==w.VitalLog().back().values);
         assert(restored && restored->m_Bleeding && restored->m_Health==w.m_Health &&
             restored->m_WoundRestRemaining==w.m_WoundRestRemaining);
 
@@ -4788,7 +4992,9 @@ struct WorldExplorationTests
         assert(loaded && loaded->IsSleeping() && loaded->m_WakeAt==wake);
         bool woke=false;
         for(int i=0;i<110 && !woke;++i) woke=loaded->AdvanceFrame(.1f);
-        assert(woke && std::abs(DayLighting::WorldHour(loaded->m_WorldSeconds)-7.f)<.01f);
+        const float dawn=DayLighting::CalendarAt(w.m_WorldSeconds+DayLighting::SecondsPerDay).sunrise;
+        assert(woke && std::abs(loaded->m_WorldSeconds-wake)<.01f &&
+               std::abs(DayLighting::WorldHour(loaded->m_WorldSeconds)-dawn)<.01f);
         assert(loaded->m_Thirst<95 && loaded->m_Satiety<95 && loaded->m_Fatigue==0);
         auto& world=*loaded;
         world.m_Bleeding=true;world.m_Health=72;world.m_InjurySite=2;
@@ -4851,7 +5057,7 @@ struct WorldExplorationTests
         auto previous=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(previous && !previous->LightOn() && previous->Outfit()==-1 && previous->m_Guards[0].salvaged);
         DeleteFileW(path.c_str());
-        std::cout<<"PASS: home spawn, night to 07:00, sleep resume, bandage, persistent wreck and single salvage "<<seed<<std::endl;
+        std::cout<<"PASS: home spawn, night to seasonal sunrise, sleep resume, bandage, persistent wreck and single salvage "<<seed<<std::endl;
     }
 
     static void CheckGroundLootInventory()
@@ -4893,6 +5099,7 @@ struct WorldExplorationTests
         assert(w.m_Loot[0].collected && w.m_Resources[ItemArt::Water]==1);
         assert(w.GetDialogueText().find(L"정수된 물  +1")!=std::wstring::npos);
         assert(w.GetDialogueText().find(L"보유 1개")!=std::wstring::npos);
+        assert(w.PickupNotice() && w.GetDialogueText().find(L'\n')==std::wstring::npos);
         for(int i:{2,3,4}) {
             stand(i);
             click(i);
@@ -4942,6 +5149,16 @@ struct WorldExplorationTests
         stand(6);
         click(6);
         assert(w.m_Resources[ItemArt::Thread]==1);
+        assert(w.PickupNotice());
+        for(int tick=0;tick<7;++tick) w.Update(.25f);
+        assert(w.GetDialogueText().empty() && !w.PickupNotice());
+        w.SetDialogue(L"가\n나\n다\n라\n마");
+        assert(w.DialoguePage()==1 && w.DialoguePageCount()==2 && !w.LastDialoguePage());
+        assert(w.GetDialogueText()==L"가\n나\n다\n라");
+        w.NextDialoguePage();
+        assert(w.LastDialoguePage() && w.GetDialogueText()==L"마");
+        w.NextDialoguePage();
+        assert(w.GetDialogueText().empty());
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path));
         auto restored=PrototypeWorld::LoadGame(path,nullptr,1280,720);
@@ -5460,7 +5677,12 @@ struct WorldExplorationTests
         assert(w.GetDialogueText().empty() && w.m_DialoguePages.empty());
         w.NextDialoguePage(); assert(w.GetDialogueText().empty());
         w.InspectFacility();
-        assert(w.m_DialogueRemaining>=5.f && w.m_DialogueRemaining<=12.f);
+        // An out-of-range hint is shorter than a full inspection report.
+        assert(!w.IsInspectionPanel() && w.m_DialogueRemaining==3.f);
+        w.Update(2.75f);
+        assert(!w.GetDialogueText().empty());
+        w.Update(.25f);
+        assert(w.GetDialogueText().empty());
         w.Update(13.f);
         assert(w.GetDialogueText().empty());
         bool checkedBuilding=false;
@@ -5567,6 +5789,12 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
         WorldExplorationTests::CheckInteriorLinks();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--daily-controls")==0) {
+        WorldExplorationTests::CheckDailyControls();return 0;
+    }
+    if(argc==2 && std::strcmp(argv[1],"--living-details")==0) {
+        WorldExplorationTests::CheckLivingDetails();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--household")==0) {
         WorldExplorationTests::CheckHousehold();return 0;
     }
@@ -5636,6 +5864,7 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--item-controls")==0) {
         WorldExplorationTests::CheckItemControls();
         WorldExplorationTests::CheckGroundLootInventory();
+        WorldExplorationTests::CheckLivingDetails();
         WorldExplorationTests::CheckSharedWaterOutlet();
         WorldExplorationTests::CheckBackpackControls();return 0;
     }
@@ -5697,7 +5926,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
