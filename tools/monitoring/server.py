@@ -404,8 +404,19 @@ def handler_for(state):
 
 def existing_monitor(port, snapshot):
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=0.5) as response:
-            health = json.load(response)
+        # Under load the local server may accept a connection but miss the
+        # first deadline. Retry transient failures once, never a wrong identity.
+        for timeout in (0.5, 1.5):
+            try:
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=timeout) as response:
+                    health = json.load(response)
+                break
+            except OSError as exc:
+                reason = getattr(exc, 'reason', exc)
+                if not isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError)):
+                    return False
+        else:
+            return False
         return (isinstance(health, dict) and health.get('service') == 'reascend-monitor'
                 and health.get('gameSnapshotVersion') == GAME_SNAPSHOT_VERSION
                 and health.get('acceptsRebuildMap') is True

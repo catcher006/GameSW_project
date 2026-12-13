@@ -322,6 +322,20 @@ class ReceiverTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(data)
 
+    def test_monitor_retries_transient_probe_only(self):
+        port = self.server.server_port
+        request = urllib.request.urlopen
+        with patch('server.urllib.request.urlopen', side_effect=[
+                urllib.error.URLError(TimeoutError()), request(self.url.replace('/snapshot', '/health'))]) as probe:
+            self.assertTrue(existing_monitor(port, self.path))
+            self.assertEqual(probe.call_count, 2)
+        with patch('server.urllib.request.urlopen', side_effect=TimeoutError()) as probe:
+            self.assertFalse(existing_monitor(port, self.path))
+            self.assertEqual(probe.call_count, 2)
+        with patch('server.urllib.request.urlopen', wraps=request) as probe:
+            self.assertFalse(existing_monitor(port, self.path.with_name('other.json')))
+            self.assertEqual(probe.call_count, 1)
+
     def test_automatic_open_and_server_reuse(self):
         port = self.server.server_port
         self.assertTrue(existing_monitor(port, self.path))
