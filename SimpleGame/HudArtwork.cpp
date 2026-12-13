@@ -4,6 +4,7 @@
 #pragma comment(lib, "gdiplus.lib")
 #include "SupplyMesh.h"
 #include <iostream>
+#include <cstring>
 #include <string>
 
 Gdiplus::Bitmap* HudArtwork::PrepareLogo(int width,int height)
@@ -131,14 +132,24 @@ std::unique_ptr<Gdiplus::Bitmap> PickupIcon(int item)
             if(z>depth[at]) {depth[at]=z;pixels[at]=color;}
         }
     }
-    Gdiplus::Bitmap view(side,side,side*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(pixels.data()));
-    return std::unique_ptr<Gdiplus::Bitmap>(view.Clone(0,0,side,side,PixelFormat32bppPARGB));
+    // Clone can share the source bitmap's externally supplied scan buffer.
+    // Cache only a bitmap that owns its pixels after this function returns.
+    auto icon=std::make_unique<Gdiplus::Bitmap>(side,side,PixelFormat32bppPARGB);
+    if(icon->GetLastStatus()!=Gdiplus::Ok) return {};
+    Gdiplus::Rect bounds(0,0,side,side);
+    Gdiplus::BitmapData bits{};
+    if(icon->LockBits(&bounds,Gdiplus::ImageLockModeWrite,PixelFormat32bppPARGB,&bits)!=Gdiplus::Ok)
+        return {};
+    for(int y=0;y<side;++y)
+        std::memcpy(static_cast<BYTE*>(bits.Scan0)+y*bits.Stride,pixels.data()+y*side,side*sizeof(unsigned));
+    if(icon->UnlockBits(&bits)!=Gdiplus::Ok) return {};
+    return icon;
 }
 }
 
 void HudArtwork::DrawItem(HDC dc,int item,int x,int y,int size)
 {
-    if(!token || item<0 || item>=ItemArt::Count) return;
+    if(!token || !dc || size<=0 || item<0 || item>=ItemArt::Count) return;
     if(item>=ItemArt::Shaft) {
         auto& icon=pickupIcons[item-ItemArt::Shaft];
         if(!icon) icon=PickupIcon(item);

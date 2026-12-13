@@ -2,6 +2,7 @@
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <vector>
 
 // Render into a DIB only. No window, game process or player save is required.
 static void Capture(HudArtwork& art,const StartScreen::Menu& menu,const char* path) {
@@ -28,7 +29,42 @@ static void Capture(HudArtwork& art,const StartScreen::Menu& menu,const char* pa
     SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
 }
 
+// A cached icon must retain the same pixels after its temporary raster and
+// subsequent inventory pages have been allocated and released.
+static void CheckPickupIcons() {
+    constexpr int side=96;
+    BITMAPINFO info={};
+    auto& h=info.bmiHeader;
+    h.biSize=sizeof(h);h.biPlanes=1;h.biWidth=side;h.biHeight=-side;h.biBitCount=32;
+    HDC dc=CreateCompatibleDC(nullptr);
+    void* data=nullptr;
+    HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+    assert(dc && bitmap && data);
+    auto old=SelectObject(dc,bitmap);
+    auto pixels=static_cast<unsigned*>(data);
+    constexpr unsigned background=0x00294052;
+    for(int cycle=0;cycle<3;++cycle) {
+        HudArtwork art(nullptr);
+        std::vector<std::vector<unsigned>> reference(ItemArt::Count);
+        for(int pass=0;pass<8;++pass) {
+            std::vector<std::vector<unsigned>> scratch(32,std::vector<unsigned>(side*side,0xff223344u+pass));
+            for(int item=ItemArt::Shaft;item<ItemArt::Count;++item) {
+                const int size=pass%2?35:52;
+                std::fill_n(pixels,side*side,background);
+                art.DrawItem(dc,item,4,4,size);
+                GdiFlush();
+                assert(std::any_of(pixels,pixels+side*side,[=](unsigned p){return (p&0xffffff)!=background;}));
+                if(!pass) reference[item].assign(pixels,pixels+side*side);
+                else if(pass%2==0) assert(std::equal(reference[item].begin(),reference[item].end(),pixels));
+            }
+        }
+    }
+    SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
+    std::cout<<"PASS: repeated HUD icon rendering and cache lifetime"<<std::endl;
+}
+
 int main(int argc,char** argv) {
+    CheckPickupIcons();
     using namespace StartScreen;
     for(bool manual:{false,true}) for(bool rest:{false,true}) {
         Menu slots;slots.setSlots(manual,rest);
