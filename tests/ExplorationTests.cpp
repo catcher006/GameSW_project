@@ -2129,6 +2129,60 @@ struct WorldExplorationTests
         std::cout<<"PASS: ground-floor links and cutaway visibility for "<<checked<<" models\n";
     }
 
+    static void CheckStorageDay()
+    {
+        using namespace ItemArt;
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        world->StartAtHome();world->DismissDialogue();
+        const int home=world->PlayerHome();
+        auto& stock=world->m_Resources;
+        stock.fill(0);
+        stock[Water]=stock[Ration]=12;
+        stock[Fish]=3;
+        world->m_Age.Add(Fish,1,.65f);world->m_Age.Add(Fish,2,0.f);
+        world->OpenStorage();
+        world->TransferStorage(false,Fish,false);
+        world->TransferStorage(false,Fish,false);
+        world->TransferStorage(false,Water,true);
+        world->TransferStorage(false,Ration,true);
+        assert(world->Shelf(true).total==26);
+        world->DismissDialogue();
+        int meals=0,drinks=0;
+        auto take=[&](int item) {
+            world->OpenStorage(item);
+            world->TransferStorage(true,item,false);
+            assert(world->m_Resources[item]==1);
+            world->ShowResources();
+            const auto& rows=world->BagItems();
+            auto found=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return r.item==item;});
+            assert(found!=rows.end() && found-rows.begin()<4);
+            world->UseBagSlot(int(found-rows.begin()));
+            assert(!world->m_Resources[item]);
+            world->DismissDialogue();
+        };
+        const auto file=SaveFixturePath();
+        for(int frame=1;frame<=7200;++frame) {
+            world->Update(.25f);
+            assert(!world->IsIncapacitated() && world->PlayerHome()==home);
+            if(world->m_Thirst<55.f) {take(Water);++drinks;}
+            if(world->m_Satiety<55.f) {take(Ration);++meals;}
+            if(frame==3600) {
+                assert(world->m_PlayerLockers.at(home)[Fish]==1 && world->m_Resources[Fish]==1);
+                assert(world->SaveGame(file,true));
+                world.reset();
+                world=PrototypeWorld::LoadGame(file,nullptr,1280,720);
+                DeleteFileW(file.c_str());
+                assert(world && world->WorldSeconds()==900.f);
+            }
+        }
+        world->OpenStorage(Fish);
+        assert(world->WorldSeconds()==1800.f && !world->m_Resources[Fish]);
+        assert(world->m_PlayerLockers.at(home)[Fish]==1 && world->Shelf(true).total==25-meals-drinks);
+        world->TransferStorage(true,Fish,true);
+        assert(world->m_Resources[Fish]==1 && world->m_Age[Fish]>.8f);
+        std::cout<<"PASS: 1800 simulated seconds with storage, meals "<<meals<<", drinks "<<drinks<<", spoilage and midpoint reload\n";
+    }
+
     static void CheckStorage()
     {
         using W=PrototypeWorld;
@@ -5856,6 +5910,9 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--interior-links")==0) {
         WorldExplorationTests::CheckInteriorLinks();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--storage-day")==0) {
+        WorldExplorationTests::CheckStorageDay();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--storage")==0) {
         WorldExplorationTests::CheckStorage();return 0;
     }
@@ -5996,7 +6053,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);
