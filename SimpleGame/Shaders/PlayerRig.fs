@@ -17,7 +17,7 @@ vec3 fabric(vec3 base) {
     // Paired colourways per occupation. The resident ID fixes the variant
     // across movement, saves and changes to the player's own outfit.
     bool resident=clothes.x>=4 && clothes.x<10;
-    if(h>1.56 && x<.11) {
+    if(h>1.56 && x<.11 && !(poseMode==3 && texCoord.x< -1.)) {
         // Hair follows the skinned head through the bind-space coordinates.
         // The hairline falls behind the ears and clears the brow and face.
         float hairline=1.739-.125*smoothstep(-.045,.11,bindPoint.y)
@@ -52,6 +52,15 @@ vec3 fabric(vec3 base) {
         base=vec3(.20,.23,.25)*(.73+.48*base);
     const vec3 palette[6]=vec3[6](vec3(.32,.40,.20),vec3(.47,.36,.19),
         vec3(.58,.325,.20),vec3(.44,.24,.33),vec3(.18,.315,.46),vec3(.15,.38,.36));
+    if(poseMode==3 && texCoord.x< -1.) {
+        vec3 wool=resident?palette[clothes.x-4]:(coat?vec3(.66,.255,.115):vec3(.09,.315,.345));
+        if(texCoord.x< -4.5) return vec3(.78,.64,.34);
+        if(texCoord.x< -3.5) return wool*.42;
+        if(texCoord.x< -2.5) return wool*.74;
+        if(x<.009 && bindPoint.y<0.) return wool*.35;
+        if(!coat && abs(h-1.33)<.022) return vec3(.87,.86,.53);
+        return wool*(.97+.03*sin(170.*h+20.*x));
+    }
     if((coat || work) && (arm?x<.675:h>(coat?.896:.954) && h<1.54)) {
         vec3 cloth=coat?vec3(.66,.255,.115):vec3(.09,.315,.345);
         if(resident) cloth=palette[clothes.x-4];

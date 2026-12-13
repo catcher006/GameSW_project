@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Renderer.h"
 #include "PlayerAnimation.h"
+#include "TailoredClothing.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -155,6 +156,8 @@ bool Renderer::LoadPlayerModel()
                 indices.push_back(out);
             }
         }
+        if(piece<2)
+            TailoredClothing::Append(vertices,indices,rig.bodyLimit,piece==0);
         return unsigned(indices.size());
     };
     rig.jacketEnd=clothing(0);

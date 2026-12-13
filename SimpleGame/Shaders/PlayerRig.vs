@@ -43,7 +43,7 @@ void main() {
                 fitted.z-=.009*bill;
             }
         }
-        if(poseMode==3 || poseMode==4) {
+        if((poseMode==3 && uv.x> -1.) || poseMode==4) {
             float h=position.z,x=abs(position.x);
             bool sleeve=x>.225 && h>1.30;
             float thickness;

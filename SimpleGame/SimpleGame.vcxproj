@@ -193,6 +193,7 @@
     <ClInclude Include="UrbanPlanning.h" />
     <ClInclude Include="SceneGraph.h" />
     <ClInclude Include="PlayerAnimation.h" />
+    <ClInclude Include="TailoredClothing.h" />
     <ClInclude Include="Backpack.h" />
     <ClInclude Include="PlayerWeapons.h" />
     <ClInclude Include="GameInput.h" />
