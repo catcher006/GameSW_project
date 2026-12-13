@@ -228,6 +228,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->SetWorldLight(DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather));
     const auto setupDone=profile?Clock::now():started;
     if(m_Renderer->HasPhotoAssets()) {
+        if(!m_BackgroundWidth && !indoors)
+            PrefetchBuildingModels(int(floorf(m_CameraX)),int(floorf(m_CameraY)),VisibleTileRadius());
         PrepareWorldBackground();
         m_Renderer->SetLandLighting(m_BackgroundPilotEnabled && m_GroundLightingEnabled);
     }

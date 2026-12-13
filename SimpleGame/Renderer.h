@@ -80,7 +80,7 @@ public:
         m_TerrainHalfWidth=WorldContent::kTileHalfWidthPixels*ratio;
         m_TerrainGroundOffset=WorldContent::kCameraGroundOffsetPixels;
     }
-    void WarmSceneAssets();
+    void WarmSceneAssets(bool home=false);
     void UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY,Background::RenderMesh* previous=nullptr);
     void StageWorldBackground(Background::RenderMesh mesh);
     void AdvanceWorldBackgroundUpload();
@@ -300,6 +300,7 @@ private:
     bool m_GroundReflectionReady=false;
     bool m_LandLighting=false;
     float m_LandLightBounds[4]={0,0,1,1};
+    void PrepareTerrainRenderer();
     std::unique_ptr<Background::BackgroundRenderer> m_WorldBackground;
     void UpdateLandLightBounds(float originX,float originY);
 	float m_ObjectPivotX = 0.f;

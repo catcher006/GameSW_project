@@ -18,6 +18,7 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include "Dependencies/GLFW/include/GLFW/glfw3native.h"
 #include "PrototypeWorld.h"
+#include "BuildingInterior.h"
 #include "MonitoringLaunch.h"
 #include "GameLayout.h"
 #include "ScreenScale.h"
@@ -427,6 +428,14 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
     glfwShowWindow(window);
     g_Audio.focus(glfwGetWindowAttrib(window,GLFW_FOCUSED)==GLFW_TRUE);
     SizeStartPanel(window,0,0);
+    // Home placement needs this large mesh and its collision layout even on
+    // load. Both caches use call_once. The title remains responsive during I/O.
+    std::future<void> home;
+    try {
+        home=std::async(std::launch::async,[] { BuildingInterior::Get(0); });
+    } catch(const std::system_error&) {
+        // The ordinary world loader can still populate the cache.
+    }
     for(;;) {
         while(!glfwWindowShouldClose(window) && startMenu.choice==Choice::Waiting) glfwWaitEvents();
         if(glfwWindowShouldClose(window) || startMenu.choice==Choice::Exit) return false;
@@ -442,7 +451,7 @@ bool ChooseWorld(GLFWwindow* window,bool useSeed,uint32_t seed)
             world->StartAtHome();
             return world;
         });
-        g_Renderer->WarmSceneAssets();
+        g_Renderer->WarmSceneAssets(!resume);
         while(pending.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) {
             glfwWaitEventsTimeout(.05);
             if(glfwWindowShouldClose(window)) return false;

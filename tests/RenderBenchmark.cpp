@@ -2098,7 +2098,8 @@ struct WorldExplorationTests {
                         <<" cached "<<world.m_BackgroundWidth<<" "<<world.m_BackgroundHeight
                         <<" offset "<<world.m_CameraX-world.m_BackgroundCenterX<<" "<<world.m_CameraY-world.m_BackgroundCenterY
                         <<" setup "<<stages.setupMs<<" ground "<<stages.groundMs<<" background "
-                        <<stages.backgroundDrawMs<<" actors "<<stages.actorsMs<<" post "<<stages.frameEndMs
+                        <<stages.backgroundDrawMs<<" actors "<<stages.actorsMs<<" meshes "<<renderer.ModelStats().meshMs
+                        <<" post "<<stages.frameEndMs
                         <<" wait "<<(glfwGetTime()-submitted)*1000.<<std::endl;
                 const auto pos=world.GetFrameProfilePositions();
                 std::cout<<"SCENE "<<stage<<" "<<model<<" "<<(glfwGetTime()-start)*1000.
@@ -4405,11 +4406,18 @@ int main(int argc, char** argv) {
         return 0;
     }
     const bool closeDoorway=argc>=2 && std::strcmp(argv[1],"world-interior-close")==0;
-    const bool profileInterior=argc==2 && std::strcmp(argv[1],"profile-interior")==0;
+    const bool warmHome=argc==2 && std::strcmp(argv[1],"profile-home-ready")==0;
+    const bool profileInterior=warmHome || (argc==2 && std::strcmp(argv[1],"profile-interior")==0);
     if(profileInterior || closeDoorway || (argc>=2 && std::strcmp(argv[1],"world-interior")==0)) {
         assert(argc<=4);
         if(argc==4 && !RendererAssetTests::LoadHouseCandidate(argv[3])) return 3;
         PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+        if(warmHome) {
+            const double begin=glfwGetTime();
+            renderer.WarmSceneAssets(true);
+            glFinish();
+            std::cout<<"HOME prepare_ms "<<(glfwGetTime()-begin)*1000.<<std::endl;
+        }
         WorldExplorationTests::CheckInteriorFrame(world,renderer,argc>=3?argv[2]:nullptr,
             closeDoorway?WorldContent::kClosestZoomLevel:WorldContent::kStreetZoomLevel,profileInterior);
         return 0;

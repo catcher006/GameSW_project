@@ -738,21 +738,28 @@ void Renderer::Resize(int width,int height)
     glBindTexture(GL_TEXTURE_2D,0);
     glViewport(0,0,width,height);
 }
-void Renderer::WarmSceneAssets() {
+void Renderer::WarmSceneAssets(bool home) {
     // GL calls stay on the context thread while terrain or the saved world is decoded.
-    if(!HasPhotoAssets() || m_LivingOpaqueProgram.id) return;
-    GLint vao=0,program=0,buffer=0,unit=0;
+    if(!HasPhotoAssets()) return;
+    // Allocate terrain shaders and render targets while the CPU constructs the world.
+    PrepareTerrainRenderer();
+    if(m_LivingOpaqueProgram.id && (!home || m_LivingGpu[0].vao)) return;
+    GLint vao=0,program=0,buffer=0,unit=0,uniformBuffer=0;
+    glGetIntegerv(GL_UNIFORM_BUFFER_BINDING,&uniformBuffer);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);
     glGetIntegerv(GL_CURRENT_PROGRAM,&program);
     glGetIntegerv(GL_ACTIVE_TEXTURE,&unit);
     PrepareLivingModel(ModularBuildings::ModelCount+ItemArt::Water,SupplyMesh::asset(ItemArt::Water));
+    if(home) {
+        if(const auto* model=ModularBuildings::Get(0)) PrepareLivingModel(0,*model);
+    }
+    glBindBuffer(GL_UNIFORM_BUFFER,uniformBuffer);
     glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,buffer);
     glUseProgram(program);glActiveTexture(unit);
 }
 
-void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY,Background::RenderMesh* previous) {
-    FlushBatch();
+void Renderer::PrepareTerrainRenderer() {
     if(!m_WorldBackground) {
         Background::RendererConfig config;
         if(GetFileAttributesW(L"Shaders/Background.vs")==INVALID_FILE_ATTRIBUTES) {
@@ -761,9 +768,15 @@ void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,f
             const std::wstring path(module);
             config.assetRoot=path.substr(0,path.find_last_of(L"\\\\/"));
         }
-        m_WorldBackground.reset(new Background::BackgroundRenderer());
-        m_WorldBackground->Initialize(m_WindowSizeX,m_WindowSizeY,config);
+        auto terrain=std::make_unique<Background::BackgroundRenderer>();
+        terrain->Initialize(m_WindowSizeX,m_WindowSizeY,config);
+        m_WorldBackground=std::move(terrain);
     }
+}
+
+void Renderer::UploadWorldBackground(Background::RenderMesh mesh,float originX,float originY,Background::RenderMesh* previous) {
+    FlushBatch();
+    PrepareTerrainRenderer();
     m_WorldBackground->SetMesh(std::move(mesh),previous);
     UpdateLandLightBounds(originX,originY);
 }
@@ -1369,22 +1382,25 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
         const auto width=bitmap.GetWidth(),height=bitmap.GetHeight();
         if(bitmap.GetLastStatus()!=Gdiplus::Ok || !width || !height || width>8192 || height>8192)
             throw std::runtime_error("Model-specific building texture missing or invalid: "+path);
-        std::vector<unsigned char> pixels(size_t(width)*height*4);
+        // GDI+ exposes 32bpp ARGB as little-endian BGRA. Upload that layout
+        // directly. Only non-contiguous scanlines need a temporary copy.
+        std::vector<unsigned char> packed;
         Gdiplus::BitmapData data={};Gdiplus::Rect rect(0,0,INT(width),INT(height));
         if(bitmap.LockBits(&rect,Gdiplus::ImageLockModeRead,PixelFormat32bppARGB,&data)!=Gdiplus::Ok)
             throw std::runtime_error("Model-specific building texture decode failed: "+path);
-        for(UINT y=0;y<height;++y) {
-            const auto* source=static_cast<const unsigned char*>(data.Scan0)+ptrdiff_t(y)*data.Stride;
-            auto* destination=pixels.data()+size_t(y)*width*4;
-            for(UINT x=0;x<width;++x) {
-                destination[x*4]=source[x*4+2];destination[x*4+1]=source[x*4+1];
-                destination[x*4+2]=source[x*4];destination[x*4+3]=source[x*4+3];
-            }
+        const size_t rowBytes=size_t(width)*4;
+        const void* pixels=data.Scan0;
+        if(data.Stride!=INT(rowBytes)) {
+            packed.resize(rowBytes*height);
+            for(UINT y=0;y<height;++y)
+                std::memcpy(packed.data()+size_t(y)*rowBytes,
+                    static_cast<const unsigned char*>(data.Scan0)+ptrdiff_t(y)*data.Stride,rowBytes);
+            pixels=packed.data();
         }
-        bitmap.UnlockBits(&data);
         glActiveTexture(GL_TEXTURE0+kModelBaseColorTextureUnit);
         glGenTextures(1,&gpu.basecolor);glBindTexture(GL_TEXTURE_2D,gpu.basecolor);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8_ALPHA8,GLsizei(width),GLsizei(height),0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8_ALPHA8,GLsizei(width),GLsizei(height),0,GL_BGRA,GL_UNSIGNED_BYTE,pixels);
+        bitmap.UnlockBits(&data);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
