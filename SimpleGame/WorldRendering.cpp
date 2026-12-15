@@ -209,7 +209,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         const float dt=(m_WorldSeconds-m_BlendStart)/.24f;
         if(dt>=0.f && dt<1.f) {
             const float t=dt*dt*(3.f-2.f*dt);
-            if(m_Interior.model<0) {m_CameraX=m_PlayerX;m_CameraY=m_PlayerY;}
+            if(m_Interior.model<0 && !Riding()) {m_CameraX=m_PlayerX;m_CameraY=m_PlayerY;}
             m_CameraX=m_FromX+(m_CameraX-m_FromX)*t;
             m_CameraY=m_FromY+(m_CameraY-m_FromY)*t;
             m_Renderer->BlendViewZoom(m_FromZoom,t);

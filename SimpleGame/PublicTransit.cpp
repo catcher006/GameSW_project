@@ -307,6 +307,7 @@ void PrototypeWorld::DepartTransit()
     car.passenger=PlayerPassenger;
     car.destination={{int(std::lround(target.x)),int(std::lround(target.y))}};
     car.stopping=false;
+    BeginCameraBlend();
     m_Destination=target;m_Riding=i;m_MapDirty=true;
     m_PlayerX=car.X();m_PlayerY=car.Y();m_PlayerVelocity={};
     DismissDialogue();
@@ -557,6 +558,7 @@ void PrototypeWorld::ReleaseCar(int index,bool arrived)
         if(CanWalk(tx,ty)) {x=tx;y=ty;break;}
     }
     if(passenger==PlayerPassenger) {
+        BeginCameraBlend();
         m_Riding=-1;m_PlayerX=x;m_PlayerY=y;m_PlayerVelocity={};
         SetDialogue(arrived?L"도착했습니다. 입구까지 지도 안내를 따라가세요.":L"정차했습니다. 공공차에서 내렸습니다.");
     } else if(passenger>=0) {

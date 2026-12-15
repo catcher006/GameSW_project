@@ -1121,10 +1121,7 @@ void PrototypeWorld::Update(float deltaTime)
         actualDistance=std::hypot(m_PlayerX-oldX,m_PlayerY-oldY);
     }
     m_PlayerMoving=actualDistance>.0001f;
-    if(m_Renderer && (oldSite!=HomeAddress(m_Interior) || oldFloor!=m_PlayerFloor)) {
-        m_BlendStart=m_WorldSeconds;m_FromX=m_CameraX;m_FromY=m_CameraY;
-        m_FromZoom=m_Renderer->ViewZoom();
-    }
+    if(oldSite!=HomeAddress(m_Interior) || oldFloor!=m_PlayerFloor) BeginCameraBlend();
     if(hasMovementInput || m_PlayerMoving) {m_Sleeping=false;m_WakeAt=0.f;}
     if(!incapacitated) {
         const auto calendar=DayLighting::CalendarAt(m_WorldSeconds);
@@ -3778,6 +3775,13 @@ void PrototypeWorld::DrawLevelObject(int kind, int index, float elapsedSeconds)
     m_Renderer->DrawSupply(art,sx,sy,z,id);
     m_Renderer->TagLoot(id,art,std::hypot(actor->GetWorldX()-m_PlayerX,actor->GetWorldY()-m_PlayerY),
         sx,sy+WorldContent::ProjectedHeight(z+.24f));
+}
+
+void PrototypeWorld::BeginCameraBlend()
+{
+    if(!m_Renderer) return;
+    m_BlendStart=m_WorldSeconds;m_FromX=m_CameraX;m_FromY=m_CameraY;
+    m_FromZoom=m_Renderer->ViewZoom();
 }
 
 float PrototypeWorld::Noise(int x, int y, int salt) const

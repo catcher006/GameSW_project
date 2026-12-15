@@ -1251,6 +1251,7 @@ private:
 	void FrameInterior();
     void SetSiteLife(int address);
     std::vector<int> m_Occupied;
+    void BeginCameraBlend();
     float m_BlendStart=-1.f,m_FromX=0,m_FromY=0,m_FromZoom=1;
     int m_FramedModel=-1,m_FramedFloor=-1,m_FramedFacing=0;
     float m_FrameX=0,m_FrameY=0,m_FrameWidth=0,m_FrameHeight=0,m_FrameRise=0;

@@ -57,8 +57,16 @@ void main()
 	if(u_Pointer.x>=0) {
         uint id=texelFetch(u_Targets,u_Pointer.xy,0).r;
         bool inReach=(id&32768u)!=0u || (id==32767u && u_Pointer.z!=0);
-        if(inReach && texelFetch(u_Targets,ivec2(gl_FragCoord.xy),0).r==id)
-            displayColor=mix(displayColor,vec3(.70,.98,.89),.19);
+        ivec2 here=ivec2(gl_FragCoord.xy);
+        if(inReach && texelFetch(u_Targets,here,0).r==id) {
+            // Highlight only the visible inner silhouette. Never enlarge the hit area.
+            ivec2 hi=textureSize(u_Targets,0)-ivec2(1);
+            bool edge=texelFetch(u_Targets,max(here-ivec2(2,0),ivec2(0)),0).r!=id ||
+                texelFetch(u_Targets,min(here+ivec2(2,0),hi),0).r!=id ||
+                texelFetch(u_Targets,max(here-ivec2(0,2),ivec2(0)),0).r!=id ||
+                texelFetch(u_Targets,min(here+ivec2(0,2),hi),0).r!=id;
+            displayColor=mix(displayColor,vec3(.56,1.,.84),edge?.68:.14);
+        }
     }
     float scale2=dot(u_Beam.zw,u_Beam.zw);
     if(scale2>0.) {
