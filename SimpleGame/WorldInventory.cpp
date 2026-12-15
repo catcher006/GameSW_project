@@ -514,7 +514,7 @@ void PrototypeWorld::TryHouseholdItem(int item)
         --m_Resources[item];
         m_Satiety=fminf(100.f,m_Satiety+(item==Soup?45.f:item==Bread?32.f:9.f));
         if(item==Soup) m_Thirst=fminf(100.f,m_Thirst+20.f);
-        Gesture(7);
+        Gesture(item==Soup?7:14);
         SetDialogue(std::wstring(L"[식사] ")+Name(item));
         break;
     default:
@@ -872,7 +872,7 @@ void PrototypeWorld::UseLootSupply(int item)
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         break;
     case ItemArt::Ration:
-        Gesture(7);
+        Gesture(14);
         m_Stamina=fminf(100.f,m_Stamina+38.f);
         m_Satiety=fminf(100.f,m_Satiety+24.f);
         break;
@@ -944,6 +944,7 @@ void PrototypeWorld::UseBagSlot(int slot)
     case ItemArt::MedicalSupplies:
         if(m_Bleeding) {
             --m_Resources[i];
+            Gesture(5);
             m_Bleeding=false;m_Wrapped=true;
             SetDialogue("[지혈] 의료 소모품 1개를 사용했습니다. 실내에서 쉬면 상처가 회복됩니다.");
             m_FeedbackItem=i;
@@ -953,6 +954,7 @@ void PrototypeWorld::UseBagSlot(int slot)
         // Fall through to basic treatment.
     case ItemArt::Herb:
         if(m_Health>=100.f) {SetDialogue("체력이 충분합니다.");return;}
+        Gesture(5);
         --m_Resources[i];m_Health=fminf(100.f,m_Health+(i==ItemArt::Herb?10.f:25.f));
         SetDialogue("[치료] "+std::string(kResourceNames[i])+" 1개를 사용했습니다.");m_FeedbackItem=i;return;
     case ItemArt::RawWater:
