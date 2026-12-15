@@ -135,7 +135,7 @@ static void Panel(HDC dc,int w,const POINT* hit=nullptr) {
         if(button(2,{w/2+3,54,w-26,92},simple?L"간편 조작  ·  켜짐":L"기존 단축키  ·  켜짐"))return;
         if(button(1,{26,96,w-26,134},L"화면 정보 크기   "+std::to_wstring(scale)+L"%"))return;
         if(simple && dc) {
-            const wchar_t* tips[]={L"W A S D     이동",L"E     줍기 · 문 열기 · 대화 · 수면",L"Q     자세히 조사",L"Tab  또는  우클릭     행동 선택",L"B     배낭 열기  ·  물품 우클릭으로 관리",L"M     지도 열기 · 닫기"};
+            const wchar_t* tips[]={L"W A S D     이동",L"E     줍기 · 문 열기 · 대화 · 수면",L"Q     자세히 조사",L"Tab 행동 · 우클릭 전투 · 좌클릭 공격",L"B     배낭 열기  ·  물품 우클릭으로 관리",L"M     지도 열기 · 닫기"};
             for(int i=0;i<6;++i) HudLabel(dc,{40,142+i*40,w-26,180+i*40},tips[i],i==1?mint:muted,g_TitleFont);
         }
         const wchar_t* names[]={L"조사",L"상호작용",L"수집",L"배낭",L"지도",L"생존 기록"};

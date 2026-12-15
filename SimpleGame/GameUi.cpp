@@ -145,9 +145,10 @@ constexpr Shortcut kResidentActions[] = {
     {L"주민 응급 처치", GLFW_KEY_I, GLFW_MOD_CONTROL},
     {L"부탁 수락 · 전달", GLFW_KEY_I, GLFW_MOD_SHIFT}, {L"사과하기", GLFW_KEY_I, GLFW_MOD_ALT},
 };
+constexpr int chooseGun=-3,reloadMagazine=-4;
 constexpr Shortcut kCombatActions[] = {
-    {L"근접 공격", GLFW_KEY_Z}, {L"사격", GLFW_KEY_X},
-    {L"방어", GLFW_KEY_LEFT_CONTROL}, {L"재장전", GLFW_KEY_C},
+    {L"권총 선택", chooseGun},
+    {L"방어", GLFW_KEY_LEFT_CONTROL}, {L"재장전", reloadMagazine},
 };
 constexpr Shortcut kRecordActions[] = {
     {L"지도", GLFW_KEY_M, GLFW_MOD_CONTROL}, {L"장소 기록", GLFW_KEY_J}, {L"현재 위치", GLFW_KEY_H}, {L"추모 기록", GLFW_KEY_H, GLFW_MOD_SHIFT},
@@ -331,7 +332,7 @@ GameLayout::Rect DialogueBounds(const GameLayout::Layout& layout)
     DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&text,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX|DT_CALCRECT);
     SelectObject(dc,previous);
     ReleaseDC(g_DialogueWindow,dc);
-    const bool gear=g_World->FeedbackItem()==ItemArt::Knife || g_World->FeedbackItem()==ItemArt::Pistol;
+    const bool gear=g_World->FeedbackItem()==ItemArt::Pistol;
     const int desired=int(std::ceil(layout.scale*((std::max)(icon?52:28,int(text.bottom)+(gear?22:0))+26)));
     const int height=(std::min)(desired,panel.height);
     panel.y+=panel.height-height;
@@ -1041,7 +1042,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             if(g_World && g_World->FeedbackItem()>=0) {
                 g_Artwork->DrawItem(dc,g_World->FeedbackItem(),area.left,area.top,52);
                 area.left+=62;
-                if(g_World->FeedbackItem()==ItemArt::Knife || g_World->FeedbackItem()==ItemArt::Pistol) {
+                if(g_World->FeedbackItem()==ItemArt::Pistol) {
                     SelectObject(dc,g_LabelFont);
                     SetTextColor(dc,RGB(164,249,222));
                     RECT label=area; label.bottom=label.top+21;
@@ -1128,7 +1129,8 @@ void UpdateHudWindows()
 	if(values!=g_StatusValues) {g_StatusValues=values;InvalidateRect(g_StatusWindow,nullptr,FALSE);}
 	const auto& equipment=g_World->GetEquipmentText();
     static const std::wstring noAction;
-    const auto action=!g_World->Riding() && g_Renderer && g_Renderer->NearLootItem()>=0?noAction:ControlHint(g_World->RenderedPrompt());
+    const auto action=g_World->InCombat()?std::wstring(L"우클릭 전투 해제"):
+        !g_World->Riding() && g_Renderer && g_Renderer->NearLootItem()>=0?noAction:ControlHint(g_World->RenderedPrompt());
     if(equipment!=g_EquipmentText || action!=g_NearbyAction) {
         const int previous=EquipmentHeight(g_UiScale);
         g_EquipmentText=equipment;
@@ -1370,16 +1372,19 @@ void RunGameShortcut(int key, int mods)
 
 	if (key == GLFW_KEY_F) { if(mods & GLFW_MOD_SHIFT) g_World->EatCrop(); else g_World->CollectFocusedLoot(); }
 
-	if (key == GLFW_KEY_Z) g_World->MeleeAttack();
-
-	if (key == GLFW_KEY_X) g_World->RangedAttack();
-
-	if (key == GLFW_KEY_C) g_World->Reload();
+    if(key==chooseGun) g_World->SelectCombat();
+    if(key==reloadMagazine) g_World->Reload();
 }
 }
 
-void KeyInput(GLFWwindow*, int key, int, int action, int mods)
+void KeyInput(GLFWwindow* window, int key, int, int action, int mods)
 {
+    if(g_World && g_World->InCombat() && action==GLFW_PRESS &&
+       key!=GLFW_KEY_W && key!=GLFW_KEY_A && key!=GLFW_KEY_S && key!=GLFW_KEY_D &&
+       key!=GLFW_KEY_LEFT_SHIFT && key!=GLFW_KEY_RIGHT_SHIFT) {
+        g_World->EndCombat();
+        if(key==GLFW_KEY_ESCAPE) return;
+    }
     if(action!=GLFW_PRESS) return;
     if(Session::paused()) {Session::Key(key);return;}
     if(g_World && (g_World->TransitOpen() || g_World->Riding())) {RunGameShortcut(key,mods);return;}
@@ -1458,12 +1463,18 @@ bool WorldPointer(GLFWwindow* window,double& u,double& v)
 void MouseInput(GLFWwindow* window, int button, int action, int mods)
 {
     if(Session::paused() || action!=GLFW_RELEASE || !g_World || g_World->Riding() || g_World->TransitOpen()) return;
-    if(button==GLFW_MOUSE_BUTTON_RIGHT) {SetActionMenu(!g_ActionMenuOpen);return;}
-    if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
-    if(g_ActionMenuOpen) SetActionMenu(false);
     double u,v;
-    if(WorldPointer(window,u,v))
-        g_World->InteractAt(float((u-.5)*g_Renderer->ViewWidth()),float((.5-v)*g_Renderer->ViewHeight()),(mods & GLFW_MOD_ALT)!=0);
+    if(!glfwGetWindowAttrib(window,GLFW_FOCUSED) || !WorldPointer(window,u,v)) return;
+    if(g_ActionMenuOpen) {SetActionMenu(false);return;}
+    if(button==GLFW_MOUSE_BUTTON_RIGHT) {
+        if(g_World->InCombat()) g_World->EndCombat();
+        else if(!g_World->SelectCombat()) SetActionMenu(true);
+        return;
+    }
+    if(button!=GLFW_MOUSE_BUTTON_LEFT) return;
+    const float x=float((u-.5)*g_Renderer->ViewWidth()),y=float((.5-v)*g_Renderer->ViewHeight());
+    if(g_World->InCombat()) g_World->PointCombat(x,y,true);
+    else g_World->InteractAt(x,y,(mods & GLFW_MOD_ALT)!=0);
 }
 
 Startup Initialize(GLFWwindow* window,Renderer& renderer,bool showTitle,bool audioEnabled,

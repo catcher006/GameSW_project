@@ -321,7 +321,14 @@ int main(int argc, char** argv)
 		if(measureBackground) renderer->SetBackgroundGpuQueries(&backgroundGpuQueries[gpuWrite*2]);
 		if(captureStages) renderer->SetSubmissionProfile(&stages.submission);
 		double u=-1,v=-1;
-        GameUi::WorldPointer(window,u,v);
+        const bool overWorld=GameUi::WorldPointer(window,u,v);
+        auto& playerWorld=GameUi::World();
+        if(playerWorld.InCombat()) {
+            if(!glfwGetWindowAttrib(window,GLFW_FOCUSED) || playerWorld.Riding() ||
+               playerWorld.MapOpen() || playerWorld.BagOpen()) playerWorld.EndCombat();
+            else if(!overWorld) playerWorld.CancelAim();
+            else playerWorld.PointCombat(float((u-.5)*renderer->ViewWidth()),float((.5-v)*renderer->ViewHeight()),false);
+        }
         renderer->SetPointer(u,v);
         GameUi::World().Render(static_cast<float>(now),captureStages?&stages.world:nullptr);
 		if(measureBackground) renderer->SetBackgroundGpuQueries(nullptr);
