@@ -342,7 +342,7 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
     if(vehicle>=0) {
         const auto& car=m_Cars[vehicle];
         if(focus) *focus={car.X(),car.Y(),14.f};
-        return car.fuel<4.f?L"E 공공차 탑승 · 주유 필요":L"E 공공 자율주행차 탑승";
+        return car.rangeMetres<4.f?L"E 공공차 탑승 · 에너지 셀 필요":L"E 공공 자율주행차 탑승";
     }
     if(BackpackWithinReach()) {
         if(focus) *focus={m_BackpackGround.x,m_BackpackGround.y,10.f};

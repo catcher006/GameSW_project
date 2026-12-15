@@ -31,9 +31,9 @@ SupplySet RoomStock(int type) {
     static constexpr SupplySet stock[]={
         {{Ration,CleanCloth,Jacket,Pot,EmptyBottle,Battery}}, // DetachedResidence
         {{Fiber,Thread,Needle,Boots,Flashlight,Carrot}}, // SharedResidence
-        {{Ration,Water,Battery,Flashlight,CleanCloth,Pot}}, // DailySupplyShop
+        {{Ration,Water,Battery,Flashlight,CleanCloth,Cell}}, // DailySupplyShop
         {{Crop,Potato,Carrot,Water,Grain,Pot}}, // TradeMarket
-        {{Wood,BuildingMaterial,Scrap,Ration,Fiber,Water}}, // CommonStorage
+        {{Wood,BuildingMaterial,Scrap,Ration,Fiber,Cell}}, // CommonStorage
         {{Medkit,Herb,Bandage,CleanCloth,Needle,Water}}, // HealthCenter
         {{Electronics,Record,Fiber,Cell,Water,Ration}}, // EducationArchive
         {{Herb,Grain,Potato,Carrot,Fiber,RawWater}}, // CropProduction
@@ -287,6 +287,12 @@ void PrototypeWorld::BuildRoom(const InteriorTarget& room,int floorId,int key,bo
         const auto rule=ResourceFor(type);
         const bool harvest=floorId==0 && rule.item>=0 && rule.stock>0;
         auto stock=RoomStock(type);
+        // Prioritize a visible charging cell without renumbering saved cabinet slots.
+        if(T(type)==T::TransitTerminal || T(type)==T::DailySupplyShop ||
+           T(type)==T::CommonStorage || T(type)==T::IntegratedPowerFacility) {
+            auto cell=std::find(stock.begin(),stock.end(),ItemArt::Cell);
+            if(cell!=stock.end()) std::iter_swap(stock.begin(),cell);
+        }
         // Vacant households need not all have the same first pantry item.
         if(home) std::swap(stock[0],stock[draw(unsigned(stock.size()))]);
         // Keep a signature find and shuffle the other distinct products.

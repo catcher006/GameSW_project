@@ -65,18 +65,18 @@ template<class Archive> bool PrototypeWorld::ArchiveTransit(Archive& a)
     for(int i=0;i<count;++i) {
         auto& c=m_Cars[i];
         int steps=int(c.route.size());
-        a(c.tile[0],c.tile[1],c.direction[0],c.direction[1],c.fuel,c.passenger,
+        a(c.tile[0],c.tile[1],c.direction[0],c.direction[1],c.rangeMetres,c.passenger,
           c.destination[0],c.destination[1],c.progress,c.stopping,steps);
-        if(!a.good() || !validRoad(c.tile) || !(c.fuel>=0 && c.fuel<=TankRange) ||
-           !(c.progress>=0 && c.progress<1.f) || steps<0 || steps>int(TankRange/4) ||
-           c.passenger<PlayerPassenger || c.passenger>=int(m_Residents.size()) ||
+        if(!a.good() || !validRoad(c.tile) || !(c.rangeMetres>=0 && c.rangeMetres<=MaxChargeRange) ||
+           !(c.progress>=0 && c.progress<1.f) || steps<0 || steps>int(MaxChargeRange/4) ||
+           c.passenger<RelocatingCar || c.passenger>=int(m_Residents.size()) ||
            (c.passenger==EmptyCar)!=(steps==0) || (!steps && c.progress!=0.f) ||
            c.direction[0]< -1 || c.direction[0]>1 || c.direction[1]< -1 || c.direction[1]>1 ||
            abs(c.direction[0])+abs(c.direction[1])!=1) return false;
         if(!steps) continue;
         if(c.destination[0]<-kWorldExtent || c.destination[0]>kWorldExtent ||
            c.destination[1]<-kWorldExtent || c.destination[1]>kWorldExtent ||
-           4.f*(steps-c.progress)>c.fuel+.1f) return false;
+           4.f*(steps-c.progress)>c.rangeMetres+.1f) return false;
         if(a.reading()) c.route.resize(steps);
         auto prev=c.tile;
         for(auto it=c.route.rbegin();it!=c.route.rend();++it) {
@@ -92,7 +92,7 @@ template<class Archive> bool PrototypeWorld::ArchiveTransit(Archive& a)
             if(Riding() || m_Interior.model>=0 || std::hypot(m_PlayerX-c.X(),m_PlayerY-c.Y())>.01f) return false;
             m_Riding=i;
             m_Destination={float(c.destination[0]),float(c.destination[1]),0,L"입력한 목적지",L"",Landmark};
-        } else {
+        } else if(c.passenger>=0) {
             auto& n=m_Residents[c.passenger];
             if(n.car>=0 || !n.IsAutonomous() || n.interior.model>=0 ||
                std::hypot(n.worldX-c.X(),n.worldY-c.Y())>.01f) return false;

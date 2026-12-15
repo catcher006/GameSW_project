@@ -419,9 +419,9 @@ void TransitPanel(HDC dc,int width,const POINT* hit)
         label({85,379,split-76,411},pages,muted,g_LabelFont,DT_CENTER);
     }
     label({x,102,width-115,131},L"주행 가능  "+std::to_wstring(g_World->TransitRange())+L" m",mint,g_DetailFont);
-    label({x,130,width-117,155},L"배낭 연료  "+std::to_wstring(g_World->FuelInBag())+L"개",muted,g_LabelFont);
-    if(button({width-116,106,width-14,150},L"1개 주유")) {g_World->RefuelTransit();return;}
-    label({x,155,width-14,182},L"연료 1개당 4 km  ·  공용 연료통",muted,g_LabelFont);
+    label({x,130,width-117,155},L"에너지 셀  "+std::to_wstring(g_World->CellsInBag())+L"개",muted,g_LabelFont);
+    if(button({width-116,106,width-14,150},L"셀 충전")) {g_World->ChargeTransit();return;}
+    label({x,155,width-14,182},L"셀 1개당 4 km  ·  최대 16 km",muted,g_LabelFont);
     label({x,192,width-14,218},trip.destination.name.empty()?L"목적지를 선택하세요":trip.destination.name,paper,g_DetailFont);
     label({x,220,width-14,247},trip.destination.address,muted,g_LabelFont);
     if(trip.metres>0) {

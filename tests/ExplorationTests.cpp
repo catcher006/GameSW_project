@@ -3047,6 +3047,9 @@ struct WorldExplorationTests
                 assert(pickup.item>=0 && pickup.item<ItemArt::Count && !kinds[pickup.item]);
                 kinds[pickup.item]=true;
             }
+            if(type==TypeId(FacilityType::DailySupplyShop) || type==TypeId(FacilityType::CommonStorage) ||
+               type==TypeId(FacilityType::TransitTerminal) || type==TypeId(FacilityType::IntegratedPowerFacility))
+                assert(kinds[ItemArt::Cell]);
             if(type==5) assert(kinds[ItemArt::MedicalSupplies] && kinds[ItemArt::Medkit]);
             if(type==6) assert(kinds[ItemArt::Record]);
             if(type==20) {
@@ -3942,7 +3945,7 @@ struct WorldExplorationTests
             // A genuine immediate conflict must wait, then resume automatically.
             drive(0,{-1,0},{9,0},8.f);drive(1,{0,-1},{0,9},8.f);
             tick(dt);
-            assert(a.progress>0.f && b.progress==0.f && b.waitingForCar && b.fuel==W::FuelRange);
+            assert(a.progress>0.f && b.progress==0.f && b.waitingForCar && b.rangeMetres==W::CellRange);
             finish(dt);
         }
         std::cout<<"TRAFFIC PASS: crossing priority, simultaneous arrivals, parallel lanes, following, restart"<<std::endl;
@@ -3974,20 +3977,84 @@ struct WorldExplorationTests
         int ticks=0,stopped=0,pauses=0;
         bool moving=true;
         while(w.Riding() && ticks<10000) {
-            const auto before=car.fuel;
+            const auto before=car.rangeMetres;
             w.UpdateTransit(.05f);++ticks;
-            if(w.Riding() && car.fuel==before) {
+            if(w.Riding() && car.rangeMetres==before) {
                 ++stopped;if(moving) ++pauses;
                 moving=false;
             } else moving=true;
         }
         assert(!w.Riding() && car.tile==stop);
-        assert(std::abs(car.fuel-(W::FuelRange-length))<.1f);
+        assert(std::abs(car.rangeMetres-(W::CellRange-length))<.1f);
         std::cout<<"FLOW seed="<<seed<<" metres="<<length<<" crossings="<<crossings
             <<" junctionCells="<<junctions<<" seconds="<<ticks*.05f<<" pauses="<<pauses
             <<" stationary="<<stopped*.05f<<std::endl;
         assert(pauses==0 && stopped==0);
         CheckTrafficPriority(w);
+    }
+
+    static void CheckLaneRelocation(unsigned seed)
+    {
+        using W=PrototypeWorld;
+        using P=W::WalkTile;
+        auto ptr=std::make_unique<W>(nullptr,1280,720,seed);
+        auto& w=*ptr;
+        w.m_Cars.assign(2,W::PublicCar{});
+        auto& rider=w.m_Cars[0];auto& parked=w.m_Cars[1];
+        w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerUsesBuildingSurface=false;
+        P p{},h{};
+        auto at=[&](int d,int side=0){return P{{p[0]+d*h[0]-side*h[1],p[1]+d*h[1]+side*h[0]}};};
+        bool found=false;
+        for(int k=0;k<int(w.m_Traffic.size()) && !found;++k) {
+            if(!(w.m_Traffic[k]&W::Curb)) continue;
+            p={{k%W::kWorldSide-W::kWorldExtent,k/W::kWorldSide-W::kWorldExtent}};
+            h=w.LaneHeading(p);
+            found=true;
+            for(int j=0;j<=8;++j) {
+                auto q=at(j,1),walk=at(j,2);
+                if(!(w.TrafficAt(at(j))&W::Curb) || !(w.TrafficAt(q)&W::Curb) ||
+                   w.LaneHeading(q)!=P{{-h[0],-h[1]}} || w.MotorRoad(walk) ||
+                   !w.CanWalk(float(walk[0]),float(walk[1]))) {found=false;break;}
+            }
+        }
+        assert(found);
+        rider.tile=p;rider.direction=h;parked.tile=at(3);parked.direction=h;
+        w.m_PlayerX=rider.X();w.m_PlayerY=rider.Y();w.m_Boarding=0;
+        const auto goal=at(6);
+        w.PlanTrip({float(goal[0]),float(goal[1]),0,L"왕복 2차로",L"",W::Landmark});
+        assert(w.m_Trip.ready && w.m_Trip.metres==24 && w.m_TripRoute[3]==parked.tile);
+        const auto shortest=w.m_TripRoute;
+        rider.route=shortest;rider.destination=goal;rider.passenger=W::PlayerPassenger;
+        w.m_Boarding=-1;w.m_Riding=0;
+        w.UpdateTransit(.05f);
+        assert(parked.passenger==W::RelocatingCar && !parked.route.empty() && !w.CanBoard(1));
+        assert(rider.route==shortest && parked.destination==at(7));
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path,true));
+        auto loaded=W::LoadGame(path,nullptr,1280,720);
+        DeleteFileW(path.c_str());
+        assert(loaded && loaded->Riding() && loaded->m_Cars[1].passenger==W::RelocatingCar);
+        for(int frame=0;frame<300 && loaded->Riding();++frame) {
+            loaded->UpdateTransit(.05f);
+            const auto& a=loaded->m_Cars[0];const auto& b=loaded->m_Cars[1];
+            assert(a.tile!=b.tile && (a.route.empty() || a.route.front()==goal));
+        }
+        assert(!loaded->Riding() && loaded->m_Cars[0].tile==goal && loaded->m_Cars[1].tile==at(7));
+        assert(loaded->m_Cars[1].passenger==W::EmptyCar && loaded->m_Cars[1].rangeMetres==W::CellRange-16);
+        // A flat car at the destination forces the legal opposite curb before any detour.
+        parked={};parked.tile=goal;parked.direction=h;parked.rangeMetres=0;
+        assert(!w.RelocateParkedCar(1));
+        rider={};rider.tile=at(8,1);rider.direction=w.LaneHeading(rider.tile);
+        w.m_PlayerX=rider.X();w.m_PlayerY=rider.Y();w.m_Riding=-1;w.m_Boarding=0;
+        w.PlanTrip({float(goal[0]),float(goal[1]),0,L"건너편",L"",W::Landmark});
+        assert(w.m_Trip.ready && w.m_TripRoute.front()==goal);
+        rider.route=w.m_TripRoute;rider.passenger=W::PlayerPassenger;rider.destination=goal;
+        w.m_Riding=0;w.m_Boarding=-1;
+        w.UpdateTransit(.05f);
+        assert(rider.oppositeStop && !rider.route.empty() && rider.route.front()==at(6,1));
+        for(int i=0;i<100 && w.Riding();++i) w.UpdateTransit(.05f);
+        assert(!w.Riding() && rider.tile==at(6,1) && rider.destination==goal && parked.tile==goal);
+        std::cout<<"PASS: shortest two-lane route, driverless clearance, save/reload and opposite curb "<<seed<<std::endl;
     }
 
     static void CheckTransit(unsigned seed)
@@ -4145,7 +4212,7 @@ struct WorldExplorationTests
             std::wstring street(200,0);
             street.resize(MultiByteToWideChar(CP_UTF8,0,address.data(),int(address.size()),&street[0],200));
             w.SearchTransit(street);
-            if(w.m_Trip.metres<=W::FuelRange) continue;
+            if(w.m_Trip.metres<=W::CellRange) continue;
             assert(!w.m_Trip.ready && w.m_Trip.destination.address==street);
             auto pos=start;
             for(auto it=w.m_TripRoute.rbegin();it!=w.m_TripRoute.rend();++it) {
@@ -4156,8 +4223,8 @@ struct WorldExplorationTests
             longRoute=true;break;
         }
         assert(longRoute);
-        car.fuel=0;
-        w.m_Resources[ItemArt::Fuel]=1;
+        car.rangeMetres=0;
+        w.m_Resources[ItemArt::Fuel]=1;w.m_Resources[ItemArt::Cell]=1;
         int selected=-1;
         for(int i=0;i<int(w.m_Facilities.size());++i) {
             auto p=w.WorkAccess(i);
@@ -4179,7 +4246,9 @@ struct WorldExplorationTests
         const int distance=w.m_Trip.metres;
         const auto landing=w.m_TripRoute.front();
         w.DepartTransit();assert(!w.Riding());
-        w.RefuelTransit();assert(w.m_Trip.ready && !w.FuelInBag());
+        const int spent=w.m_Resources[ItemArt::EmptyCell];
+        w.ChargeTransit();assert(w.m_Trip.ready && !w.CellsInBag());
+        assert(w.m_Resources[ItemArt::Fuel]==1 && w.m_Resources[ItemArt::EmptyCell]==spent+1);
         w.DepartTransit();assert(w.Riding() && !w.TransitOpen());
         assert(car.destination==access && w.Destination().site==selected);
         const auto departure=w.TakeSoundEvents();
@@ -4204,7 +4273,7 @@ struct WorldExplorationTests
             walker.interior={};walker.walking=false;
             walker.worldX=float(car.route.back()[0]);walker.worldY=float(car.route.back()[1]);
             for(int tick=0;tick<12;++tick) w.UpdateTransit(.25f);
-            assert(car.yielding && car.progress==0.f && car.tile==start && car.fuel==W::FuelRange);
+            assert(car.yielding && car.progress==0.f && car.tile==start && car.rangeMetres==W::CellRange);
             assert(w.TakeSoundEvents()&GameSound::bit(GameSound::Cue::Pedestrian));
             assert(car.wheelAngle==0.f);
             walker=saved;
@@ -4218,7 +4287,7 @@ struct WorldExplorationTests
             flags=before;
         }
         w.Update(.1f);
-        assert(car.progress>0 && car.fuel<W::FuelRange);
+        assert(car.progress>0 && car.rangeMetres<W::CellRange);
         assert(w.SoundScene().traffic[0].speed>0);
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path,true));
@@ -4238,14 +4307,21 @@ struct WorldExplorationTests
         const auto arrival=r.TakeSoundEvents();
         assert((arrival&GameSound::bit(GameSound::Cue::Arrive)) && (arrival&GameSound::bit(GameSound::Cue::ExitCar)));
         assert(r.SoundScene().traffic[0].level==0);
-        assert(std::abs(parked.fuel-(W::FuelRange-distance))<.12f);
+        assert(std::abs(parked.rangeMetres-(W::CellRange-distance))<.12f);
         r.m_MoveLeft=false;
         r.BoardCar(0);r.SearchTransit(L"내 거처");assert(r.m_Trip.ready);
-        r.DepartTransit();r.Update(.1f);r.StopTransit();
+        r.DepartTransit();r.Update(.1f);
+        // A parked car immediately in front may have only just started yielding.
+        for(int i=0;i<100 && parked.rangeMetres==W::CellRange-distance;++i) {
+            assert(r.Riding() && (parked.waitingForCar || parked.yielding || parked.retry>0));
+            r.Update(.1f);
+        }
+        assert(parked.rangeMetres<W::CellRange-distance);
+        r.StopTransit();
         for(int i=0;i<1000 && r.Riding();++i) r.Update(.1f);
         assert(r.OuterLane(parked.tile));
         assert((r.TrafficAt(parked.tile)&W::Curb) && parked.direction==r.LaneHeading(parked.tile));
-        assert(!r.Riding() && parked.fuel>0 && parked.fuel<W::FuelRange-distance);
+        assert(!r.Riding() && parked.rangeMetres>0 && parked.rangeMetres<W::CellRange-distance);
         w.StopTransit();
         for(int i=0;i<1000 && w.Riding();++i) w.Update(.1f);
         assert(!w.Riding());
@@ -4265,39 +4341,50 @@ struct WorldExplorationTests
             npc.nextRideCheck=0;
             npc.workRoute.assign(150,curb);
         }
+        car.rangeMetres=0.f;
+        npc.belongings[ItemArt::Cell]=1;
         w.TryResidentRide(0);
+        assert(npc.belongings[ItemArt::Cell]==0 && car.rangeMetres==W::CellRange);
         assert(npc.car==0 && car.passenger==0 && !w.CanBoard(0));
-        const float before=car.fuel;
+        const float before=car.rangeMetres;
         w.Update(.1f);
         assert(w.SaveGame(path,true));
         reload.reset();
         reload=W::LoadGame(path,nullptr,1280,720);
         assert(reload && reload->m_Residents.front().car==0);
         for(int f=0;f<1000 && reload->m_Residents.front().car>=0;++f) reload->Update(.1f);
-        assert(reload->m_Cars.front().passenger==W::EmptyCar && reload->m_Cars.front().fuel<before);
+        assert(reload->m_Cars.front().passenger==W::EmptyCar && reload->m_Cars.front().rangeMetres<before);
         // Exercise an old v58 vehicle parked across the street centreline.
         auto& legacy=reload->m_Cars.front();
-        auto oldTile=legacy.tile;
-        const auto lateral=reload->LaneHeading(oldTile);
-        for(int i=0;i<6;++i) {
-            oldTile[0]-=lateral[1];oldTile[1]+=lateral[0];
-            if(reload->MotorRoad(oldTile) && !(reload->TrafficAt(oldTile)&W::Curb) && !reload->CarAt(oldTile,-1)) break;
+        // A two-lane arrival has no inner lane. Locate an actual wide
+        // carriageway with a free inner tile and a legal curb beside it.
+        W::WalkTile oldTile{},lateral{};
+        bool innerFound=false;
+        for(int k=0;k<int(reload->m_Traffic.size());++k) {
+            if(!(reload->m_Traffic[k]&W::Curb)) continue;
+            const W::WalkTile edge{{k%W::kWorldSide-W::kWorldExtent,k/W::kWorldSide-W::kWorldExtent}};
+            lateral=reload->LaneHeading(edge);
+            oldTile={{edge[0]-lateral[1],edge[1]+lateral[0]}};
+            if((reload->TrafficAt(oldTile)&W::Curb) || !(reload->TrafficAt(oldTile)&W::Flow) ||
+               reload->LaneHeading(oldTile)!=lateral || !reload->MotorRoad(oldTile) ||
+               reload->CarAt(oldTile,-1) || reload->CarAt(edge,-1)) continue;
+            innerFound=true;break;
         }
-        assert(reload->MotorRoad(oldTile) && !(reload->TrafficAt(oldTile)&W::Curb));
+        assert(innerFound && reload->MotorRoad(oldTile) && !(reload->TrafficAt(oldTile)&W::Curb));
         legacy.tile=oldTile;legacy.direction={{lateral[1],-lateral[0]}};
-        const float oldFuel=legacy.fuel;
+        const float oldRange=legacy.rangeMetres;
         assert(reload->SaveGame(path,true));
         reload.reset();
         reload=W::LoadGame(path,nullptr,1280,720);
         assert(reload);
         const auto& aligned=reload->m_Cars.front();
         assert((reload->TrafficAt(aligned.tile)&W::Curb) && aligned.direction==reload->LaneHeading(aligned.tile));
-        assert(std::abs(aligned.fuel-oldFuel)<.01f);
+        assert(std::abs(aligned.rangeMetres-oldRange)<.01f);
         WriteOlderSave(path,57);
         auto old=W::LoadGame(path,nullptr,1280,720);
         assert(old && !old->Riding() && old->m_Cars.size()==w.m_Cars.size());
         DeleteFileW(path.c_str());
-        std::cout<<"PASS: public cars "<<w.m_Cars.size()<<" seed "<<seed<<" trip "<<distance<<" m, exact address, fuel, stop, NPC reuse, v57/v58"<<std::endl;
+        std::cout<<"PASS: public cars "<<w.m_Cars.size()<<" seed "<<seed<<" trip "<<distance<<" m, exact address, energy cell, stop, NPC reuse, v57/v58"<<std::endl;
     }
 
     static void CheckResidentLounge(unsigned seed)
@@ -6995,6 +7082,10 @@ int main(int argc,char** argv) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckTrafficFlow(std::stoul(argv[i]));
         return 0;
     }
+    if(argc>=3 && std::strcmp(argv[1],"--relocation")==0) {
+        for(int i=2;i<argc;++i) WorldExplorationTests::CheckLaneRelocation(std::stoul(argv[i]));
+        return 0;
+    }
     if(argc>=3 && std::strcmp(argv[1],"--transit")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckTransit(std::stoul(argv[i]));
         return 0;
@@ -7159,7 +7250,7 @@ int main(int argc,char** argv) {
         candidate.source=argv[2];
         *const_cast<ModularBuildings::Model*>(ModularBuildings::Get(0))=std::move(candidate);
     } else if(argc!=1) {
-        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --lounge seeds... | --transit seeds... | --flow seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
+        std::cerr<<"Usage: ExplorationTests [--settlement seeds... | --first-pump seeds... | --rebuild-day seeds... | --room-supplies seeds... | --containers seeds... | --lounge seeds... | --relocation seeds... | --transit seeds... | --flow seeds... | --storage-day | --storage | --daily-controls | --living-details | --household | --social-memory | --item-controls | --street-encounters | --district-life [seeds...] | --resident-day [seconds] [seed] | --home-visits | --home-layout | --material-barter | --resident-conversation | --resident-life | --resident-threat | --farming-trade | --succession | --player-survival | --resident-supplies | --ordinary-workshop | --world-exploration | --powered-workshop | --player-industry | --ore-refining | --food-production [seeds...] | --workshop-research | --starter-loop [seeds...] | --village-route seed | --house-candidate path.lfbm]\n";return 2;
     }
     WorldExplorationTests::CheckStreetEncounters();
     WorldExplorationTests::CheckDistrictLife(20260915);

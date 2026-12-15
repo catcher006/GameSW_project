@@ -552,13 +552,13 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
                 if(!world->ParkingNear(c.tile,i,start)) return {};
                 c.tile=start;c.progress=0;c.direction=world->LaneHeading(start);
                 if(!c.stopping && world->ParkingNear(c.destination,i,stop))
-                    c.route=world->DriveRoute(i,stop,int(c.fuel/4.f));
+                    c.route=world->DriveRoute(i,stop,int(c.rangeMetres/4.f));
                 else c.route.clear();
                 if(c.route.empty()) {world->ReleaseCar(i,false);continue;}
             }
             if(c.passenger==PlayerPassenger) {
                 world->m_PlayerX=c.X();world->m_PlayerY=c.Y();
-            } else {
+            } else if(c.passenger>=0) {
                 auto& n=world->m_Residents[c.passenger];
                 n.worldX=n.goalX=c.X();n.worldY=n.goalY=c.Y();
             }

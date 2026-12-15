@@ -93,7 +93,7 @@ void PrototypeWorld::BuildPlaces(std::vector<MapPlace>& places)
             if(distance<best) {best=distance;closest=i;}
         }
         if(closest>=0) add(m_Cars[closest].tile,L"공공 자율주행차",
-            L"주행 가능 "+std::to_wstring(int(m_Cars[closest].fuel))+L" m",Shuttle);
+            L"주행 가능 "+std::to_wstring(int(m_Cars[closest].rangeMetres))+L" m",Shuttle);
     }
     for(const auto& o:m_NeighborhoodWater)
         if(o.placed && std::hypot(o.access[0]-m_PlayerX,o.access[1]-m_PlayerY)<=kNeighborhoodWaterRange)

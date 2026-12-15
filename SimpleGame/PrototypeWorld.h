@@ -160,7 +160,7 @@ public:
     bool Riding() const {return m_Riding>=0;}
     const TripPlan& TransitPlan() const {return m_Trip;}
     int TransitRange() const;
-    int FuelInBag() const;
+    int CellsInBag() const;
     void SearchTransit(const std::wstring& address);
     void SelectTransit(int row);
     enum class MapZoom { Nearby,World,In,Out,Fit,Refresh };
@@ -171,7 +171,7 @@ public:
     void CenterMap();
     void SelectMapPoint(float u,float v);
     void ClearTransitPin();
-    void RefuelTransit();
+    void ChargeTransit();
     void DepartTransit();
     void StopTransit();
     bool UpdateMiniMap();
@@ -746,15 +746,17 @@ private:
     bool SiteInspected(int index) const;
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
-    static constexpr int EmptyCar=-1, PlayerPassenger=-2;
-    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=22.f;
+    static constexpr int EmptyCar=-1, PlayerPassenger=-2, RelocatingCar=-3;
+    static constexpr float CellRange=4000.f, MaxChargeRange=16000.f, TransitSpeed=22.f;
     struct PublicCar {
         WalkTile tile{},direction{{0,-1}},destination{};
         int passenger=EmptyCar;
         int turnState=0; // Entry lane permissions retained across in-junction replanning.
-        float fuel=FuelRange,progress=0.f;
+        float rangeMetres=CellRange,progress=0.f;
         bool stopping=false;
         float speed=0.f,retry=0.f,blockedFor=0.f;
+        float clearanceDelay=0.f;
+        bool oppositeStop=false;
         // Recomputed from all active routes before anyone moves this tick.
         float pace=TransitSpeed;
         float wheelAngle=0.f; // Visual phase only, frozen when parked.
@@ -794,8 +796,12 @@ private:
     void InitializeTransit();
     bool MotorRoad(WalkTile tile) const;
     bool CarAt(WalkTile tile,int except) const;
-    bool ParkingNear(WalkTile site,int except,WalkTile& stop) const;
-    std::vector<WalkTile> DriveRoute(int car,WalkTile destination,int limit,bool nearestCurb=false,const WalkTile* startOverride=nullptr) const;
+    enum class RouteMode { Live, Shortest, Relocate };
+    bool ParkingNear(WalkTile site,int except,WalkTile& stop,bool ignoreTraffic=false) const;
+    bool RelocateParkedCar(int index);
+    bool OppositeDropOff(int index);
+    void ClearTransitLanes(float dt);
+    std::vector<WalkTile> DriveRoute(int car,WalkTile destination,int limit,bool nearestCurb=false,const WalkTile* startOverride=nullptr,RouteMode mode=RouteMode::Live) const;
     void AlignParkedCar(int index);
     int NearbyCar() const;
     bool CanBoard(int car) const;

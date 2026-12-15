@@ -29,7 +29,7 @@ int PrototypeWorld::BlockingCar(WalkTile p,int except) const
     return -1;
 }
 
-bool PrototypeWorld::ParkingNear(WalkTile site,int except,WalkTile& stop) const
+bool PrototypeWorld::ParkingNear(WalkTile site,int except,WalkTile& stop,bool ignoreTraffic) const
 {
     int best=100000;
     for(int ring=0;ring<=32 && ring*ring<=best;++ring) {
@@ -37,7 +37,9 @@ bool PrototypeWorld::ParkingNear(WalkTile site,int except,WalkTile& stop) const
             if(abs(x)!=ring && abs(y)!=ring) continue;
             const WalkTile p{{site[0]+x,site[1]+y}};
             const int d=x*x+y*y;
-            if(d>=best || !(TrafficAt(p)&Curb) || CarAt(p,except)) continue;
+            if(d>=best || !(TrafficAt(p)&Curb)) continue;
+            if(ignoreTraffic) {stop=p;best=d;continue;}
+            if(CarAt(p,except)) continue;
             // A second passenger must not claim an incoming car's last
             // reachable parking space before it gets there.
             bool reserved=false;
@@ -265,7 +267,7 @@ int PrototypeWorld::TurnState(WalkTile from,WalkTile to,int state) const
     return 1+move+4*phase;
 }
 
-std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkTile goal,int limit,bool nearestCurb,const WalkTile* startOverride) const
+std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkTile goal,int limit,bool nearestCurb,const WalkTile* startOverride,RouteMode mode) const
 {
     const auto start=startOverride?*startOverride:m_Cars[index].tile;
     if(limit<=0 || (!nearestCurb && (start==goal || !MotorRoad(goal)))) return {};
@@ -278,9 +280,13 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkT
     struct Step {int from,travel,bends=0;};
     std::unordered_map<int,Step> visited;
     visited.reserve(512);
-    std::unordered_set<int> blocked;
-    for(int i=0;i<int(m_Cars.size());++i) if(i!=index) {
+    std::unordered_set<int> blocked,reserved;
+    if(mode!=RouteMode::Shortest) for(int i=0;i<int(m_Cars.size());++i) if(i!=index) {
         const auto& other=m_Cars[i];
+        // A yielding vehicle can drive along a shared lane, but must park clear of it.
+        if(mode==RouteMode::Relocate) {
+            for(const auto& p:other.route) reserved.insert(cell(p));
+        }
         // Moving traffic will have cleared distant cells by the time we get there.
         if(other.passenger!=EmptyCar && abs(other.tile[0]-start[0])+abs(other.tile[1]-start[1])>2) continue;
         blocked.insert(cell(other.tile));
@@ -300,7 +306,7 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkT
         const int bends=-std::get<1>(current);
         const auto step=visited.at(at);
         if(step.travel!=cost || step.bends!=bends) continue;
-        if(nearestCurb?(at!=origin && (TrafficAt(point(at))&Curb)):at==end) {
+        if(nearestCurb?(at!=origin && (TrafficAt(point(at))&Curb) && !reserved.count(at%area)):at==end) {
             std::vector<WalkTile> route;
             for(int i=at;i!=origin;i=visited.at(i).from) route.push_back(point(i));
             return route;
@@ -334,4 +340,90 @@ std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkT
         }
     }
     return {};
+}
+
+// A driverless move has its own saved passenger sentinel and runs through the
+// same lane, pedestrian, junction, battery and braking logic as a regular trip.
+bool PrototypeWorld::RelocateParkedCar(int index)
+{
+    auto& car=m_Cars[index];
+    if(index==m_Boarding || car.passenger!=EmptyCar || !car.route.empty() || car.rangeMetres<4.f) return false;
+    auto path=DriveRoute(index,car.tile,(std::min)(96,int(car.rangeMetres/4.f)),true,nullptr,RouteMode::Relocate);
+    if(path.empty()) return false;
+    car.destination=path.front();
+    car.route=std::move(path);
+    car.passenger=RelocatingCar;
+    car.stopping=false;
+    car.retry=car.blockedFor=0.f;
+    if(m_Destination.kind==Shuttle && m_Destination.x==car.X() && m_Destination.y==car.Y()) m_Destination={};
+    m_MapDirty=true;
+    return true;
+}
+
+void PrototypeWorld::ClearTransitLanes(float dt)
+{
+    // Work from front to back so a row of parked cars can pull away in order.
+    for(int i=0;i<int(m_Cars.size());++i) {
+        auto& c=m_Cars[i];
+        if(c.passenger==EmptyCar || c.passenger==RelocatingCar || c.retry>0) continue;
+        c.clearanceDelay-=dt;
+        if(c.clearanceDelay>0.f) continue;
+        c.clearanceDelay=.35f;
+        bool blocked=false,clearing=false;
+        const auto request=[&](WalkTile p) {
+            const int other=BlockingCar(p,i);
+            if(other<0) return;
+            const auto& parked=m_Cars[other];
+            if(parked.passenger==EmptyCar) {
+                if(RelocateParkedCar(other)) clearing=true;
+                else blocked=true;
+            } else if(parked.passenger==RelocatingCar && parked.blockedFor<2.f) clearing=true;
+        };
+        // The final legal turn to the far curb can precede the local lookahead.
+        constexpr int horizon=12;
+        if(c.route.size()>horizon) request(c.route.front());
+        for(int k=(std::min)(horizon,int(c.route.size()));k>0;--k)
+            request(c.route[c.route.size()-k]);
+        // Change the arrival side while there is still a legal turn available.
+        if(blocked && !clearing && !c.stopping && OppositeDropOff(i) && c.route.empty()) ReleaseCar(i,true);
+    }
+}
+
+bool PrototypeWorld::OppositeDropOff(int index)
+{
+    auto& car=m_Cars[index];
+    if(car.oppositeStop || car.route.empty()) return false;
+    const auto goal=car.route.front();
+    if(!(TrafficAt(goal)&Curb)) return false;
+    const auto h=LaneHeading(goal);
+    const WalkTile opposite{{-h[0],-h[1]}};
+    // Cross only the contiguous road at the original stop. Never drop a
+    // passenger onto the centre line or teleport across opposing traffic.
+    for(int width=1;width<=8;++width) {
+        const WalkTile across{{goal[0]-width*h[1],goal[1]+width*h[0]}};
+        if(!MotorRoad(across)) break;
+        if(!(TrafficAt(across)&Curb) || LaneHeading(across)!=opposite) continue;
+        for(int delta:{0,1,-1,2,-2}) {
+            const WalkTile p{{across[0]+delta*h[0],across[1]+delta*h[1]}};
+            if(!(TrafficAt(p)&Curb) || LaneHeading(p)!=opposite || CarAt(p,index)) continue;
+            const WalkTile pavement{{p[0]-h[1],p[1]+h[0]}};
+            if(MotorRoad(pavement)) continue;
+            bool clear=true;
+            for(int step=1;step<=10 && clear;++step) clear=CanWalk(p[0]-.1f*step*h[1],p[1]+.1f*step*h[0]);
+            if(!clear) continue;
+            if(car.passenger>=0 && std::hypot(p[0]-car.destination[0],p[1]-car.destination[1])>8.f) continue;
+            const bool moving=car.progress>0.f;
+            const auto start=moving?car.route.back():car.tile;
+            const int limit=int(car.rangeMetres/4.f-(moving?1.f-car.progress:0.f)+.001f);
+            auto path=DriveRoute(index,p,limit,false,moving?&start:nullptr);
+            if(p!=start && path.empty()) continue;
+            if(moving) path.push_back(start);
+            car.oppositeStop=true;
+            car.route=std::move(path);
+            car.retry=0.f;car.pace=TransitSpeed;
+            return true;
+        }
+        break;
+    }
+    return false;
 }

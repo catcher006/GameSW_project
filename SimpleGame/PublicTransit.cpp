@@ -64,6 +64,9 @@ void PrototypeWorld::InitializeTransit()
         car.direction=LaneHeading(stop);
         m_Cars.push_back(car);
     };
+    // Give new residents a personal charging cell. Loading restores their saved inventory.
+    for(auto& npc:m_Residents) if(npc.IsAutonomous() && !npc.belongings[ItemArt::Cell])
+        npc.belongings[ItemArt::Cell]=1;
     park(PlayerHome());
     park(m_LocalWorkshop);
     for(int i=0;i<int(m_Facilities.size());++i)
@@ -93,12 +96,12 @@ int PrototypeWorld::NearbyCar() const
 int PrototypeWorld::TransitRange() const
 {
     const int i=Riding()?m_Riding:m_Boarding;
-    return i>=0?int(m_Cars[i].fuel):0;
+    return i>=0?int(m_Cars[i].rangeMetres):0;
 }
 
-int PrototypeWorld::FuelInBag() const
+int PrototypeWorld::CellsInBag() const
 {
-    return CanUseBackpack()?m_Resources[ItemArt::Fuel]:0;
+    return CanUseBackpack()?m_Resources[ItemArt::Cell]:0;
 }
 
 void PrototypeWorld::BoardCar(int i)
@@ -286,29 +289,31 @@ void PrototypeWorld::PlanTrip(const MapPlace& place)
     const auto& car=m_Cars[m_Boarding];
     const WalkTile site{{int(std::lround(place.x)),int(std::lround(place.y))}};
     WalkTile stop;
-    if(!ParkingNear(site,m_Boarding,stop)) m_Trip.notice=L"목적지 근처에 정차할 도로가 없습니다.";
+    if(!ParkingNear(site,m_Boarding,stop,true)) m_Trip.notice=L"목적지 근처에 정차할 도로가 없습니다.";
     else if(stop==car.tile) m_Trip.notice=L"이미 가장 가까운 정차 지점에 있습니다.";
     else {
-        m_TripRoute=DriveRoute(m_Boarding,stop,int(TankRange/4));
+        m_TripRoute=DriveRoute(m_Boarding,stop,int(MaxChargeRange/4),false,nullptr,RouteMode::Shortest);
         m_Trip.metres=int(m_TripRoute.size())*4;
         m_Trip.walk=int(std::ceil(WorldContent::TilesToMetres(std::hypot(float(stop[0]-site[0]),float(stop[1]-site[1])))));
         if(m_TripRoute.empty()) m_Trip.notice=L"통행 가능한 도로가 없습니다. 다른 주소를 선택하세요.";
-        else if(m_Trip.metres>TransitRange()) m_Trip.notice=L"연료가 부족합니다. 주유 후 출발하세요.";
+        else if(m_Trip.metres>TransitRange()) m_Trip.notice=L"주행 거리가 부족합니다. 에너지 셀로 충전하세요.";
         else m_Trip.ready=true;
     }
     ++m_BagRevision;
 }
 
-void PrototypeWorld::RefuelTransit()
+void PrototypeWorld::ChargeTransit()
 {
     if(!TransitOpen() || !CanBoard(m_Boarding)) return;
     auto& car=m_Cars[m_Boarding];
-    if(!FuelInBag()) m_Trip.notice=L"배낭에 연료가 없습니다.";
-    else if(car.fuel+FuelRange>TankRange) m_Trip.notice=L"연료 한 개를 넣을 공간이 없습니다.";
+    if(!CellsInBag()) m_Trip.notice=L"에너지 셀 필요 · 교통 터미널, 생활용품점, 전력시설에서 획득";
+    else if(car.rangeMetres+CellRange>MaxChargeRange) m_Trip.notice=L"셀 1개를 충전할 여유 용량이 없습니다.";
     else {
-        --m_Resources[ItemArt::Fuel];car.fuel+=FuelRange;
+        --m_Resources[ItemArt::Cell];++m_Resources[ItemArt::EmptyCell];
+        car.rangeMetres+=CellRange;
+        m_Sounds.emit(GameSound::Cue::Battery);
         const auto target=m_Trip.destination;
-        if(target.name.empty()) m_Trip.notice=L"주유 완료  ·  주행 가능 거리 +4 km";
+        if(target.name.empty()) m_Trip.notice=L"충전 완료  ·  주행 가능 거리 +4 km";
         else {
             PlanTrip(target);
             if(m_StreetMap.choosing) ShowTransitMap(MapZoom::Refresh);
@@ -328,7 +333,7 @@ void PrototypeWorld::DepartTransit()
     car.route=std::move(m_TripRoute);
     car.passenger=PlayerPassenger;
     car.destination={{int(std::lround(target.x)),int(std::lround(target.y))}};
-    car.stopping=false;
+    car.stopping=false;car.clearanceDelay=0;car.oppositeStop=false;
     BeginCameraBlend();
     m_Sounds.emit(GameSound::Cue::Depart);
     m_LastSignalBeat=-1;m_NextPedestrianCue=0.f;
@@ -368,21 +373,22 @@ void PrototypeWorld::TryResidentRide(int id)
         const float dx=n.worldX-car.X(),dy=n.worldY-car.Y();
         if(dx*dx+dy*dy>.49f) {
             // Board from the pavement immediately beside the curb-side door.
-            if(dx*dx+dy*dy>1.32f || dx*car.direction[1]-dy*car.direction[0]<.7f) continue;
+            if(dx*dx+dy*dy>2.f || dx*car.direction[1]-dy*car.direction[0]<.7f) continue;
             bool clear=true;
             for(int j=1;j<10 && clear;++j) clear=CanWalk(car.X()+dx*j*.1f,car.Y()+dy*j*.1f);
             if(!clear) continue;
         }
         WalkTile stop;
-        if(!ParkingNear(dest,i,stop) || std::hypot(float(stop[0]-dest[0]),float(stop[1]-dest[1]))>8.f) continue;
-        auto path=DriveRoute(i,stop,int(n.workRoute.size()*2));
-        if(path.empty() || path.size()*4.f>car.fuel+FuelRange*n.belongings[ItemArt::Fuel]) continue;
-        while(path.size()*4.f>car.fuel && car.fuel+FuelRange<=TankRange && n.belongings[ItemArt::Fuel]>0) {
-            --n.belongings[ItemArt::Fuel];car.fuel+=FuelRange;
-        }
-        if(path.size()*4.f>car.fuel) continue;
+        if(!ParkingNear(dest,i,stop,true) || std::hypot(float(stop[0]-dest[0]),float(stop[1]-dest[1]))>8.f) continue;
+        auto path=DriveRoute(i,stop,(std::min)(int(MaxChargeRange/4),int(n.workRoute.size()*2)),false,nullptr,RouteMode::Shortest);
+        if(path.empty()) continue;
+        const int needed=(std::max)(0,int(std::ceil((path.size()*4.f-car.rangeMetres)/CellRange)));
+        if(needed>n.belongings[ItemArt::Cell] || car.rangeMetres+needed*CellRange>MaxChargeRange) continue;
+        n.belongings[ItemArt::Cell]-=needed;
+        car.rangeMetres+=needed*CellRange;
         if(m_Destination.kind==Shuttle && m_Destination.x==car.X() && m_Destination.y==car.Y())
             m_Destination={};
+        car.clearanceDelay=0;car.oppositeStop=false;
         car.passenger=id;car.destination=dest;car.route=std::move(path);
         n.car=i;n.walking=n.running=false;n.stepDistance=0.f;
         n.worldX=n.goalX=car.X();n.worldY=n.goalY=car.Y();
@@ -404,7 +410,7 @@ void PrototypeWorld::AlignParkedCar(int index)
 }
 
 // Interpolate a shared tangent at each road-cell boundary. The discrete
-// route remains authoritative for occupancy, fuel and saved journeys.
+// route remains authoritative for occupancy, charge and saved journeys.
 // Fillet grid corners at their tangent points. Two consecutive left bends
 // share half the connecting run, forming a semicircle for a U-turn.
 float PrototypeWorld::TransitCurves(const PublicCar& c,CarPose* pose) const
@@ -564,9 +570,10 @@ void PrototypeWorld::ReleaseCar(int index,bool arrived)
     auto& car=m_Cars[index];
     const int passenger=car.passenger;
     car.turnState=0;car.incoming={};car.history={};car.passenger=EmptyCar;car.route.clear();car.progress=0;car.stopping=false;
-    car.speed=car.retry=car.blockedFor=0.f;
+    car.speed=car.retry=car.blockedFor=car.clearanceDelay=0.f;
     car.yielding=car.waitingForCar=false;car.pace=TransitSpeed;
     AlignParkedCar(index);
+    if(passenger==RelocatingCar) {m_MapDirty=true;return;}
     // The door opens towards a traversable side, never into a building.
     float x=car.X(),y=car.Y();
     const WalkTile curb{{car.tile[0]+car.direction[1],car.tile[1]-car.direction[0]}};
@@ -586,7 +593,7 @@ void PrototypeWorld::ReleaseCar(int index,bool arrived)
         m_Sounds.emit(GameSound::Cue::ExitCar);
         if(arrived) m_Sounds.emit(GameSound::Cue::Arrive);
         m_Riding=-1;m_PlayerX=x;m_PlayerY=y;m_PlayerVelocity={};
-        SetDialogue(arrived?L"도착했습니다. 입구까지 지도 안내를 따라가세요.":L"정차했습니다. 공공차에서 내렸습니다.");
+        SetDialogue(arrived && car.oppositeStop?L"건너편에 도착했습니다. 횡단보도를 이용하세요.":arrived?L"도착했습니다. 입구까지 지도 안내를 따라가세요.":L"정차했습니다. 공공차에서 내렸습니다.");
     } else if(passenger>=0) {
         auto& n=m_Residents[passenger];
         n.car=-1;n.worldX=n.goalX=x;n.worldY=n.goalY=y;
@@ -724,6 +731,7 @@ void PrototypeWorld::CoordinateTransit()
 
 void PrototypeWorld::UpdateTransit(float dt)
 {
+    ClearTransitLanes(dt);
     CoordinateTransit();
     for(int i:m_DrivingCars) {
         auto& car=m_Cars[i];
@@ -735,7 +743,7 @@ void PrototypeWorld::UpdateTransit(float dt)
             // restored halfway through its last step from an older save.
             if(car.route.size()==1 && !(TrafficAt(car.route.back())&Curb) && car.progress>0.f) {
                 const auto last=car.route.back();
-                const int range=int(car.fuel/4.f-(1.f-car.progress)+.001f);
+                const int range=int(car.rangeMetres/4.f-(1.f-car.progress)+.001f);
                 auto path=DriveRoute(i,last,range,true,&last);
                 if(path.empty()) {car.speed=0;car.waitingForCar=true;break;}
                 path.push_back(last);
@@ -744,7 +752,7 @@ void PrototypeWorld::UpdateTransit(float dt)
             if(car.progress==0.f && car.stopping) {
                 if(TrafficAt(car.tile)&Curb) {car.route.clear();break;}
                 // The selected destination may be several kilometres away on an inner lane.
-                // Search outward for a closer reachable shoulder, bounded by remaining fuel.
+                // Search outward for a closer reachable shoulder, bounded by remaining charge.
                 if(car.route.size()>1) {
                     auto shortStop=DriveRoute(i,car.tile,(std::min)(32,int(car.route.size())-1),true);
                     if(!shortStop.empty()) car.route=std::move(shortStop);
@@ -771,16 +779,20 @@ void PrototypeWorld::UpdateTransit(float dt)
                 if(blocker>=0 || !legal || !TrafficStep(car.tile,next) || !(TrafficAt(car.route.front())&Curb)) {
                     if(car.retry>0.f) {car.speed=0.f;break;}
                     car.retry=.65f;
+                    if(blocker>=0 && m_Cars[blocker].passenger==EmptyCar && RelocateParkedCar(blocker)) {
+                        car.waitingForCar=true;car.retry=0;car.speed=0;break;
+                    }
+                    if(!car.stopping && car.passenger!=RelocatingCar && OppositeDropOff(i)) continue;
                     auto stop=car.route.front();
                     if((CarAt(stop,i) || !(TrafficAt(stop)&Curb)) &&
                        !ParkingNear(car.stopping?car.tile:car.destination,i,stop)) break;
                     if(stop==car.tile) {car.route.clear();break;}
-                    auto path=DriveRoute(i,stop,int(car.fuel/4.f));
+                    auto path=DriveRoute(i,stop,int(car.rangeMetres/4.f));
                     if(path.empty()) {
-                        if(car.passenger>=0 && (TrafficAt(car.tile)&Curb)) {
+                        if((TrafficAt(car.tile)&Curb) && (car.passenger!=PlayerPassenger || car.stopping)) {
                             car.stopping=true;car.route.clear();break;
                         }
-                        path=DriveRoute(i,car.tile,(std::min)(48,int(car.fuel/4.f)),true);
+                        path=DriveRoute(i,car.tile,(std::min)(48,int(car.rangeMetres/4.f)),true);
                         if(path.empty()) break;
                         car.stopping=true;
                     }
@@ -808,13 +820,13 @@ void PrototypeWorld::UpdateTransit(float dt)
             const float step=(std::min)(budget,segment);
             // Cell boundaries have integral metre readings. Anchor there so
             // the range does not drift with frame rate on long trips.
-            const float startFuel=std::round(car.fuel+WorldContent::TilesToMetres(car.progress));
+            const float startRange=std::round(car.rangeMetres+WorldContent::TilesToMetres(car.progress));
             const auto before=TransitPose(car);
             car.progress=step==segment?1.f:car.progress+step;
             const auto after=TransitPose(car);
             const float travel=std::hypot(after.x-before.x,after.y-before.y);
             car.wheelAngle=fmodf(car.wheelAngle+WorldContent::TilesToMetres(travel)/SupplyMesh::CarWheelRadius,6.28318531f);
-            car.fuel=fmaxf(0.f,startFuel-WorldContent::TilesToMetres(car.progress));
+            car.rangeMetres=fmaxf(0.f,startRange-WorldContent::TilesToMetres(car.progress));
             time-=WorldContent::TilesToMetres(step)/car.speed;
             if(step<segment) break;
             car.turnState=(std::max)(0,TurnState(car.tile,next,car.turnState));
@@ -831,7 +843,7 @@ void PrototypeWorld::UpdateTransit(float dt)
                 m_LastSignalBeat=beat;
             }
             m_PlayerX=car.X();m_PlayerY=car.Y();
-        } else {
+        } else if(car.passenger>=0) {
             auto& n=m_Residents[car.passenger];
             n.worldX=n.goalX=car.X();n.worldY=n.goalY=car.Y();
             if(auto* actor=m_SceneGraph.FindActor(m_ResidentActors[car.passenger])) actor->SetPosition(n.worldX,n.worldY);
