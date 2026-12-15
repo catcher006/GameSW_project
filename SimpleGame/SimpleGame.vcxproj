@@ -204,6 +204,7 @@
     <ClInclude Include="FrameProfile.h" />
     <ClInclude Include="HudArtwork.h" />
     <ClInclude Include="PrototypeWorld.h" />
+    <ClInclude Include="WorldArchive.h" />
     <ClInclude Include="WorldRenderingInternal.h" />
     <ClInclude Include="RendererInternal.h" />
     <ClInclude Include="WorldSimulationInternal.h" />
@@ -242,6 +243,7 @@
     <ClCompile Include="WorldTerrain.cpp" />
     <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldSave.cpp" />
+    <ClCompile Include="WorldLoad.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
     <ClCompile Include="WorldGeneration.cpp" />
     <ClCompile Include="WorldMap.cpp" />
