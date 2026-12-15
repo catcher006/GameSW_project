@@ -54,6 +54,27 @@ struct WorldExplorationTests
         assert(found);
         world.m_PlayerX=float(x);world.m_PlayerY=float(y);world.m_Interior={};
         world.m_CameraX=float(x-1);world.m_CameraY=float(y+1);
+        {
+            auto& pulse=world.m_Guards.front();
+            const auto pos=pulse.Position();
+            pulse.Lock(pos[0],pos[1]);
+            pulse.target=PrototypeWorld::PlayerTarget;
+            pulse.state=PrototypeWorld::GuardState::Recovering;
+            pulse.flash=.51f;pulse.timer=1.93f;
+            pulse.struck.push_back(PrototypeWorld::PlayerTarget);
+            const auto path=SaveFixturePath();
+            assert(world.SaveGame(path));
+            auto copy=PrototypeWorld::LoadGame(path,nullptr,1280,720);
+            DeleteFileW(path.c_str());
+            assert(copy);
+            auto& saved=copy->m_Guards.front();
+            assert(saved.locked && saved.flash==pulse.flash && saved.struck==pulse.struck);
+            assert(saved.markX==pulse.markX && saved.markY==pulse.markY);
+            copy->m_PlayerX=pos[0]+.33f;copy->m_PlayerY=pos[1];
+            const float hp=copy->m_Health;
+            copy->UpdateSupplyGuard(saved,.1f);
+            assert(copy->m_Health==hp);
+        }
         world.m_Guards.clear();world.m_Guards.resize(3);
         auto& front=world.m_Guards[0];
         auto& farGuard=world.m_Guards[1];
@@ -108,6 +129,55 @@ struct WorldExplorationTests
         assert(world.m_Weapons.ammo==3 && !world.m_Weapons.reloading);
         world.EndCombat();
         assert(!world.InCombat() && !world.Aiming());
+        using Attack=PrototypeWorld::GuardAttack;
+        using State=PrototypeWorld::GuardState;
+        bool seen[3]={};
+        for(int i=0;i<20;++i) {
+            auto bot=front;
+            bot.home={i,0};bot.offset=0;bot.patrol=i!=0;
+            bot.Lock(i+.7f,0);
+            seen[int(bot.Attack())]=true;
+            assert(bot.Damage()==(bot.Attack()==Attack::Pulse?24.f:bot.Attack()==Attack::Laser?30.f:36.f));
+            assert(bot.Covers(i+.7f,0));
+            assert(!bot.Covers(i+1.2f,1));
+            assert(bot.Covers(i+.25f,0)==(bot.Attack()!=Attack::Drop));
+            assert(bot.Covers(i+.7f,.22f)==(bot.Attack()!=Attack::Laser));
+        }
+        assert(seen[0] && seen[1] && seen[2]);
+        assert(world.m_Residents.size()>=2);
+        auto& a=world.m_Residents[0];auto& b=world.m_Residents[1];
+        for(auto kind:{Attack::Pulse,Attack::Laser,Attack::Drop}) {
+            auto bot=front;
+            bot.disabled=false;bot.health=100;bot.patrol=kind!=Attack::Pulse;bot.offset=0;
+            for(int i=0;i<=3;++i) {bot.home={x+i,y};if(bot.Attack()==kind) break;}
+            assert(bot.Attack()==kind);
+            const float start=float(bot.home[0]),mark=start+.6f;
+            bot.target=PrototypeWorld::PlayerTarget;bot.timer=.1f;bot.state=State::Windup;
+            bot.Lock(mark,y);
+            world.m_Health=100;world.m_PlayerX=start+10;world.m_PlayerY=float(y);
+            for(auto npc:{&a,&b}) {
+                npc->wasPlayer=false;npc->health=100;npc->interior={};
+                npc->worldX=mark;npc->worldY=float(y);npc->machineRecovery=1;
+            }
+            world.UpdateSupplyGuard(bot,.1f);
+            assert(bot.state==State::Recovering && bot.flash>0 && world.m_Health==100);
+            if(kind==Attack::Drop) assert(a.health==64 && b.health==64);
+            else assert(a.health==100 && b.health==100);
+            world.m_PlayerX=mark;
+            world.UpdateSupplyGuard(bot,.19f);
+            if(kind==Attack::Pulse) assert(world.m_Health==76 && a.health==76 && b.health==76);
+            if(kind==Attack::Laser) assert(world.m_Health<100 && world.m_Health>70);
+            b.worldX=start+10;
+            const float escaped=b.health;
+            world.UpdateSupplyGuard(bot,.5f);
+            assert(b.health==escaped);
+            assert(fabsf(100-a.health-bot.Damage())<.001f);
+            assert(fabsf(world.m_Health-(kind==Attack::Laser?70.f:kind==Attack::Pulse?76.f:100.f))<.001f);
+            front=bot;front.state=State::Windup;front.timer=.1f;
+            world.BlockSupplyGuard();
+            assert(front.state==State::Recovering && front.flash==0);
+        }
+        std::cout<<"PASS: pulse, laser and drop footprints, locked target and block"<<std::endl;
         std::cout<<"PASS: mouse stance, unarmed rejection, auto reload, manual direction, miss, first contact, stagger, collapse"<<std::endl;
     }
     static void RemovePopulationFlag(std::string& data) {
@@ -1323,7 +1393,7 @@ struct WorldExplorationTests
             auto cancelled=PrototypeWorld::LoadGame(save,nullptr,1280,720);
             assert(cancelled);
             cancelled->m_Residents[worker].health=8.f;
-            cancelled->ApplyResidentHit(worker);
+            cancelled->ApplyResidentHit(worker,cancelled->m_Guards.front().Damage());
             const auto& locker=cancelled->m_PlayerLockers.at(shop);
             assert(cancelled->m_CityWorkshops[city].oreOrder==Order::None &&
                 locker[ItemArt::Ore]==batch && locker[ItemArt::Cell]==1 && !locker[ItemArt::MachinePart]);
@@ -3373,7 +3443,7 @@ struct WorldExplorationTests
                     assert(resumed->m_Guards.front().state==State::Windup && resumed->m_Guards.front().target==0);
                     resumed->BlockSupplyGuard();
                     assert(resumed->m_Guards.front().state==State::Windup);
-                    for(int tick=0;tick<14;++tick) resumed->UpdateSupplyGuard(resumed->m_Guards.front(),.1f);
+                    for(int tick=0;tick<16;++tick) resumed->UpdateSupplyGuard(resumed->m_Guards.front(),.1f);
                     assert(npc.machineRecovery>0.f && resumed->m_Health==health);
                     assert(resumed->SaveGame(name));
                     const float remaining=npc.machineRecovery;
@@ -3384,8 +3454,8 @@ struct WorldExplorationTests
                     assert(loaded->m_Residents[0].machineRecovery==0.f);
                 }
                 waitForWindup();
-                for(int i=0;i<14;++i) w.Update(.1f);
-                assert(w.m_Bleeding && w.m_Health<=health-8 && w.m_Health>health-9 && w.m_Resources[5]==2);
+                for(int i=0;i<16;++i) w.Update(.1f);
+                assert(w.m_Bleeding && w.m_Health<=health-24 && w.m_Health>health-25 && w.m_Resources[5]==2);
                 const float healthAfterStrike=w.m_Health, timeAfterStrike=w.m_WorldSeconds;
                 const auto noFurtherStrike=[&] {
                     const float bleedLoss=(w.m_WorldSeconds-timeAfterStrike)*PrototypeWorld::kBleedingPerSecond;
@@ -5875,7 +5945,7 @@ struct WorldExplorationTests
         guard.target=PrototypeWorld::PlayerTarget;
         guard.state=State::Windup;guard.timer=.2f;
         w.UpdateSupplyGuard(guard,.25f);
-        assert(w.m_Health==92.f && w.m_Bleeding && w.m_WoundRestRemaining==PrototypeWorld::kWoundRestSeconds);
+        assert(w.m_Health==76.f && w.m_Bleeding && w.m_WoundRestRemaining==PrototypeWorld::kWoundRestSeconds);
 
         const auto& shop=w.m_Facilities[w.m_LocalWorkshop];
         w.m_Interior={ModularBuildings::ForFacility(shop.type),shop.x,shop.y,0,-1,w.m_LocalWorkshop,true};
@@ -5884,7 +5954,7 @@ struct WorldExplorationTests
         w.ToggleSleep();
         assert(!w.IsSleeping());
         w.Update(.25f);
-        assert(w.m_Health<92.f && w.m_Bleeding);
+        assert(w.m_Health<76.f && w.m_Bleeding);
         w.m_Resources[ItemArt::MedicalSupplies]=1;
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path));

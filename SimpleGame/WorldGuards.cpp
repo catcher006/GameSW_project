@@ -45,11 +45,93 @@ void PrototypeWorld::IndexGuardCandidates()
     }
 }
 
+void PrototypeWorld::DistrictGuard::Lock(float x,float y)
+{
+    const auto p=Position();
+    markX=x;markY=y;locked=true;struck.clear();
+    if(Attack()==GuardAttack::Pulse) { markX=p[0];markY=p[1]; }
+}
+
+bool PrototypeWorld::DistrictGuard::Covers(float x,float y) const
+{
+    const auto p=Position();
+    if(Attack()!=GuardAttack::Laser)
+        return hypotf(x-markX,y-markY)<=(patrol?DropRadius:PulseRadius);
+    const float vx=markX-p[0],vy=markY-p[1];
+    const float f=fminf(1.f,fmaxf(0.f,((x-p[0])*vx+(y-p[1])*vy)/fmaxf(.000001f,vx*vx+vy*vy)));
+    return hypotf(x-p[0]-vx*f,y-p[1]-vy*f)<=BeamWidth;
+}
+
+// One locked attack can affect any number of outdoor actors, including late arrivals.
+void PrototypeWorld::ResolveGuardArea(DistrictGuard& guard,float elapsed,bool initial)
+{
+    const float before=DistrictGuard::FlashSeconds-guard.flash;
+    const float duration=fminf(guard.flash,elapsed);
+    guard.flash=fmaxf(0.f,guard.flash-duration);
+    const auto kind=guard.Attack();
+    if((kind==GuardAttack::Drop && !initial) ||
+       (kind==GuardAttack::Pulse && before>=DistrictGuard::WaveSeconds) ||
+       (kind==GuardAttack::Laser && duration<=0.f)) return;
+    const auto origin=guard.Position();
+    auto contact=[&](int id,float x,float y) {
+        if(!guard.Covers(x,y)) return;
+        if(kind==GuardAttack::Pulse) {
+            const float d=hypotf(x-origin[0],y-origin[1]);
+            if(d>guard.WaveRadius(before+duration)+.04f || d+.04f<guard.WaveRadius(before)) return;
+            if(std::find(guard.struck.begin(),guard.struck.end(),id)!=guard.struck.end()) return;
+        }
+        const float dx=x-origin[0],dy=y-origin[1];
+        for(int step=1;step<=12;++step)
+            if(!CanWalk(origin[0]+dx*step/12.f,origin[1]+dy*step/12.f)) return;
+        const bool first=std::find(guard.struck.begin(),guard.struck.end(),id)==guard.struck.end();
+        if(first) guard.struck.push_back(id);
+        const float damage=kind==GuardAttack::Laser?guard.Damage()*duration/DistrictGuard::FlashSeconds:guard.Damage();
+        if(id!=PlayerTarget) {
+            ApplyResidentHit(id,damage);
+            return;
+        }
+        if(first) {
+            m_InjurySite=1+int((unsigned(guard.district)+unsigned(m_WorldSeconds))%3u);
+            m_Wrapped=false;m_WoundRestRemaining=kWoundRestSeconds;
+            m_Bleeding=true;m_Sleeping=false;m_WakeAt=0.f;
+            CancelCrafting();
+        }
+        ApplyPlayerDamage(damage);
+        if(first && !IsIncapacitated()) SetDialogue("[부상] 출혈이 시작됐습니다. 안전한 곳에서 지혈하세요.");
+    };
+    if(m_Interior.model<0 && !IsIncapacitated()) contact(PlayerTarget,m_PlayerX,m_PlayerY);
+    for(int i=0;i<int(m_Residents.size());++i) {
+        const auto& npc=m_Residents[i];
+        if(npc.IsAutonomous() && npc.interior.model<0) contact(i,npc.worldX,npc.worldY);
+    }
+}
+
 void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 {
     guard.impactRemaining=fmaxf(0.f,guard.impactRemaining-dt);
     if(guard.disabled) {
         guard.collapseRemaining=fmaxf(0.f,guard.collapseRemaining-dt);
+        return;
+    }
+    if(guard.flash>0.f) ResolveGuardArea(guard,dt,false);
+    if(guard.state==GuardState::Windup) {
+        if(!guard.locked) {
+            // Old saves only recorded the actor id.
+            const bool npc=guard.target>=0 && guard.target<int(m_Residents.size());
+            guard.Lock(npc?m_Residents[guard.target].worldX:m_PlayerX,npc?m_Residents[guard.target].worldY:m_PlayerY);
+            if(guard.patrol) guard.timer=DistrictGuard::ChargeSeconds;
+        }
+        guard.timer-=dt;
+        if(guard.timer>0.f) return;
+        const float overshoot=-guard.timer;
+        guard.flash=DistrictGuard::FlashSeconds;
+        guard.state=GuardState::Recovering;
+        guard.timer=fmaxf(0.f,2.f-overshoot);
+        const auto p=guard.Position();
+        if(hypotf(p[0]-m_PlayerX,p[1]-m_PlayerY)<4.f)
+            m_Sounds.emit(guard.Attack()==GuardAttack::Laser?GameSound::Cue::Ray:
+                guard.Attack()==GuardAttack::Drop?GameSound::Cue::Fall:GameSound::Cue::Wave);
+        ResolveGuardArea(guard,overshoot,true);
         return;
     }
     if(guard.state==GuardState::Recovering && guard.timer>0.f) {
@@ -70,14 +152,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
             if(!CanWalk(pos[0]+dx*i/12.f,pos[1]+dy*i/12.f)) return;
         selected=id; best=distance; targetX=x; targetY=y;
     };
-    // Commit the warning and strike to one target; losing sight cancels that attack.
-    if(guard.state==GuardState::Windup) {
-        if(guard.target==PlayerTarget && m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
-        if(guard.target>=0) {
-            const auto& npc=m_Residents[guard.target];
-            if(npc.IsAutonomous() && npc.interior.model<0) consider(guard.target,npc.worldX,npc.worldY);
-        }
-    } else {
+    {
         if(m_Interior.model<0 && !IsIncapacitated()) consider(PlayerTarget,m_PlayerX,m_PlayerY);
         for(int i:m_GuardCandidates[GuardStrip(guard.patrol?pos[0]:float(home[0]))]) {
             const auto& npc=m_Residents[i];
@@ -85,6 +160,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         }
     }
     if(selected==NoTarget) {
+        guard.locked=false;
         guard.target=NoTarget;
         guard.state=GuardState::Idle;
         guard.timer=0.f;
@@ -110,27 +186,8 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         return;
     }
     if(guard.timer>0.f) return;
-    const float reach=.85f;
+    const float reach=guard.Reach();
     const float distance=hypotf(dx,dy);
-    if(guard.state==GuardState::Windup) {
-        if(distance<=reach) {
-            if(selected==PlayerTarget) {
-                m_InjurySite=1+int((unsigned(guard.district)+unsigned(m_WorldSeconds))%3u);
-                m_Wrapped=false;
-                m_WoundRestRemaining=kWoundRestSeconds;
-                m_Bleeding=true;
-                m_Sleeping=false;m_WakeAt=0.f;
-                ApplyPlayerDamage(8.f);
-                if(!IsIncapacitated())
-                    SetDialogue("[부상] 출혈이 시작됐습니다. 안전한 곳에서 의료 소모품으로 지혈하세요.");
-            } else {
-                ApplyResidentHit(selected);
-            }
-        }
-        guard.state=GuardState::Recovering;
-        guard.timer=2.f;
-        return;
-    }
     if(!guard.patrol && homeDistance>kGuardPursuitLimit) {
         guard.state=GuardState::Warning;
         guard.offset=fmaxf(0.f,guard.offset-dt*.5f);
@@ -138,8 +195,14 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     }
     if(distance<=reach) {
         guard.state=GuardState::Windup;
-        guard.timer=1.2f;
-        if(selected==PlayerTarget) SetDialogue("[경비 로봇] 작동음이 높아지고 타격 암을 듭니다. 왼쪽 Ctrl로 막거나 Shift와 이동 키로 달려서 거리를 벌리세요.");
+        guard.timer=DistrictGuard::ChargeSeconds;
+        guard.Lock(targetX,targetY);
+        if(selected==PlayerTarget) {
+            m_Sounds.emit(GameSound::Cue::Scan);
+            SetDialogue(guard.Attack()==GuardAttack::Laser?"순찰형 · 레이저 경로를 벗어나세요.":
+                guard.Attack()==GuardAttack::Drop?"탐사형 · 보라색 표식 밖으로 이동하세요.":
+                "경비형 · 전기 펄스 범위 밖으로 이동하세요.");
+        }
         return;
     }
     guard.state=GuardState::Pursuit;

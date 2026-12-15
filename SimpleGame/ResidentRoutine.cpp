@@ -78,15 +78,16 @@ void PrototypeWorld::MoveResidentPossessions(ResidentNpc& npc,PlayerInventory& i
     npc.walking=npc.running=false;
 }
 
-void PrototypeWorld::ApplyResidentHit(int resident)
+void PrototypeWorld::ApplyResidentHit(int resident,float damage)
 {
     auto& npc=m_Residents[resident];
     if(!npc.IsAutonomous()) return;
-    npc.health=fmaxf(0.f,npc.health-8.f);
+    const bool reportHit=npc.machineRecovery<=0.f;
+    npc.health=fmaxf(0.f,npc.health-damage);
     if(npc.health>0.f) {
         npc.machineRecovery=8.f;
         if(npc.health<=76.f && npc.woundAge==0.f) npc.woundAge=.01f;
-        RecordMonitorEvent(npc.village,"machine_attack","경비 로봇에 맞은 주민이 잠시 쉬고 있습니다.",
+        if(reportHit) RecordMonitorEvent(npc.village,"machine_attack","경비 로봇에 맞은 주민이 잠시 쉬고 있습니다.",
             MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
         return;
     }
@@ -329,6 +330,10 @@ void PrototypeWorld::ResolvePlayerDeath()
     else FinishHomeVisit();
     m_NextHomeVisit=m_WorldSeconds+90.f;
     for(auto& guard:m_Guards) {
+        if(guard.state==GuardState::Windup || guard.flash>0.f) {
+            for(int& id:guard.struck) if(id==PlayerTarget) id=NoTarget;else if(id==successor) id=PlayerTarget;
+            continue;
+        }
         if(guard.target==PlayerTarget) {
             guard.target=NoTarget;
             if(guard.state!=GuardState::Recovering) {

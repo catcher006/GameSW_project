@@ -7,7 +7,7 @@
 namespace GameSound {
 constexpr int Rate=48000;
 enum class Cue { Select, Confirm, Bag, Pickup, Use, Drink, Door, Talk, Inspect,
-    Paved, Soil, Indoor, Gather, Craft, Repair, Pump, Restored, Impact, Hurt, Pulse, Charge, Ready, Count };
+    Paved, Soil, Indoor, Gather, Craft, Repair, Pump, Restored, Impact, Hurt, Pulse, Charge, Ready, Scan, Wave, Ray, Fall, Count };
 using Mask=std::uint32_t;
 static_assert(int(Cue::Count)<32,"event mask capacity");
 constexpr Mask bit(Cue cue) { return Mask(1)<<int(cue); }
@@ -69,6 +69,10 @@ class Mixer {
         case Cue::Repair:return .13f*(tap(t,140,n,25)+tap(t-.16f,190,n,25))+.08f*bell(782,t-.17f,9);
         case Cue::Pump:return .12f*tap(t,92,n,14)+.09f*bell(320+240*t,t-.16f,12)+.08f*tap(t-.34f,115,n,15);
         case Cue::Restored:return .10f*(bell(392,t,3)+bell(494,t-.16f,3)+bell(587,t-.32f,3)+bell(880,t-.55f,3));
+        case Cue::Scan:return .065f*(bell(680,t,22)+bell(940,t-.14f,21));
+        case Cue::Wave:return .17f*tap(t,118,.46f*n,10)+.08f*bell(292,t,10);
+        case Cue::Ray:return .13f*tap(t,1020.f-1700.f*t,.48f*n,16)+.05f*bell(1720,t,26);
+        case Cue::Fall:return .18f*tap(t,84,1.2f*n,12)+.09f*bell(544,t-.05f,11);
         case Cue::Charge:return .09f*tap(t,425,.7f*n,39)+.056f*bell(675,t-.07f,24);
         case Cue::Ready:return .11f*tap(t,230,n,35)+.055f*bell(890,t,22)+.044f*bell(1335,t-.05f,24);
         case Cue::Pulse:

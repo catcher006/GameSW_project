@@ -657,7 +657,7 @@ private:
     int FindSuccessor() const;
     void ResolvePlayerDeath();
     enum DeathReason { UnknownDeath, GuardInjury, Dehydration, Starvation, Infection };
-    void ApplyResidentHit(int resident);
+    void ApplyResidentHit(int resident,float damage);
     void FinishResidentDeath(int resident,DeathReason reason);
     void UpdateResidentHealth(int resident,float dt);
     bool SeekResidentAid(int resident);
@@ -1013,6 +1013,7 @@ private:
     bool CanSalvage(int index) const;
     void SalvageGuard(int index);
     bool ApplyBandage(bool improvised);
+    enum class GuardAttack { Pulse, Laser, Drop };
     struct DistrictGuard {
         int district=-1,target=NoTarget;
         GuardState state=GuardState::Idle;
@@ -1020,6 +1021,18 @@ private:
         WalkTile home{},approach{};
         bool patrol=false, outbound=true, facingRight=true;
         bool Surveyor() const {return patrol && ((unsigned(home[0])*2654435761u+unsigned(home[1])*65537u)&65536u);}
+        GuardAttack Attack() const { return !patrol?GuardAttack::Pulse:Surveyor()?GuardAttack::Drop:GuardAttack::Laser; }
+        static constexpr float ChargeSeconds=1.2f,FlashSeconds=.58f;
+        static constexpr float PulseRadius=.85f,DropRadius=.34f,BeamWidth=.13f;
+        float Damage() const { return Attack()==GuardAttack::Pulse?24.f:Attack()==GuardAttack::Laser?30.f:36.f; }
+        float Reach() const { return !patrol?PulseRadius:Surveyor()?1.65f:1.95f; }
+        float markX=0,markY=0,flash=0;
+        bool locked=false;
+        std::vector<int> struck;
+        static constexpr float WaveSeconds=.24f;
+        float WaveRadius(float age) const { return PulseRadius*fminf(1.f,age/WaveSeconds); }
+        void Lock(float x,float y);
+        bool Covers(float x,float y) const;
         float treadPhase=0.f;
         float health=100.f, collapseRemaining=0.f, impactRemaining=0.f;
         bool disabled=false, salvaged=false;
@@ -1042,7 +1055,9 @@ private:
     mutable std::array<int,11> m_EquipmentState{};
     mutable std::wstring m_EquipmentLabel;
     std::wstring m_RenderedPrompt;
+    void ResolveGuardArea(DistrictGuard& guard,float elapsed,bool initial);
     void UpdateSupplyGuard(DistrictGuard& guard,float dt);
+    void DrawGuardAttack(const DistrictGuard& guard,float x,float y);
     WalkTile m_WaterPoint{};
     int m_CisternSite=-1;
     int m_WaterServings=8;
