@@ -1216,6 +1216,8 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
 
 void PrototypeWorld::DismissDialogue()
 {
+    if(StorageOpen()) m_Sounds.emit(OpenFridge()?GameSound::Cue::FridgeClose:GameSound::Cue::DrawerClose);
+    else if(m_BagOpen) m_Sounds.emit(GameSound::Cue::Zip);
     m_Investigating=false;
     m_PlaceItem=m_MoveDecor=m_PlaceRoom=-1;
     m_Boarding=-1;m_MapOpen=false;m_VitalsOpen=false;

@@ -412,7 +412,7 @@ void PrototypeWorld::CollectGroundLoot(int index)
     actor->SetEnabled(false);
     m_SceneGraph.Cull(m_CameraX,m_CameraY,kChunkTileSize,ActiveChunkRadius());
     NotifyPickup(item);
-    m_Sounds.emit(GameSound::Cue::Pickup);
+    ItemSound(item);
 }
 
 bool PrototypeWorld::SelectCombat()

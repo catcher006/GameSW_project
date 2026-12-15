@@ -400,7 +400,7 @@ void PrototypeWorld::RepairBagSlot(int slot)
     m_Age[i]=0;
     RefreshBag(m_BagFilter);
     m_BagResult=std::wstring(Name(i))+L" 수선 완료";
-    m_Sounds.emit(GameSound::Cue::Craft);
+    m_Sounds.emit(GameSound::Cue::Sew);
 }
 
 void PrototypeWorld::StepHousehold(float dt)
@@ -468,7 +468,8 @@ void PrototypeWorld::StepHousehold(float dt)
     ++m_Resources[r.result];
     if(m_Outfit>=0 && !m_Resources[m_Outfit]) m_Outfit=-1;
     if(!m_Resources[ItemArt::Boots]) m_Boots=false;
-    m_Sounds.emit(GameSound::Cue::Craft);
+    m_Sounds.emit(r.site==CraftSite::Stove?GameSound::Cue::Cook:r.tool==ItemArt::Needle?GameSound::Cue::Sew:
+        r.result==ItemArt::ClothWrap || r.result==ItemArt::Thread?GameSound::Cue::Cut:GameSound::Cue::Craft);
     SetDialogue(std::wstring(L"[제작 완료] ")+Name(r.result)+L" +1");
     m_FeedbackItem=r.result;
 }
@@ -512,9 +513,11 @@ void PrototypeWorld::TryHouseholdItem(int item)
             if(m_FlashlightCharge>0.f) {SetDialogue("아직 건전지가 남았습니다.");return;}
             if(!m_Resources[Battery]) {SetDialogue("새 건전지가 필요합니다.");return;}
             --m_Resources[Battery];++m_Resources[SpentBattery];
+            m_Sounds.emit(GameSound::Cue::Battery);
             m_FlashlightCharge=100.f;m_FlashlightOn=false;
         }
         m_FlashlightOn=!m_FlashlightOn;
+        m_Sounds.emit(GameSound::Cue::Switch);
         SetDialogue(std::wstring(m_FlashlightOn?L"[손전등 켜기] ":L"[손전등 끄기] ")+std::to_wstring(int(ceilf(m_FlashlightCharge)))+L"%");
         break;
     case Bread: case Soup: case Potato: case Carrot:
@@ -666,6 +669,7 @@ void PrototypeWorld::PutDown(int item,const MovementLocation& location)
     if(ShelfDays(item)) m_Age.Move(item,m_Resources[item],1);
     else m_Age[item]=0;
     m_Dropped.push_back(drop);
+    m_Sounds.emit(GameSound::Cue::Drop);ItemSound(item);
     --m_Resources[item];
     if(m_Outfit==item && !m_Resources[item]) m_Outfit=-1;
     if(item==ItemArt::Boots && !m_Resources[item]) m_Boots=false;
@@ -694,7 +698,7 @@ bool PrototypeWorld::CollectDrop(int id)
         ++m_Resources[item];
         m_Dropped.erase(it);
         Gesture(4);
-        m_Sounds.emit(GameSound::Cue::Pickup);
+        ItemSound(item);
         NotifyPickup(item);
         return true;
     }
@@ -771,7 +775,7 @@ void PrototypeWorld::RefreshBag(int group)
     m_StorageOpen=false;
     m_BagFilter=group;
     m_CraftingOpen=false;
-    if(!m_BagOpen) m_Sounds.emit(GameSound::Cue::Bag);
+    if(!m_BagOpen) m_Sounds.emit(GameSound::Cue::Zip);
     m_ConversingResident=-1;m_ResidentPanel=0;
     m_PendingBarter={};
     m_HomeLayoutOpen=false;

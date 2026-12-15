@@ -801,7 +801,7 @@ void PrototypeWorld::CollectSupply(int index)
     ++m_Resources[item];
     m_TakenSupplies[SupplyKey()]|=1u<<index;
     Gesture(4);
-    m_Sounds.emit(GameSound::Cue::Pickup);
+    ItemSound(item);
     NotifyPickup(item);
 }
 
@@ -1044,8 +1044,14 @@ void PrototypeWorld::OpenContainer(int index)
         (FridgePowered()?L"냉장고  ·  냉장 중  ·  식품 전용":L"냉장고  ·  전력 없음  ·  통합전력시설 복구 필요"):
         kind==SupplyMesh::Wardrobe?L"옷장":kind==SupplyMesh::Shelves?L"선반":
         kind==SupplyMesh::FileDrawers?L"서랍장":kind==SupplyMesh::LockerBank?L"사물함":L"보관 상자";
-    m_Sounds.emit(GameSound::Cue::Bag);
+    m_Sounds.emit(OpenFridge()?GameSound::Cue::Seal:GameSound::Cue::Drawer);
     RefreshStorage();
+    const auto found=m_Containers.find(m_OpenBox);
+    const auto empty=[](const PlayerInventory& items) {
+        return std::none_of(items.begin(),items.end(),[](int n){return n>0;});
+    };
+    if(empty(m_VisibleFinds) && (found==m_Containers.end() || empty(found->second.items)))
+        m_Sounds.emit(GameSound::Cue::Search);
 }
 
 // Keep one authoritative site total for residents and players. An unassigned
@@ -1130,7 +1136,7 @@ int PrototypeWorld::TakeFind(int item,int requested)
     m_Age.Sync(item,m_Resources[item]);m_Age.Add(item,n,0.f);
     m_Resources[item]+=n;
     Gesture(item==rule.item && rule.tool?3:4);
-    m_Sounds.emit(GameSound::Cue::Pickup);
+    ItemSound(item);
     return n;
 }
 
@@ -1180,6 +1186,7 @@ int PrototypeWorld::MoveStock(int site,int item,bool deposit,int requested)
     m_MapDirty=true;
     m_Resources[item]+=deposit?-amount:amount;
     items[item]+=deposit?amount:-amount;
+    ItemSound(item);
     if(box && !deposit && std::none_of(items.begin(),items.end(),[](int count){return count>0;}))
         m_Containers.erase(m_OpenBox);
     if(!m_Resources[item] && m_Outfit==item) m_Outfit=-1;
@@ -1206,8 +1213,11 @@ void PrototypeWorld::OpenStorage(int focusItem)
     m_DialogueText=IsPlayersHome(site)?L"내 집 보관함":
         (WorkshopCityAt(site)>=0 || GetWorkSite(site).type==TypeId(FacilityType::FabricationRepairWorkshop))?
         L"공방 개인 보관함":L"물류창고 개인 보관함";
-    m_Sounds.emit(GameSound::Cue::Bag);
+    m_Sounds.emit(GameSound::Cue::Drawer);
     RefreshStorage(focusItem);
+    const auto locker=m_PlayerLockers.find(site);
+    if(locker==m_PlayerLockers.end() || std::none_of(locker->second.begin(),locker->second.end(),[](int n){return n>0;}))
+        m_Sounds.emit(GameSound::Cue::Search);
 }
 
 void PrototypeWorld::RefreshStorage(int focusItem)
