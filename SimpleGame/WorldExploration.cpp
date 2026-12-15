@@ -8393,5 +8393,3 @@ void PrototypeWorld::InitializeVillageWalk()
         break;
     }
 }
-
-#include "PublicTransit.inl"

@@ -1,8 +1,19 @@
+#include "stdafx.h"
+#include "PrototypeWorld.h"
+#include "ItemArt.h"
+#include "WorldScale.h"
+#include "SupplyMesh.h"
+#include "FacilityCatalog.h"
+#include "UrbanPlanning.h"
+#include <Windows.h>
+#include <algorithm>
+#include <cmath>
+
 // Public cars share world state. Road cells are four metres wide.
 // Only derive the road graph from the generated world, never from the map UI.
-#include <unordered_map>
 
 namespace {
+constexpr float TransitAcceleration=11.f;
 std::wstring TransitText(const std::string& s)
 {
     const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),nullptr,0);
@@ -16,115 +27,6 @@ std::wstring TransitKey(const std::wstring& text)
     for(auto c:text) if(c>L' ' && c!=L'　') key+=c;
     return key;
 }
-}
-
-bool PrototypeWorld::MotorRoad(WalkTile p) const
-{
-    if(p[0]<=-kWorldExtent || p[0]>=kWorldExtent || p[1]<=-kWorldExtent || p[1]>=kWorldExtent) return false;
-    const int cell=(p[1]+kWorldExtent)*kWorldSide+p[0]+kWorldExtent;
-    return (m_Terrain[cell]==Terrain::Bridge || (m_Terrain[cell]==Terrain::Road && m_RoadClasses[cell])) &&
-           !m_BuildingFootprints[cell] && !m_FacilityFootprints[cell] && CanWalk(float(p[0]),float(p[1]));
-}
-
-bool PrototypeWorld::CarAt(WalkTile p,int except) const
-{
-    return BlockingCar(p,except)>=0;
-}
-
-int PrototypeWorld::BlockingCar(WalkTile p,int except) const
-{
-    for(int i=0;i<int(m_Cars.size());++i) if(i!=except) {
-        const auto& car=m_Cars[i];
-        if(car.tile==p || (car.progress>0.f && car.route.back()==p)) return i;
-    }
-    return -1;
-}
-
-bool PrototypeWorld::ParkingNear(WalkTile site,int except,WalkTile& stop) const
-{
-    int best=100000;
-    for(int ring=0;ring<=32 && ring*ring<=best;++ring) {
-        for(int y=-ring;y<=ring;++y) for(int x=-ring;x<=ring;++x) {
-            if(abs(x)!=ring && abs(y)!=ring) continue;
-            const WalkTile p{{site[0]+x,site[1]+y}};
-            const int d=x*x+y*y;
-            if(d>=best || !(TrafficAt(p)&Curb) || CarAt(p,except)) continue;
-            // A second passenger must not claim an incoming car's last
-            // reachable parking space before it gets there.
-            bool reserved=false;
-            for(int i=0;i<int(m_Cars.size());++i)
-                if(i!=except && std::find(m_Cars[i].route.begin(),m_Cars[i].route.end(),p)!=m_Cars[i].route.end()) {
-                    reserved=true;break;
-                }
-            if(reserved) continue;
-            stop=p;best=d;
-        }
-    }
-    return best<100000;
-}
-
-int PrototypeWorld::TrafficAt(WalkTile p) const
-{
-    if(p[0]<=-kWorldExtent || p[0]>=kWorldExtent || p[1]<=-kWorldExtent || p[1]>=kWorldExtent) return 0;
-    return m_Traffic[(p[1]+kWorldExtent)*kWorldSide+p[0]+kWorldExtent];
-}
-
-void PrototypeWorld::BuildTraffic()
-{
-    m_Traffic.assign(m_RoadClasses.size(),0);
-    auto cell=[](int x,int y){return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
-    // The camera projects +X to the upper right and +Y to the upper left.
-    // The right-hand carriageway is south of the X axis, east of the Y axis.
-    for(const auto& r:m_RoadPaintSegments) {
-        const float mid=r.alongX?r.y:r.x;
-        for(int k=int(std::ceil(mid-r.halfWidth+.01f));k<=mid+r.halfWidth-.01f;++k) {
-            const int x=r.alongX?int(std::lround(r.x)):k,y=r.alongX?k:int(std::lround(r.y));
-            if(!MotorRoad({{x,y}})) continue;
-            const int at=cell(x,y);
-            auto& flags=m_Traffic[at];
-            const int flow=k==mid?Divider:r.alongX?(k<mid?East:West):(k>mid?North:South);
-            if(m_JunctionTiles[at] || (flags && (flags&(Flow|Divider))!=flow)) {flags=Junction;continue;}
-            flags=static_cast<unsigned char>(flow);
-            if(r.crossingDirection) flags|=Crossing;
-            else if(!r.nearJunction && !r.bridgeDeck && !r.bridgeApproach && !m_RailTiles[at] &&
-                    fabsf(k-mid)+.51f>=r.halfWidth && GetTerrain(x,y)==Terrain::Road)
-                flags|=Curb;
-        }
-    }
-    for(int i=0;i<int(m_Traffic.size());++i) {
-        if(m_JunctionTiles[i]) m_Traffic[i]=Junction;
-        else if(m_CrosswalkTiles[i]) m_Traffic[i]|=Crossing;
-    }
-    // No parking at corners or within two road cells of a zebra crossing.
-    for(int i=0;i<int(m_Traffic.size());++i) if(m_Traffic[i]&Curb) {
-        const int stride=m_Traffic[i]&(East|West)?1:kWorldSide;
-        for(int offset:{-2,-1,1,2}) {
-            const int n=i+stride*offset;
-            if(n<0 || n>=int(m_Traffic.size()) || (m_Traffic[n]&(Crossing|Junction)) ||
-               (m_Traffic[n]&Flow)!=(m_Traffic[i]&Flow)) {m_Traffic[i]&=~Curb;break;}
-        }
-    }
-}
-
-PrototypeWorld::WalkTile PrototypeWorld::LaneHeading(WalkTile p) const
-{
-    switch(TrafficAt(p)&Flow) {
-        case East:return {{1,0}};
-        case West:return {{-1,0}};
-        case North:return {{0,1}};
-        default:return {{0,-1}};
-    }
-}
-
-bool PrototypeWorld::TrafficStep(WalkTile from,WalkTile to) const
-{
-    const int a=TrafficAt(from),b=TrafficAt(to);
-    if(b&Divider) return false;
-    const int dir=to[0]>from[0]?East:to[0]<from[0]?West:to[1]>from[1]?North:South;
-    if((!(a&Flow) || (a&dir)) && (!(b&Flow) || (b&dir))) return true;
-    // A lateral move is only possible between two lanes of the same carriageway.
-    return (a&b&Flow) && !(a&dir) && !((a|b)&Crossing) &&
-           (dir&(East|West)?(a&(North|South)):(a&(East|West)));
 }
 
 void PrototypeWorld::InitializeTransit()
@@ -148,53 +50,6 @@ void PrototypeWorld::InitializeTransit()
     for(int i=0;i<int(m_Facilities.size());++i)
         if(m_Facilities[i].type==TypeId(WorldContent::FacilityType::TransitTerminal)) park(i);
     for(size_t i=0;i<m_Residents.size();i+=2) park(m_Residents[i].home);
-}
-
-std::vector<PrototypeWorld::WalkTile> PrototypeWorld::DriveRoute(int index,WalkTile goal,int limit,bool nearestCurb) const
-{
-    const auto start=m_Cars[index].tile;
-    if(limit<=0 || (!nearestCurb && (start==goal || !MotorRoad(goal)))) return {};
-    auto cell=[](WalkTile p){return (p[1]+kWorldExtent)*kWorldSide+p[0]+kWorldExtent;};
-    auto point=[](int n){return WalkTile{{n%kWorldSide-kWorldExtent,n/kWorldSide-kWorldExtent}};};
-    auto distance=[&](WalkTile p){return nearestCurb?0:abs(goal[0]-p[0])+abs(goal[1]-p[1]);};
-    if(distance(start)>limit) return {};
-    // Shortest orthogonal path. Prefer advancing along a street when costs tie.
-    struct Step {int from,travel;};
-    std::unordered_map<int,Step> visited;
-    visited.reserve(512);
-    for(int i=0;i<int(m_Cars.size());++i) if(i!=index) {
-        const auto& other=m_Cars[i];
-        // Moving traffic will have cleared distant cells by the time we get there.
-        if(other.passenger!=EmptyCar && abs(other.tile[0]-start[0])+abs(other.tile[1]-start[1])>2) continue;
-        visited[cell(other.tile)]={-1,0};
-        if(other.progress>0.f) visited[cell(other.route.back())]={-1,0};
-    }
-    using Node=std::tuple<int,int,int>;
-    std::priority_queue<Node> open;
-    const int origin=cell(start),end=cell(goal);
-    open.emplace(-distance(start),0,origin);
-    visited[origin]={-1,0};
-    while(!open.empty()) {
-        const auto current=open.top();open.pop();
-        const int at=std::get<2>(current),cost=std::get<1>(current);
-        if(nearestCurb?(at!=origin && (TrafficAt(point(at))&Curb)):at==end) {
-            std::vector<WalkTile> route;
-            for(int i=at;i!=origin;i=visited.at(i).from) route.push_back(point(i));
-            return route;
-        }
-        if(visited.at(at).travel!=cost) continue;
-        const auto here=point(at);
-        for(int offset:{1,-1,kWorldSide,-kWorldSide}) {
-            const int next=at+offset;
-            const auto p=point(next);
-            const int estimate=cost+1+distance(p);
-            const auto old=visited.find(next);
-            if(estimate>limit || (old!=visited.end() && old->second.travel<=cost+1) || !MotorRoad(p) || !TrafficStep(here,p)) continue;
-            visited[next]={at,cost+1};
-            open.emplace(-estimate,cost+1,next);
-        }
-    }
-    return {};
 }
 
 bool PrototypeWorld::CanBoard(int i) const
@@ -334,8 +189,6 @@ void PrototypeWorld::ShowTransitMap(MapZoom zoom)
                 m.pixels[v*w+u]=color;
         }
     };
-    if(m.tileScale<1.f)
-        for(const auto& r:m_RoadPaintSegments) mark(r.x,r.y,0x677f80,0);
     DrawBuildingLayer(dest);
     for(const auto& p:m.records) if(p.site<0 && p.kind!=Shuttle) mark(p.x,p.y,0xded8ab,3);
     float x=m_PlayerX,y=m_PlayerY;
@@ -525,21 +378,180 @@ void PrototypeWorld::AlignParkedCar(int index)
     car.direction=LaneHeading(car.tile);
 }
 
+// Interpolate a shared tangent at each road-cell boundary. The discrete
+// route remains authoritative for occupancy, fuel and saved journeys.
+// Fillet grid corners at their tangent points. Two consecutive left bends
+// share half the connecting run, forming a semicircle for a U-turn.
+float PrototypeWorld::TransitCurves(const PublicCar& c,CarPose* pose) const
+{
+    const int count=int(c.route.size());
+    auto point=[&](int n) {
+        if(n>0) return c.route[count-n];
+        auto p=c.tile;
+        for(int j=0;j<-n;++j) {
+            const auto h=j?c.history[j]:c.incoming;
+            p[0]-=h[0];p[1]-=h[1];
+        }
+        return p;
+    };
+    auto heading=[&](int n)->WalkTile {
+        if(n<0) return n==-1?c.incoming:c.history[-1-n];
+        if(n>=count) return {};
+        const auto p=point(n),q=point(n+1);
+        return {{q[0]-p[0],q[1]-p[1]}};
+    };
+    auto lateral=[&](int n) {
+        const auto a=point(n),b=point(n+1);
+        return (TrafficAt(a)&TrafficAt(b)&Flow) && LaneHeading(a)!=heading(n);
+    };
+    float cap=TransitSpeed;
+    // Blend a discrete lateral route step into the adjacent straight runs.
+    // Both the body yaw and the wheel angle follow the same S curve.
+    for(int i=-5;i<=(std::min)(count-1,pose?4:12);++i) {
+        if(heading(i)==WalkTile{} || !lateral(i)) continue;
+        const auto p=point(i),h=LaneHeading(p),side=heading(i);
+        auto room=[&](int dir) {
+            int n=0;
+            // Reserve half the run for a neighbouring manoeuvre. Keep
+            // the geometry fixed while braking so the car cannot jump.
+            while(n<8 && heading(i+dir*(n+1))==h) ++n;
+            float extent=heading(i+dir*(n+1))==WalkTile{}?fminf(4.f,float(n)):n*.5f;
+            // End on the last clear cell centre, leaving 2 m to the boundary.
+            const int clear=MergeClearance(p,point(i+1),dir);
+            return fminf(extent,fmaxf(0.f,float(clear)));
+        };
+        const float lead=room(-1),trail=room(1),span=lead+trail;
+        const float t=c.progress-i+lead;
+        // The generic corner spline must not start a lateral drift before
+        // this window or continue one after the vehicle has aligned.
+        if(pose && (i==1 || i==-1) && (t<0 || t>span+1)) {
+            pose->x=c.X();pose->y=c.Y();
+            pose->dx=float(h[0]);pose->dy=float(h[1]);
+        }
+        if(span<=0 || t>span+1) continue;
+        if(!pose) {
+            // Longer merges permit higher speed at lower peak curvature.
+            const float target=fminf(TransitSpeed,6.f+span*2.f);
+            cap=fminf(cap,sqrtf(target*target+84.f*fmaxf(0,-t)));
+            continue;
+        }
+        if(t<0) continue;
+        const float u=t/(span+1),v=1-u;
+        const float offset=u*u*u*(10-15*u+6*u*u);
+        const float slope=30*u*u*v*v/span;
+        const float norm=1.f/sqrtf(1+slope*slope);
+        const float forward=span*u-lead;
+        pose->x=p[0]+forward*h[0]+offset*side[0];
+        pose->y=p[1]+forward*h[1]+offset*side[1];
+        pose->dx=(h[0]+slope*side[0])*norm;
+        pose->dy=(h[1]+slope*side[1])*norm;
+        const float curvature=60*u*v*(1-2*u)*norm*norm*norm/(4*span*span);
+        pose->steering=(h[0]*side[1]-h[1]*side[0])*atanf(2.21f*curvature);
+        return cap;
+    }
+    const int end=(std::min)(count-1,pose?3:12);
+    for(int i=-2;i<=end;++i) {
+        const auto a=heading(i-1),b=heading(i);
+        const int sign=a[0]*b[1]-a[1]*b[0];
+        if(!sign || lateral(i-1) || lateral(i)) continue;
+        float radius=sign>0?2.5f:1.25f;
+        int hairpin=0;
+        for(int side:{-1,1}) {
+            const auto run=side<0?a:b;
+            int length=1;
+            while(length<5 && heading(i+(side<0?-length-1:length))==run) ++length;
+            const auto next=heading(i+(side<0?-length-1:length));
+            const auto other=side<0?b:a;
+            const bool reverse=next[0]==-other[0] && next[1]==-other[1];
+            if(reverse && length<=4 && sign>0) hairpin=side;
+            radius=fminf(radius,next==WalkTile{}?float(length):length*.5f);
+        }
+        const float t=c.progress-i;
+        if(pose && fabsf(t)>radius && fabsf(t)<1.f) {
+            const auto d=heading(0);
+            pose->x=c.X();pose->y=c.Y();pose->dx=float(d[0]);pose->dy=float(d[1]);
+        }
+        if(t>radius) continue;
+        if(!pose) {
+            // Route distance spans two radii per quarter circle.
+            const float target=hairpin?fminf(8.f,5.f*sqrtf(radius)):
+                fminf(sign>0?14.8f:10.5f,9.5f*sqrtf(radius));
+            const float metres=4.f*fmaxf(0.f,-t-radius);
+            cap=fminf(cap,sqrtf(target*target+21.f*metres));
+            continue;
+        }
+        if(t < -radius) continue;
+        const float angle=.785398163f*(1.f+t/radius);
+        const float sn=sinf(angle),cs=cosf(angle);
+        const auto p=point(i);
+        pose->x=p[0]+radius*((sn-1)*a[0]+(1-cs)*b[0]);
+        pose->y=p[1]+radius*((sn-1)*a[1]+(1-cs)*b[1]);
+        pose->dx=cs*a[0]+sn*b[0];pose->dy=cs*a[1]+sn*b[1];
+        const float blend=fminf(1.f,(radius+(hairpin?hairpin*t:-fabsf(t)))*4.f);
+        pose->steering=sign*blend*fminf(.66f,atanf(2.21f/(4.f*radius)));
+        break;
+    }
+    return cap;
+}
+
+PrototypeWorld::CarPose PrototypeWorld::TransitPose(const PublicCar& c) const
+{
+    if(c.route.empty()) return {c.X(),c.Y(),float(c.direction[0]),float(c.direction[1])};
+    const auto q=c.route.back();
+    const WalkTile d{{q[0]-c.tile[0],q[1]-c.tile[1]}};
+    const WalkTile before=c.incoming==WalkTile{}?d:c.incoming;
+    WalkTile after=d;
+    if(c.route.size()>1) {
+        const auto n=c.route[c.route.size()-2];
+        after={{n[0]-q[0],n[1]-q[1]}};
+    }
+    const float t=c.progress,u=1.f-t;
+    CarPose pose{};
+    auto axis=[&](int i,float& position) {
+        const float a=float(before[i]-d[i]),b=float(after[i]-d[i]);
+        // Uniform cubic B-spline. Nonnegative tangent weights prevent
+        // the nose from swinging away from a turn on approach.
+        position=c.tile[i]+t*d[i]+(t*t*t*b-u*u*u*a)/6.f;
+    };
+    axis(0,pose.x);axis(1,pose.y);
+    // Parallel lanes share their longitudinal heading across lateral steps.
+    auto forward=[&](WalkTile p,WalkTile next,WalkTile delta) {
+        return (TrafficAt(p)&Flow) && (TrafficAt(next)&Flow) &&
+            LaneHeading(p)==LaneHeading(next)?LaneHeading(p):delta;
+    };
+    const auto direction=forward(c.tile,q,d);
+    const auto prev=c.incoming==WalkTile{}?direction:
+        forward({{c.tile[0]-before[0],c.tile[1]-before[1]}},c.tile,before);
+    const auto next=c.route.size()>1?forward(q,c.route[c.route.size()-2],after):direction;
+    auto tangent=[&](int i) {
+        return direction[i]+.5f*(u*u*(prev[i]-direction[i])+t*t*(next[i]-direction[i]));
+    };
+    pose.dx=tangent(0);pose.dy=tangent(1);
+    const float length=std::hypot(pose.dx,pose.dy);
+    if(length<.001f) {pose.dx=float(d[0]);pose.dy=float(d[1]);}
+    else {pose.dx/=length;pose.dy/=length;}
+    TransitCurves(c,&pose);
+    return pose;
+}
+
 void PrototypeWorld::ReleaseCar(int index,bool arrived)
 {
     auto& car=m_Cars[index];
     const int passenger=car.passenger;
-    car.passenger=EmptyCar;car.route.clear();car.progress=0;car.stopping=false;
+    car.turnState=0;car.incoming={};car.history={};car.passenger=EmptyCar;car.route.clear();car.progress=0;car.stopping=false;
     car.speed=car.retry=car.blockedFor=0.f;
     car.yielding=car.waitingForCar=false;car.pace=TransitSpeed;
     AlignParkedCar(index);
     // The door opens towards a traversable side, never into a building.
     float x=car.X(),y=car.Y();
     const WalkTile curb{{car.tile[0]+car.direction[1],car.tile[1]-car.direction[0]}};
-    bool sidewalk=passenger>=0 && !MotorRoad(curb);
+    bool sidewalk=!MotorRoad(curb);
     for(int j=1;j<=10 && sidewalk;++j)
         sidewalk=CanWalk(x+.1f*j*car.direction[1],y-.1f*j*car.direction[0]);
-    if(sidewalk) {x=float(curb[0]);y=float(curb[1]);}
+    if(sidewalk) {
+        const float offset=passenger==PlayerPassenger?.62f:1.f;
+        x+=offset*car.direction[1];y-=offset*car.direction[0];
+    }
     else for(int sign:{1,-1}) {
         const float tx=x+.40f*sign*car.direction[1],ty=y-.40f*sign*car.direction[0];
         if(CanWalk(tx,ty)) {x=tx;y=ty;break;}
@@ -560,11 +572,10 @@ void PrototypeWorld::ReleaseCar(int index,bool arrived)
 // continuing along the pavement beyond a turn must not stop the car.
 float PrototypeWorld::PedestrianDistance(const PublicCar& car) const
 {
-    float nearest=10.f;
+    float nearest=16.f;
     const float cx=car.X(),cy=car.Y();
-    // At 16 m/s braking at 6 m/s² takes 21.3 m. Include the 5 m
-    // pedestrian buffer and one partially traversed 4 m cell.
-    constexpr int lookahead=8;
+    // Include the stopping distance and pedestrian buffer at cruise speed.
+    constexpr int lookahead=13;
     const int count=(std::min)(lookahead,int(car.route.size()));
     auto consider=[&](float x,float y) {
         if(fabsf(x-cx)>lookahead+1 || fabsf(y-cy)>lookahead+1) return;
@@ -575,9 +586,10 @@ float PrototypeWorld::PedestrianDistance(const PublicCar& car) const
             const float along=dx*(x-from[0])+dy*(y-from[1]);
             const float side=fabsf(dx*(y-from[1])-dy*(x-from[0]));
             const float distance=k+along-car.progress;
-            const bool crossing=(TrafficAt(from)|TrafficAt(to))&Crossing;
+            // A passenger exits 0.40 tiles from the lane centre. Keep a
+            // margin for floating-point error at large world coordinates.
             if(along>=0.f && along<=1.f && distance>.01f && distance<nearest &&
-               side<(distance<.45f?.37f:crossing?.94f:.55f)) nearest=distance;
+               side<.37f) nearest=distance;
             from=to;
         }
     };
@@ -613,9 +625,9 @@ void PrototypeWorld::CoordinateTransit()
     };
     auto eta=[](const PublicCar& c,int k) {
         const float metres=WorldContent::TilesToMetres(fmaxf(0.f,k-c.progress));
-        const float accelerate=fmaxf(0.f,(TransitSpeed*TransitSpeed-c.speed*c.speed)/16.f);
-        if(metres<=accelerate) return (sqrtf(c.speed*c.speed+16.f*metres)-c.speed)/8.f;
-        return (TransitSpeed-c.speed)/8.f+(metres-accelerate)/TransitSpeed;
+        const float accelerate=fmaxf(0.f,(TransitSpeed*TransitSpeed-c.speed*c.speed)/(2*TransitAcceleration));
+        if(metres<=accelerate) return (sqrtf(c.speed*c.speed+2*TransitAcceleration*metres)-c.speed)/TransitAcceleration;
+        return (TransitSpeed-c.speed)/TransitAcceleration+(metres-accelerate)/TransitSpeed;
     };
     auto committed=[](const PublicCar& c,int k) {return k==0 || (k==1 && c.progress>0.f);};
     auto straight=[&](const PublicCar& c,int k) {
@@ -667,7 +679,7 @@ void PrototypeWorld::CoordinateTransit()
         // at a painted line. An immediate conflict holds the next cell.
         rear.pace=fminf(rear.pace,available/clearIn);
     };
-    constexpr int horizon=9;
+    constexpr int horizon=13;
     for(size_t i=0;i<m_DrivingCars.size();++i) {
         auto& a=m_Cars[m_DrivingCars[i]];
         for(size_t j=i+1;j<m_DrivingCars.size();++j) {
@@ -691,6 +703,16 @@ void PrototypeWorld::UpdateTransit(float dt)
         car.yielding=car.waitingForCar=false;
         car.retry=fmaxf(0.f,car.retry-dt);
         while(time>0.f && !car.route.empty()) {
+            // Revalidate before entering the final cell, including a trip
+            // restored halfway through its last step from an older save.
+            if(car.route.size()==1 && !(TrafficAt(car.route.back())&Curb) && car.progress>0.f) {
+                const auto last=car.route.back();
+                const int range=int(car.fuel/4.f-(1.f-car.progress)+.001f);
+                auto path=DriveRoute(i,last,range,true,&last);
+                if(path.empty()) {car.speed=0;car.waitingForCar=true;break;}
+                path.push_back(last);
+                car.route=std::move(path);
+            }
             if(car.progress==0.f && car.stopping) {
                 if(TrafficAt(car.tile)&Curb) {car.route.clear();break;}
                 // The selected destination may be several kilometres away on an inner lane.
@@ -707,7 +729,18 @@ void PrototypeWorld::UpdateTransit(float dt)
                    (car.blockedFor<2.f || m_Cars[blocker].yielding || m_Cars[blocker].speed>0.f)) {
                     car.speed=0.f;car.waitingForCar=true;break;
                 }
-                if(blocker>=0 || !TrafficStep(car.tile,next) || !(TrafficAt(car.route.front())&Curb)) {
+                // Old saves may still contain a turn planned without lane rules.
+                bool legal=true;
+                if((TrafficAt(car.tile)&Flow) && !(TrafficAt(next)&Flow)) {
+                    int state=0;
+                    auto prev=car.tile;
+                    for(auto it=car.route.rbegin();it!=car.route.rend();++it) {
+                        state=TurnState(prev,*it,state);
+                        if(state<=0) {legal=state==0;break;}
+                        prev=*it;
+                    }
+                }
+                if(blocker>=0 || !legal || !TrafficStep(car.tile,next) || !(TrafficAt(car.route.front())&Curb)) {
                     if(car.retry>0.f) {car.speed=0.f;break;}
                     car.retry=.65f;
                     auto stop=car.route.front();
@@ -728,37 +761,33 @@ void PrototypeWorld::UpdateTransit(float dt)
                 car.retry=0.f;
                 car.direction={{next[0]-car.tile[0],next[1]-car.tile[1]}};
             }
-            // Neither a zebra crossing nor a junction mandates a stop.
-            // Brake for actual conflicts, turns and the final parking manoeuvre.
-            const int roadClass=m_RoadClasses[(car.tile[1]+kWorldExtent)*kWorldSide+car.tile[0]+kWorldExtent];
-            float cap=roadClass<=1?LocalStreetSpeed:TransitSpeed;
+            // Keep cruise speed across empty junctions and lane changes.
             const float remaining=WorldContent::TilesToMetres(float(car.route.size())-car.progress);
-            cap=fminf(cap,sqrtf(4.f+12.f*remaining));
-            // Ease off before a bend over several cells instead of stepping
-            // directly from cruising speed to cornering speed at the turn.
-            for(int k=1;k<=5 && k<int(car.route.size());++k) {
-                const auto p=car.route[car.route.size()-k],q=car.route[car.route.size()-k-1];
-                if(q[0]-p[0]==car.direction[0] && q[1]-p[1]==car.direction[1]) continue;
-                cap=fminf(cap,sqrtf(25.f+48.f*(k-car.progress)));
-                break;
-            }
+            float cap=fminf(TransitCurves(car,nullptr),sqrtf(4.f+18.f*remaining));
             const float pedestrian=PedestrianDistance(car);
             if(pedestrian<=1.25f) {car.speed=0.f;car.yielding=true;break;}
             cap=fminf(cap,sqrtf(48.f*(pedestrian-1.25f)));
             if(car.pace<=.01f) {car.speed=0.f;car.waitingForCar=true;break;}
             cap=fminf(cap,car.pace);
-            car.speed=fminf(cap,car.speed+time*8.f);
+            car.speed=fminf(cap,car.speed+time*TransitAcceleration);
             const float budget=WorldContent::MetresToTiles(car.speed*time);
             const float segment=1.f-car.progress;
             const float step=(std::min)(budget,segment);
             // Cell boundaries have integral metre readings. Anchor there so
             // the range does not drift with frame rate on long trips.
             const float startFuel=std::round(car.fuel+WorldContent::TilesToMetres(car.progress));
+            const auto before=TransitPose(car);
             car.progress=step==segment?1.f:car.progress+step;
+            const auto after=TransitPose(car);
+            const float travel=std::hypot(after.x-before.x,after.y-before.y);
+            car.wheelAngle=fmodf(car.wheelAngle+WorldContent::TilesToMetres(travel)/SupplyMesh::CarWheelRadius,6.28318531f);
             car.fuel=fmaxf(0.f,startFuel-WorldContent::TilesToMetres(car.progress));
             time-=WorldContent::TilesToMetres(step)/car.speed;
             if(step<segment) break;
-            car.tile=next;car.route.pop_back();car.progress=0.f;
+            car.turnState=(std::max)(0,TurnState(car.tile,next,car.turnState));
+            std::copy_backward(car.history.begin(),car.history.end()-1,car.history.end());
+            car.history[0]=car.direction;
+            car.incoming=car.direction;car.tile=next;car.route.pop_back();car.progress=0.f;
         }
         car.blockedFor=car.waitingForCar?car.blockedFor+dt:0.f;
         if(car.retry>0.f) car.speed=0.f;

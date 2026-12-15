@@ -102,12 +102,19 @@ template<class Archive> bool PrototypeWorld::ArchiveTransit(Archive& a)
     a(count);
     if(!a.good() || count<0 || count>1024) return false;
     if(a.reading()) {m_Cars.assign(count,PublicCar{});m_Riding=-1;}
+    auto validRoad=[&](WalkTile p) {
+        if(MotorRoad(p)) return true;
+        if(!a.reading() || p[0]<=-kWorldExtent || p[0]>=kWorldExtent ||
+           p[1]<=-kWorldExtent || p[1]>=kWorldExtent) return false;
+        const int at=(p[1]+kWorldExtent)*kWorldSide+p[0]+kWorldExtent;
+        return std::binary_search(m_FormerRoadEdges.begin(),m_FormerRoadEdges.end(),at);
+    };
     for(int i=0;i<count;++i) {
         auto& c=m_Cars[i];
         int steps=int(c.route.size());
         a(c.tile[0],c.tile[1],c.direction[0],c.direction[1],c.fuel,c.passenger,
           c.destination[0],c.destination[1],c.progress,c.stopping,steps);
-        if(!a.good() || !MotorRoad(c.tile) || !(c.fuel>=0 && c.fuel<=TankRange) ||
+        if(!a.good() || !validRoad(c.tile) || !(c.fuel>=0 && c.fuel<=TankRange) ||
            !(c.progress>=0 && c.progress<1.f) || steps<0 || steps>int(TankRange/4) ||
            c.passenger<PlayerPassenger || c.passenger>=int(m_Residents.size()) ||
            (c.passenger==EmptyCar)!=(steps==0) || (!steps && c.progress!=0.f) ||
@@ -122,7 +129,7 @@ template<class Archive> bool PrototypeWorld::ArchiveTransit(Archive& a)
         for(auto it=c.route.rbegin();it!=c.route.rend();++it) {
             auto& p=*it;
             a(p[0],p[1]);
-            if(!a.good() || !MotorRoad(p) || abs(p[0]-prev[0])+abs(p[1]-prev[1])!=1) return false;
+            if(!a.good() || !validRoad(p) || abs(p[0]-prev[0])+abs(p[1]-prev[1])!=1) return false;
             if(it==c.route.rbegin() && c.progress>0.f &&
                (p[0]-prev[0]!=c.direction[0] || p[1]-prev[1]!=c.direction[1])) return false;
             prev=p;
@@ -1537,6 +1544,35 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
         // Early v58 saves predate lane-aware parking. Occupied cars keep their
         // interpolated position and revalidate the route at the next cell.
         for(int i=0;i<int(world->m_Cars.size());++i) world->AlignParkedCar(i);
+        // Older trips can occupy the strip now reserved for pedestrians.
+        // Repair only affected routes, after all other cars have been read.
+        for(int i=0;i<int(world->m_Cars.size());++i) {
+            auto& c=world->m_Cars[i];
+            if(c.passenger==EmptyCar) continue;
+            if(world->MotorRoad(c.tile) && std::all_of(c.route.begin(),c.route.end(),
+                [&](WalkTile p){return world->MotorRoad(p);})) {
+                // A save from before protected crossings may already be part
+                // way into a forbidden shift. Resume in the original lane
+                // and let the normal step validator replan before moving.
+                if(c.progress<=0 || c.route.empty() || world->TrafficStep(c.tile,c.route.back())) continue;
+                c.progress=0;
+                c.direction=world->LaneHeading(c.tile);
+            } else {
+                WalkTile start,stop;
+                if(!world->ParkingNear(c.tile,i,start)) return {};
+                c.tile=start;c.progress=0;c.direction=world->LaneHeading(start);
+                if(!c.stopping && world->ParkingNear(c.destination,i,stop))
+                    c.route=world->DriveRoute(i,stop,int(c.fuel/4.f));
+                else c.route.clear();
+                if(c.route.empty()) {world->ReleaseCar(i,false);continue;}
+            }
+            if(c.passenger==PlayerPassenger) {
+                world->m_PlayerX=c.X();world->m_PlayerY=c.Y();
+            } else {
+                auto& n=world->m_Residents[c.passenger];
+                n.worldX=n.goalX=c.X();n.worldY=n.goalY=c.Y();
+            }
+        }
     }
     if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;

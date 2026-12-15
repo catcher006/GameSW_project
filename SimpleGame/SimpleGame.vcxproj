@@ -224,7 +224,8 @@
     <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldSave.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
-    <ClInclude Include="PublicTransit.inl" />
+    <ClCompile Include="TrafficRouting.cpp" />
+    <ClCompile Include="PublicTransit.cpp" />
     <ClCompile Include="Renderer.cpp" />
     <ClCompile Include="PlayerModelRenderer.cpp" />
     <ClCompile Include="BackgroundRenderer.cpp" />

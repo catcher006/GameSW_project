@@ -1,6 +1,7 @@
 #include "../SimpleGame/BuildingModel.h"
 #include "../SimpleGame/FacilityArtRules.h"
 #include "../SimpleGame/ScreenScale.h"
+#include <unordered_set>
 #include <crtdbg.h>
 #include <Windows.h>
 #include <algorithm>
@@ -3507,6 +3508,171 @@ struct WorldExplorationTests
             c.direction={{(to[0]>from[0])-(to[0]<from[0]),(to[1]>from[1])-(to[1]<from[1])}};
             for(auto pos=to;pos!=from;pos[0]-=c.direction[0],pos[1]-=c.direction[1]) c.route.push_back(pos);
         };
+        // Rotate the same three-lane approach through all four headings.
+        for(int flow:{W::East,W::North,W::West,W::South}) {
+            const P a{{0,0}};
+            w.m_Traffic[cell(0,0)]=flow;
+            const auto h=w.LaneHeading(a);
+            const P left{{-h[1],h[0]}},right{{h[1],-h[0]}};
+            auto set=[&](P p,int f){w.m_Traffic[cell(p[0],p[1])]=f;};
+            set(h,W::Junction);
+            for(int mask=0;mask<4;++mask) {
+                set(left,mask&1?0:flow);set(right,mask&2?0:flow);
+                const int state=w.TurnState(a,h,0);
+                const P l{{h[0]+left[0],h[1]+left[1]}},r{{h[0]+right[0],h[1]+right[1]}};
+                set(l,W::Junction);set(r,W::Junction);
+                const int turn=w.TurnState(h,l,state);
+                assert((turn>=0)==bool(mask&1));
+                assert((w.TurnState(h,r,state)>=0)==bool(mask&2));
+                assert(w.TurnState(h,a,state)<0);
+                if(turn>=0) assert(w.TurnState(l,left,turn)>=0);
+                set(l,0);set(r,0);
+            }
+            set(h,0);set(left,0);set(right,0);set(a,0);
+        }
+        // Eastbound to southbound: the westmost southbound lane is the curb.
+        {
+            P entry{{-1,0}},center{{0,0}},edge{{0,-1}},exit{{0,-2}};
+            w.m_Traffic[cell(-1,0)]=W::East;
+            w.m_Traffic[cell(0,0)]=w.m_Traffic[cell(0,-1)]=W::Junction;
+            w.m_Traffic[cell(0,-2)]=W::South|W::Crossing;
+            const int turn=w.TurnState(center,edge,w.TurnState(entry,center,0));
+            assert(turn>0);
+            w.m_Traffic[cell(-1,-2)]=W::South;
+            assert(w.TurnState(edge,exit,turn)<0);
+            w.m_Traffic[cell(-1,-2)]=0;
+            assert(w.TurnState(edge,exit,turn)==0);
+            w.m_Traffic[cell(0,-2)]=w.m_Traffic[cell(-1,0)]=W::Curb;
+        }
+        for(int sign:{-1,1}) {
+            W::PublicCar car;car.tile={{-2,0}};
+            for(int x=-2;x<=2;++x) for(int y:{0,sign}) w.m_Traffic[cell(x,y)]=W::East;
+            car.route={P{{2,sign}},P{{1,sign}},P{{0,sign}},P{{0,0}},P{{-1,0}}};
+            float lastX=-3,lastY=0;
+            for(int n=0;n<5;++n) {
+                for(int sample=0;sample<20;++sample) {
+                    car.progress=sample*.05f;
+                    auto pose=w.TransitPose(car);
+                    assert(pose.x>lastX && pose.y*sign>=lastY-.0001f && pose.dx>.9f);
+                    if(n==2 && sample==10) assert(sign*pose.dy>.35f && fabsf(pose.y*sign-.5f)<.001f);
+                    lastX=pose.x;lastY=pose.y*sign;
+                }
+                const auto q=car.route.back();
+                car.incoming={{q[0]-car.tile[0],q[1]-car.tile[1]}};
+                std::copy_backward(car.history.begin(),car.history.end()-1,car.history.end());
+                car.history[0]=car.incoming;car.tile=q;car.route.pop_back();
+            }
+            for(int x=-2;x<=2;++x) for(int y:{0,sign}) w.m_Traffic[cell(x,y)]=W::Curb;
+        }
+        // The continuous curve must stay straight until the rear clears
+        // the protected strip and settle before the front reaches it.
+        for(int zone:{W::Crossing,W::Junction}) {
+            W::PublicCar car;car.tile={{-3,0}};
+            for(int x=-3;x<=3;++x) for(int y:{0,1})
+                w.m_Traffic[cell(x,y)]=abs(x)==2?(zone==W::Junction?zone:W::East|zone):W::East;
+            for(int x=3;x>=0;--x) car.route.push_back(P{{x,1}});
+            for(int x=0;x>-3;--x) car.route.push_back(P{{x,0}});
+            assert(w.TrafficStep({{0,0}},{{0,1}}));
+            while(!car.route.empty()) {
+                for(int n=0;n<20;++n) {
+                    car.progress=n*.05f;
+                    const auto pose=w.TransitPose(car);
+                    if(fabsf(pose.x)>=1.f) {
+                        assert(fabsf(pose.y-(pose.x>0?1.f:0.f))<.0001f);
+                        assert(fabsf(pose.dy)<.0001f && fabsf(pose.steering)<.0001f);
+                    }
+                }
+                auto q=car.route.back();car.incoming={{q[0]-car.tile[0],q[1]-car.tile[1]}};
+                std::copy_backward(car.history.begin(),car.history.end()-1,car.history.end());
+                car.history[0]=car.incoming;car.tile=q;car.route.pop_back();
+            }
+            for(int x=-3;x<=3;++x) for(int y:{0,1}) w.m_Traffic[cell(x,y)]=W::Curb;
+        }
+        // A full-speed merge uses 32 m of straight road. Check that
+        // neither the front wheels nor the body snaps sideways.
+        {
+            W::PublicCar car;car.tile={{-4,0}};car.speed=W::TransitSpeed;
+            for(int x=-4;x<=4;++x) for(int y:{0,1}) w.m_Traffic[cell(x,y)]=W::East;
+            for(int x=4;x>=0;--x) car.route.push_back(P{{x,1}});
+            for(int x=0;x>-4;--x) car.route.push_back(P{{x,0}});
+            float lastX=-5,peak=0;
+            while(!car.route.empty()) {
+                for(int n=0;n<10;++n) {
+                    car.progress=n*.1f;
+                    const auto pose=w.TransitPose(car);
+                    assert(pose.x>lastX && pose.dx>.97f && fabsf(pose.steering)<.05236f);
+                    peak=fmaxf(peak,fabsf(pose.steering));lastX=pose.x;
+                }
+                auto q=car.route.back();car.incoming={{q[0]-car.tile[0],q[1]-car.tile[1]}};
+                std::copy_backward(car.history.begin(),car.history.end()-1,car.history.end());
+                car.history[0]=car.incoming;car.tile=q;car.route.pop_back();
+            }
+            assert(peak>.03f);
+            for(int x=-4;x<=4;++x) for(int y:{0,1}) w.m_Traffic[cell(x,y)]=W::Curb;
+        }
+        for(int width=2;width<=11;++width) {
+            W::RoadPaintSegment road{};road.halfWidth=.5f*width;
+            assert(road.lanes()==width/2);
+            for(int lane=0;lane<road.lanes();++lane) {
+                const float center=.5f*(road.boundary(lane)+road.boundary(lane+1));
+                assert(center==road.halfWidth-.5f-(road.lanes()-1-lane));
+            }
+        }
+        for(int sign:{-1,1}) {
+            W::PublicCar c;
+            c.direction={{1,0}};
+            c.tile={{-6,0}};c.route={P{{-5,sign}},P{{-5,0}}};
+            for(int x=-6;x<=-4;++x) for(int y:{0,sign}) w.m_Traffic[cell(x,y)]=W::East;
+            w.m_Traffic[cell(-6,0)]=W::East;
+            assert(w.TransitSignal(c)==sign);
+            assert(w.TrafficStep({{-5,0}},{{-5,sign}}));
+            for(int zone:{W::Crossing,W::Junction}) for(int y:{0,sign}) for(int x=-6;x<=-4;++x) {
+                w.m_Traffic[cell(x,y)]=W::East|zone;
+                assert(!w.TrafficStep({{-5,0}},{{-5,sign}}));
+                w.m_Traffic[cell(x,y)]=W::East;
+            }
+            c.route.pop_back();c.tile={{-5,0}};
+            assert(w.TransitSignal(c)==sign);
+            c.route.clear();assert(!w.TransitSignal(c));
+            w.m_Traffic[cell(-5,sign)]=W::West;
+            assert(!w.TrafficStep({{-5,0}},{{-5,sign}}));
+            w.m_Traffic[cell(-5,sign)]=W::East|W::Crossing;
+            assert(!w.TrafficStep({{-5,0}},{{-5,sign}}));
+            for(int x=-6;x<=-4;++x) for(int y:{0,sign}) w.m_Traffic[cell(x,y)]=W::Curb;
+            w.m_Traffic[cell(-6,0)]=W::Curb;
+            c.tile={{-1,0}};c.route={P{{0,sign}},P{{0,0}}};
+            assert(w.TransitSignal(c)==sign);
+            float last=-1.f;
+            for(int n=0;n<=40;++n) {
+                if(n==20) {c.incoming={{1,0}};c.tile=c.route.back();c.route.pop_back();}
+                c.progress=(n<20?n:n-20)/20.f;
+                const auto pose=w.TransitPose(c);
+                const float yaw=atan2f(sign*pose.dy,pose.dx);
+                assert(yaw>=last && (n==0 || yaw-last<.11f));
+                if(n==20) assert(fabsf(yaw-.785398f)<.001f && pose.x<0 && sign*pose.y>0);
+                last=yaw;
+            }
+            assert(fabsf(last-1.570796f)<.001f);
+        }
+        // A four-cell reversal must follow one radius, including at the seam.
+        {
+            W::PublicCar u;u.tile={{-2,0}};
+            u.route={{ {-2,4} },{ {-1,4} },{ {0,4} },{ {0,3} },{ {0,2} },{ {0,1} },{ {0,0} },{ {-1,0} }};
+            for(int step=0;step<8;++step) {
+                for(int frame=0;frame<10;++frame) {
+                    u.progress=frame*.1f;
+                    auto pose=w.TransitPose(u);
+                    const float yaw=(step+u.progress)*3.14159265f/8;
+                    assert(fabsf(std::hypot(pose.x+2,pose.y-2)-2)<.001f);
+                    assert(fabsf(pose.dx-cosf(yaw))<.001f && fabsf(pose.dy-sinf(yaw))<.001f);
+                    if(step || frame) assert(pose.steering>0);
+                }
+                auto q=u.route.back();
+                u.incoming={{q[0]-u.tile[0],q[1]-u.tile[1]}};
+                std::copy_backward(u.history.begin(),u.history.end()-1,u.history.end());
+                u.history[0]=u.incoming;u.tile=q;u.route.pop_back();
+            }
+        }
         auto& a=w.m_Cars[0];auto& b=w.m_Cars[1];
         auto tick=[&](float dt) {
             w.UpdateTransit(dt);
@@ -3525,6 +3691,16 @@ struct WorldExplorationTests
             assert(a.route.empty() && b.route.empty() && a.tile==a.destination && b.tile==b.destination);
             return stopped;
         };
+        // A walker beside the crossing and a change of road class should
+        // not slow a car with an empty route ahead.
+        drive(0,{-5,0},{9,0},W::TransitSpeed);
+        drive(1,{-5,5},{9,5},W::TransitSpeed);
+        w.m_RoadClasses[cell(-5,0)]=1;
+        w.m_PlayerX=-3;w.m_PlayerY=.40f;
+        tick(.05f);assert(a.speed==W::TransitSpeed);
+        w.m_PlayerY=0;tick(.05f);assert(a.speed<W::TransitSpeed);
+        w.m_PlayerX=w.m_PlayerY=30;
+        w.m_RoadClasses[cell(-5,0)]=2;
         for(float dt:{.05f,.25f}) {
             drive(0,{-6,0},{9,0},10.f);drive(1,{0,-6},{0,9},10.f);
             tick(dt);
@@ -3603,8 +3779,26 @@ struct WorldExplorationTests
         auto ptr=std::make_unique<W>(nullptr,1280,720,seed);
         auto& w=*ptr;
         assert(w.m_Cars.size()>20);
+        {
+            std::unordered_set<int> road;
+            for(const auto& r:w.m_RoadCorridors)
+                road.insert((r.y+W::kWorldExtent)*W::kWorldSide+r.x+W::kWorldExtent);
+            for(int cell:road) {
+                int degree=0;
+                for(int d:{1,-1,W::kWorldSide,-W::kWorldSide}) degree+=int(road.count(cell+d));
+                assert(degree>=2);
+            }
+            std::cout<<"No dead ends across "<<road.size()<<" centreline cells"<<std::endl;
+        }
+        int even=0,odd=0;
+        for(const auto& road:w.m_RoadPaintSegments) {
+            if(road.halfWidth==road.lanes()) {++even;assert(road.boundary(0)==0);}
+            else ++odd;
+        }
+        printf("Road sections even=%d odd=%d\n",even,odd);
+        assert(even>0);
         for(const auto& c:w.m_Cars) {
-            assert(w.TrafficAt(c.tile)&W::Curb);
+            assert((w.TrafficAt(c.tile)&W::Curb) && w.OuterLane(c.tile));
             assert(c.direction==w.LaneHeading(c.tile));
             assert(!(w.TrafficAt(c.tile)&(W::Crossing|W::Junction)));
         }
@@ -3616,13 +3810,14 @@ struct WorldExplorationTests
             walker.retreatGuard=-1;
             for(const auto& paint:w.m_RoadPaintSegments) {
                 if(!paint.crossingDirection || paint.bridgeDeck) continue;
-                const int x=int(std::lround(paint.x)),y=int(std::lround(paint.y));
+                const int x=int(std::floor(paint.x)),y=int(std::floor(paint.y));
                 const int dx=paint.alongX?0:1,dy=paint.alongX?1:0;
                 const int r=int(std::ceil(paint.halfWidth));
-                const W::WalkTile a{{x-dx*r,y-dy*r}},b{{x+dx*r,y+dy*r}};
+                const int farEdge=int(paint.halfWidth*2)+1-r;
+                const W::WalkTile a{{x-dx*r,y-dy*r}},b{{x+dx*farEdge,y+dy*farEdge}};
                 if(w.MotorRoad(a) || w.MotorRoad(b) || !w.CanWalk(a[0],a[1]) || !w.CanWalk(b[0],b[1])) continue;
                 auto path=w.ResidentWorkPath(walker,a,b);
-                if(path.size()!=2*r+1) continue;
+                if(path.size()!=r+farEdge+1) continue;
                 for(auto p:path) if(w.MotorRoad(p)) assert(w.TrafficAt(p)&W::Crossing);
                 if(++checked==16) break;
             }
@@ -3791,6 +3986,7 @@ struct WorldExplorationTests
             walker.worldX=float(car.route.back()[0]);walker.worldY=float(car.route.back()[1]);
             for(int tick=0;tick<12;++tick) w.UpdateTransit(.25f);
             assert(car.yielding && car.progress==0.f && car.tile==start && car.fuel==W::FuelRange);
+            assert(car.wheelAngle==0.f);
             walker=saved;
             const auto target=car.route.back();
             auto& flags=w.m_Traffic[(target[1]+W::kWorldExtent)*W::kWorldSide+target[0]+W::kWorldExtent];
@@ -3798,6 +3994,7 @@ struct WorldExplorationTests
             flags|=W::Crossing;
             w.UpdateTransit(.25f);
             assert(!car.yielding && !car.waitingForCar && car.progress>0.f && car.speed>0.f);
+            assert(fabsf(car.wheelAngle-4.f*car.progress/.375f)<.001f);
             flags=before;
         }
         w.Update(.1f);
@@ -3815,12 +4012,14 @@ struct WorldExplorationTests
         }
         auto& parked=r.m_Cars.front();
         assert(parked.direction==r.LaneHeading(landing));
+        assert(r.OuterLane(parked.tile));
         assert(!r.Riding() && parked.tile==landing && parked.passenger==W::EmptyCar && r.CanBoard(0));
         assert(std::abs(parked.fuel-(W::FuelRange-distance))<.12f);
         r.m_MoveLeft=false;
         r.BoardCar(0);r.SearchTransit(L"내 거처");assert(r.m_Trip.ready);
         r.DepartTransit();r.Update(.1f);r.StopTransit();
         for(int i=0;i<1000 && r.Riding();++i) r.Update(.1f);
+        assert(r.OuterLane(parked.tile));
         assert((r.TrafficAt(parked.tile)&W::Curb) && parked.direction==r.LaneHeading(parked.tile));
         assert(!r.Riding() && parked.fuel>0 && parked.fuel<W::FuelRange-distance);
         w.StopTransit();
@@ -3831,6 +4030,17 @@ struct WorldExplorationTests
         w.m_PlayerX=car.X()+4;
         npc.worldX=car.X();npc.worldY=car.Y();npc.workRoute.assign(150,w.WorkAccess(selected));
         npc.nextRideCheck=0;npc.threatWait=npc.machineRecovery=0;npc.jobSite=-1;
+        // Player pins may be farther from a curb than the resident's
+        // eight-cell walking limit. Verify that refusal, then request the
+        // very same route with the reachable curb as the walk target.
+        W::WalkTile curb{};
+        assert(w.ParkingNear(access,0,curb));
+        if(std::hypot(curb[0]-access[0],curb[1]-access[1])>8.f) {
+            w.TryResidentRide(0);
+            assert(npc.car<0 && car.passenger==W::EmptyCar);
+            npc.nextRideCheck=0;
+            npc.workRoute.assign(150,curb);
+        }
         w.TryResidentRide(0);
         assert(npc.car==0 && car.passenger==0 && !w.CanBoard(0));
         const float before=car.fuel;

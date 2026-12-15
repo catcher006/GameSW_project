@@ -170,6 +170,12 @@
     <ClCompile Include="HudArtwork.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="TrafficRouting.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="PublicTransit.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="PrototypeWorld.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>

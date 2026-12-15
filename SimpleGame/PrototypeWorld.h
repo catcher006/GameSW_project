@@ -732,20 +732,29 @@ private:
     int CurrentWorkSite() const;
     int HomeResident(int address) const;
     static constexpr int EmptyCar=-1, PlayerPassenger=-2;
-    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=16.f, LocalStreetSpeed=10.f;
+    static constexpr float FuelRange=4000.f, TankRange=16000.f, TransitSpeed=22.f;
     struct PublicCar {
         WalkTile tile{},direction{{0,-1}},destination{};
         int passenger=EmptyCar;
+        int turnState=0; // Entry lane permissions retained across in-junction replanning.
         float fuel=FuelRange,progress=0.f;
         bool stopping=false;
         float speed=0.f,retry=0.f,blockedFor=0.f;
         // Recomputed from all active routes before anyone moves this tick.
         float pace=TransitSpeed;
+        float wheelAngle=0.f; // Visual phase only, frozen when parked.
+        WalkTile incoming{};
+        std::array<WalkTile,16> history{}; // Recent step directions, newest first.
         bool yielding=false,waitingForCar=false;
         std::vector<WalkTile> route; // next road cell is at the back
         float X() const {return tile[0]+direction[0]*progress;}
         float Y() const {return tile[1]+direction[1]*progress;}
     };
+    struct CarPose {float x,y,dx,dy,steering=0.f;};
+    float TransitCurves(const PublicCar& car,CarPose* pose) const;
+    CarPose TransitPose(const PublicCar& car) const;
+    int TransitSignal(const PublicCar& car) const;
+    bool OuterLane(WalkTile p) const;
     std::vector<PublicCar> m_Cars;
     int m_Boarding=-1,m_Riding=-1;
     TripPlan m_Trip{};
@@ -756,6 +765,8 @@ private:
     std::vector<unsigned char> m_Traffic;
     int TrafficAt(WalkTile p) const;
     void BuildTraffic();
+    int TurnState(WalkTile from,WalkTile to,int state) const;
+    int MergeClearance(WalkTile from,WalkTile to,int side) const;
     bool TrafficStep(WalkTile from,WalkTile to) const;
     WalkTile LaneHeading(WalkTile p) const;
     std::vector<int> m_DrivingCars;
@@ -766,7 +777,7 @@ private:
     bool MotorRoad(WalkTile tile) const;
     bool CarAt(WalkTile tile,int except) const;
     bool ParkingNear(WalkTile site,int except,WalkTile& stop) const;
-    std::vector<WalkTile> DriveRoute(int car,WalkTile destination,int limit,bool nearestCurb=false) const;
+    std::vector<WalkTile> DriveRoute(int car,WalkTile destination,int limit,bool nearestCurb=false,const WalkTile* startOverride=nullptr) const;
     void AlignParkedCar(int index);
     int NearbyCar() const;
     bool CanBoard(int car) const;
