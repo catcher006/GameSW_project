@@ -341,7 +341,7 @@ private:
         float dryTime=0.f, hungryTime=0.f, woundAge=0.f, nextAidCheck=0.f;
         float diedAt=-1.f;
         int deathCause=0;
-        bool interred=false;
+        bool interred=false, replaced=false;
         float mournUntil=0.f;
         int lostFriend=-1;
         bool wasPlayer=false, warnedIntruder=false;
@@ -653,6 +653,10 @@ private:
     bool m_WorldEnded=false;
     bool m_HasDrill=false;
     int FindSuccessor() const;
+    std::vector<int> m_ArrivalSources;
+    float m_NextVacancyCheck=0.f;
+    void AppendResident(int source);
+    bool FillVacancy(bool advance);
     void ResolvePlayerDeath();
     enum DeathReason { UnknownDeath, GuardInjury, Dehydration, Starvation, Infection };
     void ApplyResidentHit(int resident,float damage);

@@ -5926,6 +5926,76 @@ struct WorldExplorationTests
         std::cout<<"PASS: deprivation, infection, treatment, unique remains and restart"<<std::endl;
     }
 
+    static void CheckRenewal()
+    {
+        using W=PrototypeWorld;
+        W w(nullptr,1280,720,20260915u);
+        const auto path=SaveFixturePath();
+        // v58 stored the original patrol prefix. The checksum covers the payload.
+        auto guards=w.m_Guards;
+        assert(w.m_OriginalGuardCount==87);
+        w.m_Guards.resize(w.m_OriginalGuardCount);
+        assert(w.SaveGame(path));
+        {
+            std::fstream legacy(path,std::ios::binary|std::ios::in|std::ios::out);
+            legacy.write("REASCEND-58 ",12);
+            assert(legacy.good());
+        }
+        auto migrated=W::LoadGame(path,nullptr,1280,720);
+        assert(migrated && migrated->m_Guards.size()==guards.size());
+        w.m_Guards=std::move(guards);
+        const int total=int(w.m_Residents.size());
+        int id=total-1;
+        while(id>=0 && (w.m_Residents[id].home<0 || w.m_Residents[id].village==w.m_StartCity)) --id;
+        assert(id>=0 && w.m_Guards.size()>100);
+        const int home=w.m_Residents[id].home;
+        w.m_Residents[id].health=0;
+        w.FinishResidentDeath(id,W::Starvation);
+        assert(!w.FillVacancy(false));
+        w.m_WorldSeconds+=DayLighting::SecondsPerDay;
+        assert(w.FillVacancy(false) && !w.FillVacancy(false));
+        assert(w.HomeResident(home)==total && w.m_Residents[total].IsAutonomous());
+        w.InterruptGuard(0,200.f);
+        assert(w.m_Guards[0].disabled);
+        assert(w.SaveGame(path));
+        auto loaded=W::LoadGame(path,nullptr,1280,720);
+        assert(loaded && loaded->HomeResident(home)==total);
+        int sources=0;
+        for(int site=0;site<int(w.m_Facilities.size()+w.m_Buildings.size()) && sources<5;++site) {
+            w.m_Interior=w.HomeEntrance(site);
+            if(w.m_Interior.model<0) continue;
+            const auto& items=w.RoomSupplies();
+            if(items.size()<3 || items[2].item!=ItemArt::Ammo) continue;
+            w.m_PlayerX=items[2].x;w.m_PlayerY=items[2].y;w.m_PlayerElevation=items[2].feet.z;
+            w.CollectSupply(2);
+            w.CollectSupply(2);
+            ++sources;
+            assert(w.m_Weapons.reserve==6*sources && !w.m_Resources[ItemArt::Ammo]);
+        }
+        assert(sources==5);
+        assert(w.SaveGame(path));
+        auto pickups=W::LoadGame(path,nullptr,1280,720);
+        assert(pickups && pickups->m_Weapons.reserve==30 && (pickups->TakenSupplies()&4u));
+        DeleteFileW(path.c_str());
+        auto& g=loaded->m_Guards[0];
+        assert(g.disabled && g.respawnAt==w.m_Guards[0].respawnAt);
+        loaded->UpdateSupplyGuard(g,2.f);
+        assert(g.disabled);
+        loaded->m_WorldSeconds=g.respawnAt;
+        loaded->m_PlayerX=float(g.home[0]);loaded->m_PlayerY=float(g.home[1]);
+        loaded->UpdateSupplyGuard(g,.1f);
+        assert(g.disabled);
+        loaded->m_PlayerX+=20.f;
+        for(auto& npc:loaded->m_Residents) npc.worldX=loaded->m_PlayerX;
+        loaded->UpdateSupplyGuard(g,.1f);
+        assert(!g.disabled && !g.salvaged && g.health==100.f);
+        loaded->m_Residents.back().health=0;
+        loaded->FinishResidentDeath(total,W::Dehydration);
+        for(auto& npc:loaded->m_Residents) npc.health=0.f;
+        assert(loaded->FindSuccessor()<0 && loaded->FillVacancy(true) && loaded->FindSuccessor()==total+1);
+        std::cout<<"PASS: "<<w.m_Guards.size()<<" guards, respawn, vacancy, migration and succession"<<std::endl;
+    }
+
     static void CheckSuccession()
     {
         CheckNeighbors();
@@ -6054,11 +6124,12 @@ struct WorldExplorationTests
         for(auto& npc:w->m_Residents) if(npc.IsAutonomous()) npc.health=0.f;
         w->ApplyPlayerDamage(100.f);
         w->Update(.25f);
-        assert(w->m_WorldEnded && w->IsIncapacitated() && w->m_Remains.size()==3);
+        assert(!w->m_WorldEnded && !w->IsIncapacitated() && w->m_Remains.size()==3);
+        const int arrival=w->m_ControlledResident;
+        assert(arrival==int(w->m_Residents.size())-1 && w->m_ArrivalSources.back()==first);
+        assert(w->PlayerHome()==w->m_Residents[first].home);
         reload();
-        const float stoppedAt=w->m_WorldSeconds;
-        w->Update(1.f);
-        assert(w->m_WorldEnded && w->m_WorldSeconds==stoppedAt && w->m_Remains.size()==3);
+        assert(w->m_ControlledResident==arrival && w->m_Remains.size()==3);
         DeleteFileW(path.c_str());
 
         auto prior=std::make_unique<PrototypeWorld>(nullptr,1280,720,42u);
@@ -7179,6 +7250,9 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--resident-threat")==0) {
         WorldExplorationTests::CheckResidentWorkInterruption();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--renewal")==0) {
+        WorldExplorationTests::CheckRenewal();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--succession")==0) {
         WorldExplorationTests::CheckSuccession();return 0;
     }
@@ -7263,6 +7337,7 @@ int main(int argc,char** argv) {
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
     WorldExplorationTests::CheckResidentWorkInterruption();
+    WorldExplorationTests::CheckRenewal();
     WorldExplorationTests::CheckSuccession();
     WorldExplorationTests::CheckPlayerSurvival();
     WorldExplorationTests::StarterLoop();

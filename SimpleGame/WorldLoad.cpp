@@ -20,6 +20,17 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=18 && !(input>>expanded)) return {};
     auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed,static_cast<WorldContent::LayoutVersion>(layout),expanded);
     ProgressArchive archive(input);
+    if(format>=59 && (input>>std::ws).peek()=='A') {
+        std::string tag;
+        size_t count=0;
+        if(!(input>>tag>>count) || tag!="ARRIVALS" || count>data.size()/100) return {};
+        for(size_t i=0;i<count;++i) {
+            int source=-1;
+            if(!(input>>source) || source<0 || source>=int(world->m_Residents.size()) ||
+               world->m_Residents[source].replaced || world->m_Residents[source].home<0) return {};
+            world->AppendResident(source);
+        }
+    }
     std::vector<DistrictGuard> additional;
     if(!world->ArchiveProgress(archive)) return {};
     if(format>=2) {
@@ -433,7 +444,8 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
                (n.interred && n.health>0) || n.lostFriend< -1 || n.lostFriend>=int(world->m_Residents.size()) ||
                !std::isfinite(n.mournUntil) || n.mournUntil<0 ||
                n.dryTime<0 || n.hungryTime<0 || n.woundAge<0 || n.deathCause<0 || n.deathCause>Infection ||
-               (n.deathCause==0?n.diedAt!=-1.f:n.diedAt<0 || n.diedAt>world->m_WorldSeconds || n.health>0)) return {};
+               (n.diedAt==-1.f ? n.deathCause!=UnknownDeath :
+                n.diedAt<0 || n.diedAt>world->m_WorldSeconds || n.health>0 || (n.deathCause==UnknownDeath && !n.wasPlayer))) return {};
         }
     }
     if(format>=48) {
@@ -604,6 +616,8 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             g.struck.push_back(id);
         }
     }
+    for(int source:world->m_ArrivalSources)
+        if(world->m_Residents[source].health>0 || world->m_Residents[source].diedAt<0) return {};
     world->m_Guards.insert(world->m_Guards.end(),additional.begin(),additional.end());
     if(!expanded) {
         world->ExpandDistrictPopulation();

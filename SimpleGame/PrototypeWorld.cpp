@@ -523,6 +523,10 @@ void PrototypeWorld::Update(float deltaTime)
             m_Stamina=fminf(cap,m_Stamina+motionDt*recovery);
         }
     }
+    if(m_WorldSeconds>=m_NextVacancyCheck) {
+        m_NextVacancyCheck=m_WorldSeconds+5.f;
+        FillVacancy(false);
+    }
     IndexGuardCandidates();
     m_ResidentThreats.assign(m_Residents.size(),-1);
     for(size_t index=0;index<m_Guards.size();++index) {

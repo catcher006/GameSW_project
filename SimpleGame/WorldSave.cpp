@@ -74,6 +74,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
     int layout=static_cast<int>(m_Layout);
     bool expanded=m_Residents.size()>m_OriginalResidents;
     archive(layout,expanded);
+    if(!m_ArrivalSources.empty()) {
+        payload<<"ARRIVALS "<<m_ArrivalSources.size()<<' ';
+        for(int source:m_ArrivalSources) archive(source);
+    }
     const auto write=[&]() -> bool {
         if(path.empty() || m_Guards.empty() || !ValidPersonalState() || !ArchiveProgress(archive)) return false;
         int pumpState=static_cast<int>(m_PumpState);

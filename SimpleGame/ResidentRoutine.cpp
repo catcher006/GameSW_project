@@ -214,11 +214,54 @@ void PrototypeWorld::FinishResidentDeath(int resident,DeathReason reason)
         MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
 }
 
+// Keep deceased IDs intact for estates, memories and succession records.
+void PrototypeWorld::AppendResident(int source)
+{
+    auto& old=m_Residents[source];
+    ResidentNpc n{};
+    n.home=old.home;n.field=old.field;n.role=old.role;n.village=old.village;
+    n.foodSupply=old.foodSupply;n.market=old.market;
+    const auto door=WorkAccess(n.home);
+    n.worldX=n.goalX=float(door[0]);n.worldY=n.goalY=float(door[1]);
+    n.meals=1;n.drinkingWater=1;n.social.agedAt=m_WorldSeconds;
+    const auto traits=WorldContent::UrbanHash(m_WorldSeed^uint32_t(m_Residents.size())*0x9e3779b9u);
+    n.restThreshold=55.f+float(traits&255u)*(30.f/255.f);
+    n.generosity=int((traits>>8u)&255u)*100/255;
+    old.replaced=true;
+    m_ArrivalSources.push_back(source);
+    m_Residents.push_back(std::move(n));
+}
+
+bool PrototypeWorld::FillVacancy(bool advance)
+{
+    int selected=-1;
+    float earliest=0.f;
+    for(int i=0;i<int(m_Residents.size());++i) {
+        const auto& old=m_Residents[i];
+        if(old.health>0 || old.replaced || old.home<0 || old.diedAt<0 || old.home==PlayerHome()) continue;
+        const float due=old.diedAt+DayLighting::SecondsPerDay;
+        if((!advance && due>m_WorldSeconds) || (selected>=0 && earliest<=due) || HomeResident(old.home)>=0) continue;
+        const auto door=WorkAccess(old.home);
+        if(!CanWalk(float(door[0]),float(door[1])) ||
+           (!advance && hypotf(m_PlayerX-door[0],m_PlayerY-door[1])<5.f)) continue;
+        selected=i;earliest=due;
+    }
+    if(selected<0) return false;
+    if(advance) m_WorldSeconds=fmaxf(m_WorldSeconds,earliest);
+    AppendResident(selected);
+    const auto& npc=m_Residents.back();
+    m_ResidentActors.push_back(m_SceneGraph.AddActor(ActorType::Resident,npc.worldX,npc.worldY));
+    m_MapDirty=true;
+    RecordMonitorEvent(npc.village,"resident_arrived",std::string(ResidentGivenName(int(m_Residents.size())-1))+" 입주");
+    return true;
+}
+
 void PrototypeWorld::ResolvePlayerDeath()
 {
     if(!IsIncapacitated() || m_WorldEnded) return;
     if(Riding()) ReleaseCar(m_Riding,false);
-    const int successor=FindSuccessor();
+    int successor=FindSuccessor();
+    if(successor<0 && FillVacancy(true)) successor=FindSuccessor();
     if(successor>=0 && m_Residents[successor].car>=0) ReleaseCar(m_Residents[successor].car,false);
     Remains body;
     body.resident=m_ControlledResident;
@@ -295,7 +338,10 @@ void PrototypeWorld::ResolvePlayerDeath()
         }
     }
     m_Remains.push_back(std::move(body));
-    if(m_ControlledResident>=0) m_Residents[m_ControlledResident].health=0.f;
+    if(m_ControlledResident>=0) {
+        m_Residents[m_ControlledResident].health=0.f;
+        m_Residents[m_ControlledResident].diedAt=m_WorldSeconds;
+    }
     // A successor is not liable for the previous person's unpaid restitution.
     for(auto& owner:m_Residents) {
         owner.missingItem=-1;owner.thefts=0;
