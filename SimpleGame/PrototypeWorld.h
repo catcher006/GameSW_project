@@ -217,6 +217,7 @@ public:
     const wchar_t* BagFilterName() const;
     bool FilteringBag() const {return m_BagFilter!=0;}
     int BagPage() const { return m_BagPage; }
+    void ScrollBag(int delta);
     struct StorageRow {int item,count; std::wstring detail;};
     struct StorageShelf {
         static constexpr int Rows=5;
