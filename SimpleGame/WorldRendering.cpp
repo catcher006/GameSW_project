@@ -201,6 +201,10 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     using Clock=std::chrono::steady_clock;
     const auto started=profile?Clock::now():Clock::time_point{};
     FrameInterior();
+    if(Riding()) {
+        const auto pose=TransitPose(m_Cars[m_Riding]);
+        m_CameraX=pose.x;m_CameraY=pose.y;
+    }
     if(m_BlendStart>=0.f) {
         const float dt=(m_WorldSeconds-m_BlendStart)/.24f;
         if(dt>=0.f && dt<1.f) {
@@ -277,7 +281,10 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     for(int i=0;i<int(m_Cars.size());++i) {
         const auto& car=m_Cars[i];
         if(std::abs(car.X()-centerX)<=radius && std::abs(car.Y()-centerY)<=radius)
-            actors.push_back({car.X(),car.Y(),vehicle,i,actors.size()});
+        {
+            const auto pose=TransitPose(car);
+            actors.push_back({pose.x,pose.y,vehicle,i,actors.size()});
+        }
     }
     if(BackpackOnGround() && ((m_BackpackGround.interior.model<0) ||
         (m_Interior.model==m_BackpackGround.interior.model && m_Interior.index==m_BackpackGround.interior.index &&
@@ -647,9 +654,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 if(entry.kind==vehicle) {
                     const auto& car=m_Cars[entry.index];
                     const unsigned pick=car.passenger==EmptyCar?m_Renderer->RegisterPick(Pick::Transit,entry.index,CanBoard(entry.index)):0;
-                    // A lane change moves laterally, but the chassis stays parallel to traffic.
-                    const auto heading=(TrafficAt(car.tile)&Flow)?LaneHeading(car.tile):car.direction;
-                    m_Renderer->DrawTransit(sx,sy,heading[0],heading[1],car.passenger!=EmptyCar,pick);
+                    const auto pose=TransitPose(car);
+                    const int signal=fmodf(m_WorldSeconds,.66f)<.36f?TransitSignal(car):0;
+                    m_Renderer->DrawTransit(sx,sy,pose.dx,pose.dy,car.passenger!=EmptyCar,signal,car.wheelAngle,pose.steering,pick);
                 } else if(entry.kind==9) {
                     const auto& guard=m_Guards[entry.index];
                     const bool charging=guard.state==GuardState::Windup;

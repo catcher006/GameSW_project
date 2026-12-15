@@ -25,6 +25,7 @@ flat out uint v_Target;
 uniform int u_Pick;
 uniform bool u_Guard;
 uniform vec3 u_HandPose;
+uniform vec4 u_WheelRoll;
 uniform mat4 u_Joints[10];
 vec3 rotateModel(vec3 p) {
     return vec3(-u_Facing.y*p.x-u_Facing.x*p.y,u_Facing.x*p.x-u_Facing.y*p.y,p.z);
@@ -55,6 +56,17 @@ void main() {
         posed=.8*(posed-vec3(0.,0.,.105));
         posed.yz=tilt*posed.yz;
         posedNormal.yz=tilt*posedNormal.yz;
+    }
+    if(a_Uv.y>0.0 && dot(u_WheelRoll.xy,u_WheelRoll.xy)>.5) {
+        mat2 roll=mat2(u_WheelRoll.xy,vec2(-u_WheelRoll.y,u_WheelRoll.x));
+        posed.yz=a_Uv+roll*(posed.yz-a_Uv);
+        posedNormal.yz=roll*posedNormal.yz;
+        if(a_Uv.x<0.0) {
+            vec2 hub=vec2(sign(a_Position.x)*.85,a_Uv.x);
+            mat2 steer=mat2(u_WheelRoll.zw,vec2(-u_WheelRoll.w,u_WheelRoll.z));
+            posed.xy=hub+steer*(posed.xy-hub);
+            posedNormal.xy=steer*posedNormal.xy;
+        }
     }
     vec3 p=rotateModel(posed);
     vec3 right=vec3(.70710678118,-.70710678118,0);

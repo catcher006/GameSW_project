@@ -311,6 +311,8 @@ void main() {
         float damp=clamp(1.-v_LocalPosition.z*.68,0.,1.);
         linearColor*=1.-u_SiteLife.x*streak*(.09+.34*damp)*vec3(.73,.91,1.);
     }
+    // Indicator lenses carry a high red channel, independent of ambient light.
+    if(u_Room.y==5. && v_Color.r>2.) linearColor=vec3(3.4,.40,.006);
     // Shoulder compression preserves bright metallic highlights without
     // changing the display-encoded framebuffer used by the world renderer.
     linearColor=linearColor/(vec3(1)+linearColor*.3);

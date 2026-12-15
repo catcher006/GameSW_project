@@ -154,7 +154,7 @@ public:
     void EndRoom() { m_RoomActive=false; }
     void DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey=false);
     void DrawSupply(int item,float x,float ground,float elevation=0.f,unsigned pick=0);
-    void DrawTransit(float x,float y,int dx,int dy,bool occupied,unsigned pick);
+    void DrawTransit(float x,float y,float dx,float dy,bool occupied,int signal,float wheelAngle,float steering,unsigned pick);
     bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,
         CameraProjection::Point playerRelative,ModularBuildings::Visibility visibility={},unsigned pick=0);
@@ -242,7 +242,7 @@ private:
     float m_SiteWear=0,m_Occupied=0,m_Powered=0;
     float m_RoomExtent=1;
     struct LivingProgram {
-        GLint room=-1,pick=-1,guard=-1,joints=-1,held=-1;
+        GLint room=-1,pick=-1,guard=-1,joints=-1,held=-1,wheelRoll=-1;
         GLuint id=0;
         GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,rootDepth=-1,sun=-1,tint=-1,skipPartOpacity=-1;
         GLint useDoorMotion=-1;
@@ -251,7 +251,8 @@ private:
         GLint hasSunShadow=-1,lightFromLocal=-1,shadowBias=-1,time=-1,surfaceEffects=-1;
     };
     bool DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,CameraProjection::Point player,
-        ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose=nullptr);
+        ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose=nullptr,
+        float vehicleX=0.f,float vehicleY=0.f,float wheelAngle=0.f,float steering=0.f);
     std::array<LivingGpuModel,ModularBuildings::ModelCount+SupplyMesh::AssetCount+3> m_LivingGpu;
     LivingProgram m_LivingOpaqueProgram,m_LivingCoverageProgram;
     struct BuildingShadowProgram {GLuint id=0;GLint viewport=-1,origin=-1,facing=-1,pixelsPerMetre=-1,sun=-1,depth=-1,opacity=-1,skipPartOpacity=-1,useDoorMotion=-1;};

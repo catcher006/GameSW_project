@@ -1758,6 +1758,27 @@ struct WorldExplorationTests {
         w.DepartTransit();w.Update(.20f);w.Render(.2f);
         assert(w.Riding() && glGetError()==GL_NO_ERROR);
         assert(SaveFrameBitmap("../Release/ride41.bmp",ReadFramePixels()));
+        const float phase=car.wheelAngle;
+        assert(phase>0.f);
+        car.wheelAngle=phase+1.05f;
+        w.Render(.2f);
+        assert(SaveFrameBitmap("../Release/wheel-phase.bmp",ReadFramePixels()));
+        car.wheelAngle=phase;
+        // Capture the same occupied car with its indicators lit and dark.
+        for(int step=0;step<800 && w.Riding();++step) {
+            if(w.TransitSignal(car) && fmodf(w.WorldSeconds(),.66f)<.36f) {
+                w.Render(.05f);
+                assert(glGetError()==GL_NO_ERROR);
+                assert(SaveFrameBitmap("../Release/turn-lit.bmp",ReadFramePixels()));
+                const float seconds=w.m_WorldSeconds;
+                w.m_WorldSeconds+=.50f-fmodf(seconds,.66f);
+                w.Render(.05f);
+                assert(SaveFrameBitmap("../Release/turn-dark.bmp",ReadFramePixels()));
+                w.m_WorldSeconds=seconds;
+                break;
+            }
+            w.Update(.05f);
+        }
         std::cout<<"PASS: vehicle mesh reach, boarding, driving and camera"<<std::endl;
     }
     static void CheckResidents(PrototypeWorld& w,Renderer& r,const char* preview) {

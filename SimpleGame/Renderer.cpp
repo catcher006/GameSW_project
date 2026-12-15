@@ -1259,6 +1259,7 @@ void Renderer::PrepareLivingModel(int id, const ModularBuildings::Model& model)
             program.skipPartOpacity=uniform("u_SkipPartOpacity");
             program.useDoorMotion=uniform("u_UseDoorMotion");
             program.held=uniform("u_HandPose");
+            program.wheelRoll=uniform("u_WheelRoll");
             program.pick=uniform("u_Pick");
             program.guard=uniform("u_Guard");
             program.joints=uniform("u_Joints[0]");
@@ -1602,10 +1603,12 @@ void Renderer::SetRoomMarks(unsigned seed,int key,int model,const std::vector<Ro
     m_LivingStats.marksMs=SubmissionMilliseconds(roomBegin,SubmissionClock::now());
 }
 
-void Renderer::DrawTransit(float x,float y,int dx,int dy,bool occupied,unsigned pick)
+void Renderer::DrawTransit(float x,float y,float dx,float dy,bool occupied,int signal,float wheelAngle,float steering,unsigned pick)
 {
-    DrawMeshAt(ModularBuildings::ModelCount+(occupied?SupplyMesh::CarActive:SupplyMesh::Car),
-        x,y,dx,dy,{0,0,0},{},0.f,pick);
+    const int model=!occupied?SupplyMesh::Car:signal>0?SupplyMesh::CarLeft:
+        signal<0?SupplyMesh::CarRight:SupplyMesh::CarActive;
+    DrawMeshAt(ModularBuildings::ModelCount+model,
+        x,y,0,-1,{0,0,0},{},0.f,pick,nullptr,dx,dy,wheelAngle,steering);
 }
 
 void Renderer::DrawSupply(int item,float x,float ground,float elevation,unsigned pick)
@@ -1622,7 +1625,7 @@ void Renderer::DrawGuard(float x,float ground,float elevation,bool patrol,const 
 }
 
 bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
-    CameraProjection::Point player,ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose)
+    CameraProjection::Point player,ModularBuildings::Visibility visibility,float elevation,unsigned pick,const GuardMesh::Pose* pose,float vehicleX,float vehicleY,float wheelAngle,float steering)
 {
     if(std::abs(facingX)+std::abs(facingY)!=1) return false;
     const bool supply=id>=ModularBuildings::ModelCount;
@@ -1777,6 +1780,9 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         glUseProgram(program.id);
         if(program.skipPartOpacity>=0) glUniform1i(program.skipPartOpacity,!usePartOpacity);
         glUniform1i(program.useDoorMotion,useDoorMotion);
+        if(vehicleX!=0.f || vehicleY!=0.f)
+            glUniform4f(program.wheelRoll,cosf(wheelAngle),sinf(wheelAngle),cosf(steering),sinf(steering));
+        else glUniform4f(program.wheelRoll,0.f,0.f,1.f,0.f);
         if(m_DrawingHand) glUniform3f(program.held,1.f,cosf(m_HandTilt),sinf(m_HandTilt));
         else glUniform3f(program.held,0.f,1.f,0.f);
         glUniform1i(program.pick,supply?int(pick):-int(pick));
@@ -1787,7 +1793,8 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         if(m_DrawingHand) {
             const float angle=m_HandYaw;
             glUniform2f(program.facing,sinf(angle),-cosf(angle));
-        } else glUniform2f(program.facing,float(facingX),float(facingY));
+        } else if(vehicleX!=0.f || vehicleY!=0.f) glUniform2f(program.facing,vehicleX,vehicleY);
+        else glUniform2f(program.facing,float(facingX),float(facingY));
         glUniform1f(program.pixelsPerMetre,pixelsPerMetre);
         // Every ground origin uses one camera and elevation. Convert its projected
         // Y back to ground depth, preserving the same basis across separate meshes.
@@ -1811,8 +1818,11 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
                 finish=kind==SupplyMesh::SideTable?2.f:kind==SupplyMesh::ReadingTable?3.f:4.f;
             }
         }
+        if(assetId==SupplyMesh::CarLeft || assetId==SupplyMesh::CarRight) finish=5.f;
         const float roomFactor=room?.5f/m_RoomExtent:(supply && m_RoomActive && !pose?-1.f:0.f);
-        glUniform3f(program.room,roomFactor,finish,float(m_RoomSeed%113u)+finish*assetId*.73f);
+        // Switching the indicator mesh must not animate the body's wear mask.
+        const float surfaceId=finish==5.f?float(SupplyMesh::CarActive):finish*assetId;
+        glUniform3f(program.room,roomFactor,finish,float(m_RoomSeed%113u)+surfaceId*.73f);
         glUniform1f(program.sunStrength,m_WorldSunStrength);
         glUniform3f(program.sunColor,m_WaterSunColor.x,m_WaterSunColor.y,m_WaterSunColor.z);
         glUniform3f(program.ambient,m_WaterAmbient.x,m_WaterAmbient.y,m_WaterAmbient.z);

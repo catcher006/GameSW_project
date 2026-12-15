@@ -2,13 +2,14 @@
 #include "ModularBuildingModel.h"
 #include "ItemArt.h"
 #include <array>
+#include <cmath>
 
 // Metre-scale, opaque meshes. Each model is built once and uploaded through
 // the same vertex, material and depth path as the modular buildings.
 namespace SupplyMesh {
 using namespace ModularBuildings;
 enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, Car=FridgeOn+1, CarActive=Car+1, AssetCount=CarActive+1;
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, Car=FridgeOn+1, CarActive=Car+1, CarLeft=CarActive+1, CarRight=CarLeft+1, AssetCount=CarRight+1;
 inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
 inline int kind(int id) {
     return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
@@ -27,6 +28,7 @@ inline float lamp(int id) {
     if(style==3) return 0.f;
     return kind==SideTable?1.f:kind==Terminal?.55f:kind==ReadingTable && style==2?.8f:0.f;
 }
+constexpr float CarWheelRadius=.375f;
 constexpr float CounterHeight=.84f;
 struct Builder {
     Model mesh;
@@ -74,11 +76,11 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
-        if(item==Car || item==CarActive) {
+        if(item>=Car && item<=CarRight) {
             // Lenticular canopy, continuous light belt and enclosed hub motors.
             // Local -Y faces forward. Rings taper into the windscreen and tail.
             const unsigned shell=0xe9f2ef,carbon=0x101d2a,glass=0x163446,alloy=0x91acb7;
-            const unsigned signal=item==Car?0x48ffdb:0xffbe48;
+            const unsigned signal=item==Car?0x48ffdb:0xc8f2ff;
             struct Ring {float z,width,nose,tail,corner;};
             auto ringPoint=[](Ring r,int i) {
                 const float a=(i%24)*.261799388f;
@@ -119,6 +121,26 @@ struct Builder {
             round(0,.48f,1.707f,.164f,.055f,signal);
             round(0,.48f,1.762f,.115f,.02f,carbon);
             for(float side:{-1.f,1.f}) {
+                // Local +X is the left normal of forward. Fit the amber
+                // strip to the visor seam instead of protruding from it.
+                if((item==CarLeft && side>0) || (item==CarRight && side<0)) {
+                    const int start=side>0?24:12;
+                    auto lens=[&](Ring r,int index) {
+                        auto p=ringPoint(r,index);
+                        p.x*=1.012f;p.y*=1.012f;
+                        return p;
+                    };
+                    for(int k=-5;k<5;++k) {
+                        if(k==-2 || k==1) continue;
+                        const int index=start+k;
+                        const auto a=lens(base,index),b=lens(base,index+1);
+                        const auto c=lens(visor,index+1),d=lens(visor,index);
+                        const float inv=1.f/std::hypot(b.x-a.x,b.y-a.y);
+                        const Point n{(b.y-a.y)*inv,(a.x-b.x)*inv,.12f};
+                        for(const auto p:{a,b,c,a,c,d})
+                            mesh.vertices.push_back({p.x,p.y,p.z,n.x,n.y,n.z,3.f,.53f,.025f,1.f});
+                    }
+                }
                 // Narrow white canopy rails curve over the tinted glass.
                 const int i=side>0?23:13;
                 for(int k=0;k<2;++k) {
@@ -134,6 +156,7 @@ struct Builder {
                 box(.99f*side,0,.36f,.02f,1.04f,.04f,signal);
                 for(float end:{-1.f,1.f}) {
                     const float cy=end*1.105f;
+                    const auto firstWheelVertex=mesh.vertices.size();
                     auto wheel=[&](float x,float radius,float depth,unsigned color) {
                         auto rim=[&](float a,float offset) {
                             return Point{side*(x+offset),cy+radius*cosf(a),.377f+radius*sinf(a)};
@@ -145,10 +168,24 @@ struct Builder {
                             for(auto p:{Point{side*(x+depth),cy,.377f},rim(a,depth),rim(b,depth)}) vertex(p,{side,0,0},color);
                         }
                     };
-                    wheel(.70f,.375f,.29f,carbon);
+                    wheel(.70f,CarWheelRadius,.29f,carbon);
                     wheel(.99f,.277f,.017f,signal);
                     wheel(1.007f,.23f,.012f,carbon);
-                    wheel(1.019f,.162f,.009f,alloy);
+                    wheel(1.019f,.079f,.014f,alloy);
+                    // Swept spokes and a single bright indexing mark make roll
+                    // visible even when the tyre silhouette is nearly circular.
+                    for(int spoke=0;spoke<3;++spoke) {
+                        const float a=spoke*2.0943951f;
+                        auto point=[&](float r,float angle) {
+                            return Point{side*1.036f,cy+r*cosf(angle),.377f+r*sinf(angle)};
+                        };
+                        quad(point(.055f,a-.39f),point(.222f,a+.08f),point(.222f,a+.40f),
+                             point(.055f,a+.39f),{side,0,0},spoke==0?0x91f5ff:0xa0b7c5);
+                    }
+                    // Untextured vehicle vertices use UV for the local axle pivot.
+                    for(auto j=firstWheelVertex;j<mesh.vertices.size();++j) {
+                        mesh.vertices[j].u=cy;mesh.vertices[j].v=.377f;
+                    }
                 }
             }
             return finish();
