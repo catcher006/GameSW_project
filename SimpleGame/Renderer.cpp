@@ -971,7 +971,7 @@ void Renderer::SubmitTriangle(float ax, float ay, float bx, float by, float cx, 
         cx=m_ObjectPivotX+(cx-m_ObjectPivotX)*m_ObjectScale;
         cy=m_ObjectPivotY+(cy-m_ObjectPivotY)*m_ObjectScale;
     }
-    if(layer!=4096) {r*=m_WorldTint.x;g*=m_WorldTint.y;b*=m_WorldTint.z;}
+    if(layer!=-2 && layer!=4096) {r*=m_WorldTint.x;g*=m_WorldTint.y;b*=m_WorldTint.z;}
     // Solid shapes sample nothing. Only animated sprites and their shadows read the frame blend.
     if(layer>=0.f) {
         if((layer>=1024 && layer<1024+kPlayerLayerCount) || (layer>=3072 && layer<3072+kPlayerLayerCount))

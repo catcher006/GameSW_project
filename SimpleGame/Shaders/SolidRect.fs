@@ -504,7 +504,12 @@ vec4 buildingReflection() {
 }
 void main()
 {
-    if(v_TextureLayer<0) FragColor=v_Color;
+    if(v_TextureLayer==-2) {
+        float d=dot(v_Uv,v_Uv);
+        if(d>=1.0) discard;
+        float falloff=(1.0-d)*(1.0-d)/(1.0+5.0*d);
+        FragColor=vec4(v_Color.rgb,v_Color.a*falloff);
+    } else if(v_TextureLayer<0) FragColor=v_Color;
     else {
         // Scanned materials are continuous in world space, independent of tiles
         // and camera motion. Local UV is only used for boundary coverage.

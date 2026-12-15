@@ -250,6 +250,16 @@ void Renderer::DrawLine(float startX, float startY, float endX, float endY, floa
 	DrawPolygon(points, 4, r, g, b, a);
 }
 
+// Layer -2 is a procedural radial light, batched alongside solid shapes.
+void Renderer::DrawGlow(float x,float y,float rx,float ry,float r,float g,float b,float alpha)
+{
+    if(!m_Initialized || alpha<=0 || rx<=0 || ry<=0) return;
+    const float l=(x-rx)*2/ViewWidth(),right=(x+rx)*2/ViewWidth();
+    const float low=(y-ry)*2/ViewHeight(),high=(y+ry)*2/ViewHeight();
+    SubmitTriangle(l,low,right,low,right,high,r,g,b,alpha,-1,-1,1,-1,1,1,-2);
+    SubmitTriangle(l,low,right,high,l,high,r,g,b,alpha,-1,-1,1,1,-1,1,-2);
+}
+
 void Renderer::DrawCircle(float x, float y, float radius, int segments, float r, float g, float b, float a)
 {
 	if (!m_Initialized || segments < 3) return;

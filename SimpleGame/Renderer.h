@@ -100,6 +100,7 @@ public:
 	void DrawRect(float centerX, float centerY, float width, float height, float r, float g, float b, float a = 1.f);
 	void DrawDiamond(float centerX, float centerY, float width, float height, float r, float g, float b, float a = 1.f);
 	void DrawLine(float startX, float startY, float endX, float endY, float thickness, float r, float g, float b, float a = 1.f);
+    void DrawGlow(float x,float y,float rx,float ry,float r,float g,float b,float alpha);
 	void DrawCircle(float centerX, float centerY, float radius, int segments, float r, float g, float b, float a = 1.f);
     bool HasPhotoAssets() const { return m_PhotoAssetsReady; }
     bool HasLandCover(int firstX,int firstY,int side,unsigned seed) const;
