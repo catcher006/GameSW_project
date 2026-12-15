@@ -588,11 +588,24 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!world->m_Sleeping) world->m_WakeAt=0.f;
     if(!archive.good()) return {};
-    int previousGuard=-1;
+    int previousGuard=-1,previousGear=-1;
     while(!(input>>std::ws).eof()) {
         std::string tag;
         int index=-1;
-        if(format<58 || !(input>>tag>>index) || index<=previousGuard ||
+        if(format<58 || !(input>>tag>>index)) return {};
+        if(tag=="GEAR" && format>=59) {
+            if(index<=previousGear || index>=int(world->m_Residents.size())) return {};
+            previousGear=index;
+            auto& n=world->m_Residents[index];
+            auto& w=n.weapons;
+            archive(w.hasGun,w.ammo,w.reserve,w.reloading,w.reloadRemaining);
+            if(!archive.good() || !n.IsAutonomous() || w.ammo<0 || w.ammo>PlayerWeapons::MagazineSize ||
+               w.reserve<0 || w.reserve>2*PlayerWeapons::MagazineSize || (!w.hasGun && (w.ammo || w.reloading)) ||
+               !(w.reloadRemaining>=0 && w.reloadRemaining<=PlayerWeapons::ReloadSeconds) ||
+               (w.reloading && (!w.reserve || w.ammo==PlayerWeapons::MagazineSize))) return {};
+            continue;
+        }
+        if(index<=previousGuard ||
            index>=int(world->m_Guards.size())) return {};
         previousGuard=index;
         auto& g=world->m_Guards[index];

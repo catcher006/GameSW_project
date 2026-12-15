@@ -316,7 +316,12 @@ private:
     };
     // Sparse, directed memories. A former player remains a separate person on succession.
     std::map<std::pair<int,int>,PeerMemory> m_PeerMemories;
-	struct ResidentNpc
+	struct AttackTrace {
+        float x=0,y=0,dx=0,dy=0,length=0,start=-10.f;
+        int guard=-1;
+        bool blocked=false;
+    };
+    struct ResidentNpc
 	{
 		float worldX;
 		float worldY;
@@ -342,6 +347,10 @@ private:
         float diedAt=-1.f;
         int deathCause=0;
         bool interred=false, replaced=false;
+        PlayerWeapons weapons;
+        AttackTrace shot;
+        int gearSite=-1;
+        float nextGearCheck=0.f;
         float mournUntil=0.f;
         int lostFriend=-1;
         bool wasPlayer=false, warnedIntruder=false;
@@ -983,6 +992,7 @@ private:
     int ResidentSupplyAvailable(int address,int item);
     bool StoreResidentSurplus(ResidentNpc& npc,bool poweredOrder);
     std::array<std::vector<int>,17> m_ResidentSupplySites;
+    std::vector<int> m_PistolSites,m_AmmoSites;
     static CameraProjection::Point WorkshopBench(int model);
     bool AtWorkStation(ResidentNpc& npc,int destination);
     enum class WorkshopStage { Idle, ShaftOrdered, ShaftReady, Powered, DrillReady, DrillCollected };
@@ -1220,18 +1230,14 @@ private:
     void CollectGroundLoot(int index);
     void UseLootSupply(int item);
 	bool IsNearEquipmentCache() const;
-	struct AttackTrace {
-        float x=0,y=0,dx=0,dy=0,length=0,start=-10.f;
-        int guard=-1;
-        bool blocked=false;
-    };
-    AttackTrace TraceAttack() const;
+	    AttackTrace TraceAttack() const;
     void DrawAttackTrace();
     void AdvanceReload(float deltaTime);
     AttackTrace m_Attack;
     bool m_InCombat=false;
     bool m_Aiming=false;
 	void InterruptGuard(int index,float power);
+    bool SeekResidentGear(ResidentNpc& npc);
     void FireGuard(DistrictGuard& guard,float elapsed);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;

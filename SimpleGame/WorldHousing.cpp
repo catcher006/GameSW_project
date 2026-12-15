@@ -388,6 +388,15 @@ void PrototypeWorld::InitializeResidentFood(size_t first)
 {
     if(first==0) {
         for(auto& sources:m_ResidentSupplySites) sources.clear();
+        m_PistolSites.clear();m_AmmoSites.clear();
+        for(int i=0;i<int(m_Facilities.size()+m_Buildings.size());++i) {
+            const auto t=FacilityType(i<int(m_Facilities.size())?m_Facilities[i].type:
+                m_Buildings[i-int(m_Facilities.size())].appearance);
+            const bool pistol=t==FacilityType::PoliceStation || t==FacilityType::PeacetimeGarrison;
+            if(pistol) m_PistolSites.push_back(i);
+            if(pistol || t==FacilityType::FireRescueStation || t==FacilityType::CommonStorage ||
+               t==FacilityType::PublicShelter) m_AmmoSites.push_back(i);
+        }
         for(int i=0;i<int(m_Facilities.size());++i) {
             const auto& site=m_Facilities[i];
             const auto rule=ResourceFor(site.type);

@@ -236,7 +236,12 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
         if(!ArchiveContainers(archive)) return false;
         payload<<"\nTRANSIT ";
         if(!ArchiveTransit(archive)) return false;
-        // Optional tail keeps older v58 saves readable.
+        for(int i=0;i<int(m_Residents.size());++i) {
+            auto& w=m_Residents[i].weapons;
+            if(!w.hasGun && !w.reserve) continue;
+            payload<<"\nGEAR ";
+            archive(i,w.hasGun,w.ammo,w.reserve,w.reloading,w.reloadRemaining);
+        }
         for(int i=0;i<int(m_Guards.size());++i) {
             auto& g=m_Guards[i];
             if(g.disabled && g.respawnAt>=0.f) {

@@ -192,6 +192,9 @@ void PrototypeWorld::FinishResidentDeath(int resident,DeathReason reason)
     body.body=body.bag={npc.worldX,npc.worldY,npc.elevation,npc.floor,npc.usesBuildingSurface,npc.interior};
     body.hadBackpack=true;
     body.discovery=npc.personalKnowledge;
+    body.weapons=npc.weapons;
+    body.weapons.reloading=false;body.weapons.reloadRemaining=0.f;
+    npc.weapons={};
     if(npc.cropPlot.stage!=CropStage::Empty) body.plots.emplace_back(npc.field,npc.cropPlot);
     npc.cropPlot={};
     MoveResidentPossessions(npc,body.items,body.lockers);
@@ -399,6 +402,7 @@ void PrototypeWorld::ResolvePlayerDeath()
     ChangeSocialIdentity(successor);
     m_ControlledResident=successor;
     npc.wasPlayer=true;
+    m_Weapons=npc.weapons;npc.weapons={};
     if(auto* actor=m_SceneGraph.FindActor(m_ResidentActors[successor])) actor->SetEnabled(false);
     m_PlayerX=npc.worldX;
     m_PlayerY=npc.worldY;
@@ -628,6 +632,7 @@ void PrototypeWorld::UpdateResidentRoutine(size_t i,float dt)
         }
         UpdatePoweredWork(npc,shop,dt);
     } else if(!takingCareOfNeeds && npc.home>=0) {
+        if(available && !poweredOrder && !crateOrder && SeekResidentGear(npc)) return;
         const bool gathering=(crateOrder && ObtainResidentMaterial(npc,ItemArt::Wood,kCrateWood)) ||
             (poweredOrder && (ObtainResidentMaterial(npc,ItemArt::Scrap,kWorkshopMaterialCost) ||
                 ObtainResidentMaterial(npc,ItemArt::MachinePart,kWorkshopMaterialCost)));

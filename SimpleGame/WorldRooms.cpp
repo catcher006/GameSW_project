@@ -301,6 +301,8 @@ void PrototypeWorld::BuildRoom(const InteriorTarget& room,int floorId,int key,bo
         const bool ammo=floorId==0 && (T(type)==T::PoliceStation || T(type)==T::PeacetimeGarrison ||
             T(type)==T::FireRescueStation || T(type)==T::CommonStorage || T(type)==T::PublicShelter);
         auto nextItem=[&]() -> int {
+            if(floorId==0 && supplies.empty() && (T(type)==T::PoliceStation || T(type)==T::PeacetimeGarrison))
+                return ItemArt::Pistol;
             if(ammo && supplies.size()==2) return ItemArt::Ammo;
             if(harvest && supplies.size()==1) return rule.item;
             while(next<stock.size() && harvest && stock[next]==rule.item) ++next;
@@ -807,7 +809,11 @@ void PrototypeWorld::CollectSupply(int index)
         return;
     }
     const int item=RoomSupplies()[index].item;
-    if(item==ItemArt::Ammo) {
+    if(item==ItemArt::Pistol) {
+        if(m_Weapons.hasGun) return;
+        m_Weapons.hasGun=true;
+        SetDialogue("[수집] 권총");
+    } else if(item==ItemArt::Ammo) {
         const int rounds=(std::min)(6,(std::numeric_limits<int>::max)()-m_Weapons.reserve);
         if(!rounds) return;
         m_Weapons.reserve+=rounds;
@@ -816,7 +822,7 @@ void PrototypeWorld::CollectSupply(int index)
     m_TakenSupplies[SupplyKey()]|=1u<<index;
     Gesture(4);
     ItemSound(item);
-    if(item!=ItemArt::Ammo) NotifyPickup(item);
+    if(item!=ItemArt::Ammo && item!=ItemArt::Pistol) NotifyPickup(item);
 }
 
 void PrototypeWorld::GatherResource(int requestedSupply)
@@ -1357,4 +1363,50 @@ void PrototypeWorld::CraftGatheringTool()
     SetDialogue("[도구 제작 완료] 기본 채굴 도구를 만들었습니다.\n채굴·광물선별장 입구에서 G로 표층 광석을 얻을 수 있습니다.");
     m_FeedbackItem=ItemArt::Pick;
     m_Sounds.emit(GameSound::Cue::Craft);
+}
+
+bool PrototypeWorld::SeekResidentGear(ResidentNpc& npc)
+{
+    auto& w=npc.weapons;
+    if(npc.car>=0 || npc.jobSite>=0 || npc.threatWait>0 || npc.machineRecovery>0 ||
+       (w.hasGun && w.ammo+w.reserve>=PlayerWeapons::MagazineSize)) return false;
+    const int slot=w.hasGun?2:0;
+    const int expected=w.hasGun?ItemArt::Ammo:ItemArt::Pistol;
+    auto available=[&](int site) {
+        const auto it=m_TakenSupplies.find(site*17);
+        return it==m_TakenSupplies.end() || !(it->second&(1u<<slot));
+    };
+    if(npc.gearSite>=0 && !available(npc.gearSite)) npc.gearSite=-1;
+    if(npc.gearSite<0) {
+        if(m_WorldSeconds<npc.nextGearCheck) return false;
+        npc.nextGearCheck=m_WorldSeconds+45.f;
+        float best=55.f;
+        for(int i:(w.hasGun?m_AmmoSites:m_PistolSites)) {
+            if(!available(i)) continue;
+            const auto door=WorkAccess(i);
+            const float d=hypotf(npc.worldX-door[0],npc.worldY-door[1]);
+            if(d>=best || HomeEntrance(i).model<0) continue;
+            best=d;npc.gearSite=i;
+        }
+    }
+    const int site=npc.gearSite;
+    if(site<0) return false;
+    if(!AtWorkStation(npc,site)) {
+        if(npc.workRoute.empty() && npc.interior.model<0 && !npc.usesBuildingSurface &&
+           npc.workDestination==site && npc.rethinkAt>m_WorldSeconds) npc.gearSite=-1;
+        return npc.gearSite>=0;
+    }
+    npc.gearSite=-1;
+    std::vector<RoomDecor> decor;
+    std::vector<RoomSupply> items;
+    std::vector<int> fixtures;
+    int desk;
+    BuildRoom(HomeEntrance(site),0,site*17,false,false,decor,items,fixtures,desk);
+    if(int(items.size())<=slot || items[slot].item!=expected || !available(site)) return false;
+    m_TakenSupplies[site*17]|=1u<<slot;
+    if(w.hasGun) w.reserve+=PlayerWeapons::MagazineSize;
+    else w.hasGun=true;
+    npc.nextGearCheck=m_WorldSeconds+1.f;
+    SpatialSound(GameSound::Cue::Pickup,npc.worldX,npc.worldY,3.f);
+    return true;
 }
