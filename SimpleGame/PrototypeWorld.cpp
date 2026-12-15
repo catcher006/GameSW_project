@@ -630,6 +630,7 @@ void PrototypeWorld::Update(float deltaTime)
             const auto p=guard.Position();
             urgentRun=!guard.disabled && std::hypot(npc.worldX-p[0],npc.worldY-p[1])<4.5f;
         }
+        ResidentDefense(int(i),motionDt);
         const bool suspended=UpdateResidentThreat(npc,urgentRun && m_ResidentThreats[i]==npc.retreatGuard?
             -1:m_ResidentThreats[i],motionDt);
         if(npc.machineRecovery>0.f) {

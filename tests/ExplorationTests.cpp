@@ -5918,6 +5918,51 @@ struct WorldExplorationTests
         std::cout<<"PASS: deprivation, infection, treatment, unique remains and restart"<<std::endl;
     }
 
+    static void CheckResidentDefense()
+    {
+        using W=PrototypeWorld;
+        W w(nullptr,1280,720,20260915u);
+        int site=-1;
+        for(int i=0;i<int(w.m_Facilities.size()+w.m_Buildings.size());++i) {
+            w.m_Interior=w.HomeEntrance(i);
+            if(w.m_Interior.model<0) continue;
+            const auto& items=w.RoomSupplies();
+            if(items.size()>2 && items[0].item==ItemArt::Pistol && items[2].item==ItemArt::Ammo) {site=i;break;}
+        }
+        assert(site>=0);
+        auto& n=w.m_Residents.back();
+        const int id=int(w.m_Residents.size())-1;
+        const auto door=w.WorkAccess(site);
+        n.worldX=n.goalX=float(door[0]);n.worldY=n.goalY=float(door[1]);
+        n.interior={};n.workRoute.clear();n.rethinkAt=0;
+        assert(w.SeekResidentGear(n) && n.weapons.hasGun && !n.weapons.ammo);
+        w.m_WorldSeconds+=12.f;
+        assert(w.SeekResidentGear(n) && n.weapons.reserve==6 && (w.TakenSupplies()&5)==5);
+        w.m_Interior={};
+        w.ResidentDefense(id,.1f);
+        assert(n.weapons.reloading);
+        const auto path=SaveFixturePath();
+        assert(w.SaveGame(path));
+        auto restored=W::LoadGame(path,nullptr,1280,720);
+        assert(restored && restored->m_Residents[id].weapons.reloading && restored->m_Residents[id].weapons.reserve==6);
+        DeleteFileW(path.c_str());
+        auto& g=w.m_Guards.front();
+        auto p=g.Position();
+        n.worldX=p[0];n.worldY=p[1];
+        for(int i=0;i<5;++i) {
+            w.m_WorldSeconds+=2.f;w.ResidentDefense(id,2.f);
+        }
+        assert(g.disabled && n.weapons.ammo==1 && !n.weapons.reserve);
+        n.health=0;w.FinishResidentDeath(id,W::GuardInjury);
+        assert(w.m_Remains.back().weapons.ammo==1 && !n.weapons.hasGun);
+        for(auto& other:w.m_Residents) other.health=0;
+        g.disabled=false;g.health=100;g.state=W::GuardState::Idle;
+        w.m_PlayerX=p[0];w.m_PlayerY=p[1];w.IndexGuardCandidates();
+        w.UpdateSupplyGuard(g,.016f);
+        assert(g.state==W::GuardState::Recovering && g.flash>0 && g.target==W::PlayerTarget);
+        std::cout<<"PASS: shared gear, reload save, resident defense, remains and instant detection"<<std::endl;
+    }
+
     static void CheckRenewal()
     {
         using W=PrototypeWorld;
@@ -7242,6 +7287,9 @@ int main(int argc,char** argv) {
     if(argc==2 && std::strcmp(argv[1],"--resident-threat")==0) {
         WorldExplorationTests::CheckResidentWorkInterruption();return 0;
     }
+    if(argc==2 && std::strcmp(argv[1],"--defense")==0) {
+        WorldExplorationTests::CheckResidentDefense();return 0;
+    }
     if(argc==2 && std::strcmp(argv[1],"--renewal")==0) {
         WorldExplorationTests::CheckRenewal();return 0;
     }
@@ -7329,6 +7377,7 @@ int main(int argc,char** argv) {
     WorldExplorationTests::CheckResidentMealsAndGuards();
     WorldExplorationTests::CheckWorkshopResearch();
     WorldExplorationTests::CheckResidentWorkInterruption();
+    WorldExplorationTests::CheckResidentDefense();
     WorldExplorationTests::CheckRenewal();
     WorldExplorationTests::CheckSuccession();
     WorldExplorationTests::CheckPlayerSurvival();

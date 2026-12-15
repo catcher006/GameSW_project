@@ -1236,8 +1236,10 @@ private:
     AttackTrace m_Attack;
     bool m_InCombat=false;
     bool m_Aiming=false;
-	void InterruptGuard(int index,float power);
+	void InterruptGuard(int index,float power,int attacker=PlayerTarget);
     bool SeekResidentGear(ResidentNpc& npc);
+    void ResidentDefense(int id,float dt);
+    AttackTrace TraceAttack(float x,float y,float yaw) const;
     void FireGuard(DistrictGuard& guard,float elapsed);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;

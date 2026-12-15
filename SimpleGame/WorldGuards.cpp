@@ -339,3 +339,32 @@ void PrototypeWorld::BlockSupplyGuard()
         SetDialogue("[방어] 공격을 막았습니다. 로봇이 멈춘 동안 물자를 챙기거나 물러나세요.");
     }
 }
+
+void PrototypeWorld::ResidentDefense(int id,float dt)
+{
+    auto& npc=m_Residents[id];
+    auto& w=npc.weapons;
+    if(!npc.IsAutonomous() || !w.hasGun || npc.machineRecovery>0 || npc.car>=0 ||
+       npc.interior.model>=0 || npc.rest!=ResidentRest::Awake) return;
+    if(w.reloading) w.FinishReload(dt);
+    if(!w.ammo) {w.StartReload();return;}
+    if(!w.CanFire() || m_WorldSeconds-npc.shot.start<.45f) return;
+    float nearest=5.f,yaw=0.f;
+    for(const auto& guard:m_Guards) {
+        if(guard.disabled) continue;
+        const auto p=guard.Position();
+        const float dx=p[0]-npc.worldX,dy=p[1]-npc.worldY;
+        if(fabsf(dx)>=nearest || fabsf(dy)>=nearest) continue;
+        const float distance=hypotf(dx,dy);
+        if(distance>=nearest) continue;
+        nearest=distance;yaw=atan2f(dx,-dy);
+    }
+    if(nearest>=5.f) return;
+    const auto trace=TraceAttack(npc.worldX,npc.worldY,yaw);
+    if(trace.guard<0) return;
+    npc.shot=trace;
+    --w.ammo;
+    SpatialSound(GameSound::Cue::Pulse,npc.worldX,npc.worldY,12.f);
+    InterruptGuard(trace.guard,22.f,id);
+    if(!w.ammo) w.StartReload();
+}

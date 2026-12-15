@@ -465,9 +465,14 @@ bool PrototypeWorld::AimAt(float x,float y,bool held)
 
 PrototypeWorld::AttackTrace PrototypeWorld::TraceAttack() const
 {
+    return TraceAttack(m_PlayerX,m_PlayerY,m_PlayerYaw);
+}
+
+PrototypeWorld::AttackTrace PrototypeWorld::TraceAttack(float originX,float originY,float yaw) const
+{
     AttackTrace t;
-    t.x=m_PlayerX;t.y=m_PlayerY;t.start=m_WorldSeconds;
-    t.dx=sinf(m_PlayerYaw);t.dy=-cosf(m_PlayerYaw);
+    t.x=originX;t.y=originY;t.start=m_WorldSeconds;
+    t.dx=sinf(yaw);t.dy=-cosf(yaw);
     t.length=15.f;
     constexpr float radius=.23f;
     for(int i=0;i<int(m_Guards.size());++i) {
@@ -554,21 +559,22 @@ bool PrototypeWorld::IsNearEquipmentCache() const
 	return InStarterReach(cache->GetWorldX(),cache->GetWorldY());
 }
 
-void PrototypeWorld::InterruptGuard(int index,float power)
+void PrototypeWorld::InterruptGuard(int index,float power,int attacker)
 {
     auto& guard=m_Guards[index];
     if(guard.disabled || power<=0.f) return;
     guard.health=fmaxf(0.f,guard.health-power);
     guard.impactRemaining=.22f;
     if(guard.health<=0.f) {
-        m_Sounds.emit(GameSound::Cue::Breakup);
+        const auto p=guard.Position();
+        SpatialSound(GameSound::Cue::Breakup,p[0],p[1],10.f);
         guard.respawnAt=m_WorldSeconds+DayLighting::SecondsPerDay*.5f;
         guard.disabled=true;guard.collapseRemaining=1.25f;
         guard.target=NoTarget;guard.state=GuardState::Idle;guard.timer=0.f;
-        SetDialogue("[경비 기계] 가동 정지 · 전투 해제 후 가까이에서 잔해를 클릭하세요.");
+        if(attacker==PlayerTarget) SetDialogue("[경비 기계] 가동 정지 · 전투 해제 후 가까이에서 잔해를 클릭하세요.");
         return;
     }
-    guard.target=PlayerTarget;
+    guard.target=attacker;
     guard.state=GuardState::Recovering;
     guard.timer=(std::min)(5.f,power*.1f);
 
