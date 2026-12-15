@@ -84,6 +84,7 @@ void PrototypeWorld::ApplyResidentHit(int resident,float damage)
     if(!npc.IsAutonomous()) return;
     const bool reportHit=npc.machineRecovery<=0.f;
     npc.health=fmaxf(0.f,npc.health-damage);
+    if(npc.health>0 && damage>0) SpatialSound(GameSound::Cue::Wounded,npc.worldX,npc.worldY,4.f);
     if(npc.health>0.f) {
         npc.machineRecovery=8.f;
         if(npc.health<=76.f && npc.woundAge==0.f) npc.woundAge=.01f;
@@ -167,6 +168,7 @@ void PrototypeWorld::FinishResidentDeath(int resident,DeathReason reason)
     npc.cropDue=-1.f;npc.debtOverdue=false;
     npc.social.cropDebt=0;npc.social.requestedItem=-1;npc.social.promisedUntil=-1.f;
     npc.diedAt=m_WorldSeconds;
+    SpatialSound(GameSound::Cue::LastBreath,npc.worldX,npc.worldY,4.f);
     for(int i=0;i<int(m_Residents.size());++i) {
         auto& friendNpc=m_Residents[i];
         if(!friendNpc.IsAutonomous()) continue;

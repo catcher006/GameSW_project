@@ -715,7 +715,11 @@ void PrototypeWorld::Update(float deltaTime)
             npc.facing=PlayerMotion::Direction(look.x-look.y,look.x+look.y);
         }
         const auto motion=npc.running?PlayerMotion::Run:walking?PlayerMotion::Walk:PlayerMotion::Idle;
+        const float oldGait=npc.gaitPhase;
         npc.gaitPhase=PlayerMotion::Advance(npc.gaitPhase,moved,motion,motionDt);
+        if(walking && int(oldGait*2)!=int(npc.gaitPhase*2) && npc.car<0)
+            SpatialSound(GameSound::Cue(int(GameSound::Cue::StepA)+i%3),npc.worldX,npc.worldY,3.5f,
+                (npc.running?.86f:.53f)*(HomeAddress(npc.interior)==HomeAddress(m_Interior)?1.f:.2f));
     }
 	m_SceneGraph.Cull(m_CameraX, m_CameraY, kChunkTileSize, ActiveChunkRadius());
 	if(!m_MapOpen && !m_VitalsOpen && !m_BagOpen && !m_CraftingOpen) {

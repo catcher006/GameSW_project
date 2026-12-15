@@ -143,7 +143,7 @@ bool PrototypeWorld::ConfirmOffer()
     bool ok=false;
     if(ExchangeOpen() && m_ConversingResident>=0) UpdateSocial(m_ConversingResident);
     ReviewOffer(ok);
-    if(!ok) {++m_BagRevision;return false;}
+    if(!ok) {m_Sounds.emit(GameSound::Cue::Refuse);++m_BagRevision;return false;}
     const int i=m_ConversingResident;
     auto& n=m_Residents[i];
     n.activity=15;n.activityStart=m_WorldSeconds;
@@ -191,6 +191,7 @@ bool PrototypeWorld::ConfirmOffer()
         RememberPlayer(i,SocialEvent::Fulfilled,offered,0);
     }
     if(m_HomeVisitor.resident==i) FinishHomeVisit();
+    m_Sounds.emit(GameSound::Cue::Exchange);
     SetDialogue(L"교환 완료\n건넨 물품   "+given+L"\n받은 물품   "+received);
     return true;
 }

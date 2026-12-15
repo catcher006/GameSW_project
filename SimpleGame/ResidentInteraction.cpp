@@ -338,6 +338,7 @@ void PrototypeWorld::TalkToResident(int npc)
         return;
     }
     if(!CanTalkToResident(npc)) {
+        m_Sounds.emit(GameSound::Cue::Refuse);
         SetDialogue(m_Residents[npc].relationship<=-25?"[대화] 주민이 대화를 거절했습니다.":
             "[대화] 주민이 지금은 대화할 수 없습니다.");
         return;
@@ -348,12 +349,14 @@ void PrototypeWorld::TalkToResident(int npc)
     const bool declined=resident.social.history[0].event==SocialEvent::Interrupted;
     if(!declined) FaceResidentTowardPlayer(resident);
     if(rapid || declined) {
+        m_Sounds.emit(GameSound::Cue::Curt);
         SetDialogue("["+std::string(ResidentGivenName(npc))+"] "+
             (declined?"지금은 혼자 있고 싶어. 잠깐만 시간을 줘.":"방금 하던 얘기에 더할 말은 없어.")+
             "\n"+SocialSummary(npc,false),declined?-1:npc);
         return;
     }
-    m_Sounds.emit(GameSound::Cue::Talk);
+    m_Sounds.emit(resident.relationship>=25?GameSound::Cue::Warm:
+        resident.relationship<0?GameSound::Cue::Curt:GameSound::Cue::Talk);
     PrintGeneratedNpcDialogue(npc);
 }
 

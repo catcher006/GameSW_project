@@ -493,6 +493,7 @@ void PrototypeWorld::EatResidentMeal(ResidentNpc& npc)
     npc.hunger=npc.hungryTime=0.f;
     npc.activity=14;npc.activityStart=m_WorldSeconds;
     ++npc.mealsToday;
+    SpatialSound(GameSound::Cue::Chew,npc.worldX,npc.worldY,2.f);
     RecordMonitorEvent(npc.village,"meal_eaten",packaged?"주민이 휴대 간편식(통조림·빵)으로 한 끼를 먹었습니다.":
         "주민이 소지한 작물로 한 끼를 먹었습니다.",
         MonitoringDistrictAt(npc.worldX,npc.worldY,npc.village));
