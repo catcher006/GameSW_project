@@ -1687,6 +1687,45 @@ struct WorldExplorationTests {
         Position(w,-355.f,-609.f,w.ActiveChunkRadius());
         w.Render(.1f);
         assert(SaveFrameBitmap("../Release/road-straight.bmp",ReadFramePixels()));
+        int counts[SupplyMesh::AssetCount]={};
+        int center=-1,best=-1;
+        const int stride=w.kWorldSide;
+        for(int p=0;p<int(w.m_Streetscape.size());++p) {
+            if(!w.m_Streetscape[p]) continue;
+            const int id=SupplyMesh::StreetLamp+w.m_Streetscape[p]-1;
+            assert(id<SupplyMesh::AssetCount);
+            ++counts[id];
+            if(id>=SupplyMesh::BayX) {
+                assert(w.m_Traffic[p]&w.Curb);
+                continue;
+            }
+            assert(!w.m_RoadClasses[p] && !w.m_AlleyLinks[p] && !w.m_SidewalkTiles[p]);
+            assert(!w.m_BuildingFootprints[p] && !w.m_FacilityFootprints[p]);
+            assert(!w.m_RailTiles[p] && !w.m_BackgroundCrossings[p]);
+            for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) {
+                const int neighbor=p+dy*stride+dx;
+                assert(!w.m_BuildingAccess[neighbor] && !w.m_FacilityAccess[neighbor]);
+            }
+            if(id!=SupplyMesh::StreetLamp) continue;
+            int score=0;
+            for(int y=-6;y<=6;++y) for(int x=-6;x<=6;++x)
+                if(w.m_Streetscape[p+x+y*stride]) ++score;
+            if(score>best) {best=score;center=p;}
+        }
+        for(int i=SupplyMesh::StreetLamp;i<SupplyMesh::AssetCount;++i) {
+            std::cout<<"Street asset "<<i<<" count "<<counts[i]<<std::endl;
+            assert(counts[i]>0);
+        }
+        assert(center>=0);
+        r.SetViewZoom(1.45f);
+        Position(w,float(center%stride-w.kWorldExtent),float(center/stride-w.kWorldExtent),w.ActiveChunkRadius());
+        w.Render(.1f);
+        assert(SaveFrameBitmap("../Release/urban-day.bmp",ReadFramePixels()));
+        w.m_WorldSeconds=8*DayLighting::SecondsPerHour;
+        w.Render(.1f);
+        assert(SaveFrameBitmap("../Release/urban-night.bmp",ReadFramePixels()));
+        w.m_WorldSeconds=0;
+        assert(GlDiagnostics::Error("street fixtures")==GL_NO_ERROR);
     }
     static void CheckCar(PrototypeWorld& w,Renderer& r)
     {

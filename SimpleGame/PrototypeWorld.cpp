@@ -231,6 +231,7 @@ PrototypeWorld::PrototypeWorld(Renderer* renderer, int windowWidth, int windowHe
     PlaceWaterStation();
     PlaceOutletFixtures();
     InitializeTransit();
+    InitializeStreetscape();
 	RebuildSceneGraph();
 	RecordMonitorEvent(m_StartCity,"world_started","월드 생성 및 정착 시작");
 }
@@ -4535,6 +4536,68 @@ void PrototypeWorld::InitializeBlockAlleys() {
     // Placed street decorations previously belonged to the finished blocks.
     // Clear their placement mask too, so the empty pavement is traversable.
     std::vector<unsigned char>().swap(m_StreetPropTiles);
+}
+
+void PrototypeWorld::InitializeStreetscape()
+{
+    using namespace SupplyMesh;
+    m_Streetscape.assign(m_BlockGround.size(),0);
+    auto index=[](int x,int y){return (y+kWorldExtent)*kWorldSide+x+kWorldExtent;};
+    auto place=[&](int x,int y,int id) {
+        if(abs(x)>=kWorldExtent-3 || abs(y)>=kWorldExtent-3) return false;
+        const int p=index(x,y);
+        if(!m_BlockGround[p] || m_SidewalkTiles[p] || m_AlleyLinks[p] ||
+           m_RoadClasses[p] || m_RailTiles[p] || m_BackgroundCrossings[p] ||
+           m_FacilityFootprints[p] || m_BuildingFootprints[p] || m_RiverRoadLandings[p]) return false;
+        for(int j=-1;j<=1;++j) for(int i=-1;i<=1;++i) {
+            const int q=p+i+j*kWorldSide;
+            if(m_BuildingAccess[q] || m_FacilityAccess[q] || m_Streetscape[q]) return false;
+        }
+        m_Streetscape[p]=id-StreetLamp+1;
+        return true;
+    };
+    // Follow the outside of the sidewalk. Keep lights on straight runs,
+    // with planting between lights at the edge of undeveloped land.
+    for(const auto& r:m_RoadPaintSegments) {
+        if(r.bridgeDeck || r.bridgeApproach || r.nearJunction || r.crossingDirection) continue;
+        const int x=int(ceilf(r.x)),y=int(ceilf(r.y));
+        const int station=r.alongX?x:y;
+        if(station%4) continue;
+        for(int side:{-1,1}) {
+            const int offset=(int(ceilf(r.halfWidth))+1+(side<0))*side;
+            const int px=x+(r.alongX?0:offset),py=y+(r.alongX?offset:0);
+            const bool light=(station/4+(side>0))%2==0;
+            place(px,py,light?StreetLamp:Noise(px,py,905)>.48f?Hedge:Garden);
+        }
+    }
+    for(int i=0;i<int(m_Facilities.size()+m_Buildings.size());++i) {
+        const auto site=GetWorkSite(i);
+        const int zone=i>=int(m_Facilities.size())?m_Buildings[i-m_Facilities.size()].zone:
+            UrbanZoneAt(site.x,site.y,MonitoringCityForDistrict(site.district));
+        const int x=site.access[0],y=site.access[1];
+        // Zero leaves open space in the forecourt.
+        const int palette[][4]={{Garden,Hedge,Bench,Garden},{0,Bench,Recycling,Garden},
+            {0,Recycling,0,Hedge},{Bench,Garden,Hedge,Recycling}};
+        const int theme=zone>=0 && zone<3?zone:3;
+        int placed=0;
+        // Try the frontage first, then fill the rest of the forecourt.
+        for(int n=0;n<48 && placed<6;++n) {
+            const int span=n<12?3:5;
+            const int px=x+int(Noise(x,y,771+n*2)*(2*span+1))-span;
+            const int py=y+int(Noise(x,y,772+n*2)*(2*span+1))-span;
+            const int variant=(placed+int(Noise(x,y,914)*4))%4;
+            const int fixture=palette[theme][variant];
+            if(!fixture || place(px,py,fixture)) ++placed;
+        }
+        // Only mark real public stops. Neighbouring addresses can share one.
+        WalkTile stop;
+        if(ParkingNear(site.access,-1,stop)) {
+            const int p=index(stop[0],stop[1]);
+            const int d=(TrafficAt(stop)&(East|West))?1:kWorldSide;
+            if(!m_Streetscape[p-d] && !m_Streetscape[p+d])
+                m_Streetscape[p]=(d==1?BayX:BayY)-StreetLamp+1;
+        }
+    }
 }
 
 void PrototypeWorld::InitializeAlleySurfaces() {

@@ -154,6 +154,7 @@ public:
     void EndRoom() { m_RoomActive=false; }
     void DrawGuard(float x,float ground,float elevation,bool patrol,const GuardMesh::Pose& pose,unsigned pick,bool survey=false);
     void DrawSupply(int item,float x,float ground,float elevation=0.f,unsigned pick=0);
+    void DrawStreetFixture(int item,float x,float ground,CameraProjection::Point viewer);
     void DrawTransit(float x,float y,float dx,float dy,bool occupied,int signal,float wheelAngle,float steering,unsigned pick);
     bool HasLivingModel(int id) const {return ModularBuildings::Get(id)!=nullptr;}
     bool DrawLivingModel(int id,float centerX,float groundY,int facingX,int facingY,

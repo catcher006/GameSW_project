@@ -9,7 +9,8 @@
 namespace SupplyMesh {
 using namespace ModularBuildings;
 enum Fixture { Clinic=ItemArt::Count, Counter, Workbench, Desk, Bed, Seats, Sofa, Shelves, Books, ToolRack, Register, Terminal, ToolDesk, Planter, Freight, LockerBank, ReadingTable, WardCart, SideTable, Cartons, FileDrawers, Trolley, HomeBed, Wardrobe, Kitchen, ShoeRack, WashBasin, BaseCount };
-constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, Car=FridgeOn+1, CarActive=Car+1, CarLeft=CarActive+1, CarRight=CarLeft+1, AssetCount=CarRight+1;
+constexpr int Styles=5, StyleSize=BaseCount-Bed, Scatter=BaseCount+(Styles-1)*StyleSize, Cistern=Scatter+4, Tap=Cistern+1, Pantry=Tap+8, Outlet=Pantry+4, Shroud=Outlet+2, Memorial=Shroud+1, PropertyBag=Memorial+1, Plaque=PropertyBag+1, Fridge=Plaque+1, FridgeOn=Fridge+1, Car=FridgeOn+1, CarActive=Car+1, CarLeft=CarActive+1, CarRight=CarLeft+1;
+constexpr int StreetLamp=CarRight+1, Garden=StreetLamp+1, Hedge=Garden+1, Bench=Hedge+1, Recycling=Bench+1, BayX=Recycling+1, BayY=BayX+1, AssetCount=BayY+1;
 inline float pantryHeight(int variant) {return variant==0?.80f:variant==1?.46f:variant==2?.68f:.35f;}
 inline int kind(int id) {
     return id>=Bed && id<Scatter?Bed+(id-Bed)%StyleSize:id;
@@ -76,6 +77,113 @@ struct Builder {
         return std::move(mesh);
     }
     Model build(int item) {
+        if(item>=StreetLamp) {
+            constexpr unsigned iron=0x172e3b,trim=0x69909e,shell=0xe6f0ed,glass=0x143848;
+            constexpr unsigned mint=0x48ffdb,amber=0xffac38;
+            // Chamfered casings share the shuttle's ceramic shell and inset glass.
+            auto pod=[&](float x,float y,float z,float w,float d,float h,unsigned color) {
+                const float a=w*.5f,b=d*.5f,c=.24f*(std::min)(w,d);
+                const float u[]={-a+c,a-c,a,a,a-c,-a+c,-a,-a};
+                const float v[]={-b,-b,-b+c,b-c,b,b,b-c,-b+c};
+                for(int k=0;k<8;++k) {
+                    const int j=(k+1)%8;
+                    const float dx=u[j]-u[k],dy=v[j]-v[k],len=std::hypot(dx,dy);
+                    const Point p{x+u[k],y+v[k],z+h},q{x+u[j],y+v[j],z+h};
+                    quad({p.x,p.y,z},{q.x,q.y,z},q,p,{dy/len,-dx/len,0},color);
+                    for(Point t:{p,q,Point{x,y,z+h}}) vertex(t,{0,0,1},color);
+                }
+            };
+            if(item==StreetLamp) {
+                pod(0,0,0,.62f,.62f,.21f,iron);
+                pod(0,0,.21f,.50f,.50f,.58f,shell);
+                pod(0,0,.79f,.45f,.45f,.08f,mint);
+                box(0,0,.87f,.24f,.27f,3.08f,iron);
+                for(int sign:{-1,1}) {
+                    box(sign*.16f,0,.87f,.09f,.29f,2.82f,shell);
+                    box(0,sign*.14f,1.f,.07f,.015f,.77f,mint);
+                }
+                pod(0,0,3.81f,2.24f,.79f,.15f,iron);
+                pod(0,0,3.96f,2.38f,.87f,.14f,shell);
+                pod(0,0,4.1f,2.03f,.69f,.04f,glass);
+                for(int sign:{-1,1}) {
+                    pod(sign*.67f,0,3.71f,.84f,.60f,.10f,mint);
+                    for(int i=1;i<4;++i) box(sign*.22f*i,0,4.14f,.022f,.64f,.01f,trim);
+                }
+            } else if(item==Garden || item==Hedge) {
+                pod(0,0,0,3.74f,1.94f,.09f,iron);
+                pod(0,0,.09f,3.54f,1.73f,.21f,shell);
+                pod(0,0,.30f,3.32f,1.56f,.09f,glass);
+                pod(0,0,.39f,3.11f,1.36f,.05f,0x443f36);
+                for(int sign:{-1,1}) box(0,sign*.788f,.32f,.74f,.02f,.055f,mint);
+                for(int i=0;i<7;++i) {
+                    float x=(i-3)*.36f,y=(i%2?.17f:-.17f);
+                    float h=(item==Hedge?.62f:.25f)+.07f*(i%3);
+                    round(x,y,.36f,.32f,h,i%2?0x577f51:0x79974f);
+                    if(item==Garden) round(x,y,.36f+h,.105f,.09f,i%2?0xf1b150:0xdf867c);
+                }
+                if(item==Garden) {
+                    // A planted courtyard tree with three overlapping crowns.
+                    round(0,0,.36f,.145f,2.46f,0x6e5141);
+                    for(int i=-1;i<=1;++i) {
+                        float z=i==0?2.75f:2.02f;
+                        unsigned leaf=i<0?0x456747:i?0x537e52:0x759851;
+                        // Stagger the lobes and taper each silhouette in three rings.
+                        auto crown=[&](int k,int layer) {
+                            const float a=.78539816f*(k+.23f*i);
+                            const float r=(layer==0?.36f:layer==1?.96f:layer==2?.74f:.12f)
+                                *(1.f+.11f*std::sin(3*a+i));
+                            return Point{i*.74f+r*std::cos(a),i*.29f+r*std::sin(a),
+                                z-.35f+.63f*layer+.12f*std::cos(2*a+i)};
+                        };
+                        for(int k=0;k<8;++k) for(int layer=0;layer<3;++layer) {
+                            const float a=.78539816f*(k+.5f+.23f*i);
+                            quad(crown(k,layer),crown(k+1,layer),crown(k+1,layer+1),crown(k,layer+1),
+                                {.8f*std::cos(a),.8f*std::sin(a),.6f*(layer-1)},leaf);
+                        }
+                        for(int k=0;k<8;++k) {
+                            vertex(crown(k,3),{0,0,1},leaf);
+                            vertex(crown(k+1,3),{0,0,1},leaf);
+                            vertex({i*.74f,i*.29f,z+1.65f},{0,0,1},leaf);
+                        }
+                    }
+                }
+            } else if(item==Bench) {
+                pod(0,0,0,3.72f,2.14f,.055f,trim);
+                pod(0,0,.055f,2.59f,.76f,.32f,iron);
+                pod(0,0,.375f,2.84f,.96f,.15f,shell);
+                for(int i=-1;i<=1;++i) {
+                    pod(i*.79f,-.1f,.525f,.74f,.62f,.085f,trim);
+                    pod(i*.79f,.33f,.525f,.74f,.17f,.48f,shell);
+                    box(i*.79f,-.384f,.22f,.50f,.03f,.065f,mint);
+                }
+                for(int side:{-1,1}) {
+                    pod(1.48f*side,0,.055f,.64f,1.16f,.69f,shell);
+                    pod(1.48f*side,0,.745f,.54f,.96f,.07f,glass);
+                    box(1.48f*side,0,.816f,.28f,.12f,.016f,mint);
+                }
+            } else if(item==Recycling) {
+                pod(0,0,0,2.56f,1.18f,.17f,iron);
+                for(int i=-1;i<=1;++i) {
+                    const float x=i*.78f;
+                    pod(x,0,.17f,.74f,.97f,.72f,shell);
+                    pod(x,0,.89f,.71f,.89f,.39f,glass);
+                    pod(x,0,1.28f,.75f,.98f,.12f,trim);
+                    box(x,-.45f,1.09f,.43f,.046f,.10f,i<0?amber:i?mint:0x57a9ff);
+                    box(x,-.49f,.38f,.12f,.02f,.35f,trim);
+                }
+            } else {
+                // Four corner brackets leave the lane arrows unobstructed.
+                auto mark=[&](float x,float y,float w,float d) {
+                    if(item==BayX) box(x,y,.025f,w,d,.018f,0x8ae3cc);
+                    else box(y,x,.025f,d,w,.018f,0x8ae3cc);
+                };
+                for(int i:{-1,1}) for(int j:{-1,1}) {
+                    mark(i*1.42f,j*1.42f,.78f,.11f);
+                    mark(i*1.75f,j*1.16f,.12f,.54f);
+                }
+            }
+            return finish();
+        }
         if(item>=Car && item<=CarRight) {
             // Lenticular canopy, continuous light belt and enclosed hub motors.
             // Local -Y faces forward. Rings taper into the windscreen and tail.
@@ -717,9 +825,11 @@ struct Builder {
             break;
         }
         case Planter:
-            round(0,0,0,.245f,.42f,0x98654d);
-            round(0,0,.37f,.28f,.09f,0xc48c65);
-            round(0,0,.45f,.24f,.025f,0x4d392a);
+            round(0,0,0,.23f,.07f,0x162935);
+            round(0,0,.07f,.255f,.30f,0xd4e1e0);
+            round(0,0,.37f,.27f,.075f,0x284653);
+            round(0,0,.445f,.265f,.022f,0x54d6c8);
+            round(0,0,.467f,.235f,.014f,0x263d38);
             for(int i=0;i<7;++i) {
                 const float x=.19f*std::cos(.898f*i),y=.19f*std::sin(.898f*i);
                 round(x,y,.47f,.025f,.41f,0x42583b);

@@ -1611,6 +1611,12 @@ void Renderer::DrawTransit(float x,float y,float dx,float dy,bool occupied,int s
         x,y,0,-1,{0,0,0},{},0.f,pick,nullptr,dx,dy,wheelAngle,steering);
 }
 
+void Renderer::DrawStreetFixture(int item,float x,float ground,CameraProjection::Point viewer)
+{
+    if(item>=SupplyMesh::StreetLamp && item<SupplyMesh::AssetCount)
+        DrawMeshAt(ModularBuildings::ModelCount+item,x,ground,0,-1,viewer,{},0.f,0);
+}
+
 void Renderer::DrawSupply(int item,float x,float ground,float elevation,unsigned pick)
 {
     if(item>=0 && item<SupplyMesh::AssetCount)
@@ -1699,13 +1705,19 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         if(ModularBuildings::Occludes(drawBounds,p,eye) ||
            ModularBuildings::Occludes(drawBounds,{p.x,p.y,p.z-.65f},eye)) m_BuildingSightlines.push_back(p);
     };
-    if(!supply) {
+    const int fixtureId=id-ModularBuildings::ModelCount;
+    const bool tallFixture=fixtureId==SupplyMesh::Garden || fixtureId==SupplyMesh::StreetLamp;
+    if(!supply || tallFixture) {
         addSightline(player);
         for(const auto& offset:m_ActorSightlines) addSightline({player.x+offset.x,player.y+offset.y,player.z+offset.z});
     }
     const bool exterior=gpu.interiorParts && visibility.activeFloor<0;
     const bool hasVisibilityFilter=visibility.activeFloor>=0 || visibility.hideRoof || visibility.hiddenRoles!=0;
-    bool usePartOpacity=false;
+    bool usePartOpacity=tallFixture && !m_BuildingSightlines.empty();
+    if(usePartOpacity) {
+        m_LivingOpacity.assign(model->parts.size(),.26f);
+        m_LivingStats.fadedParts+=unsigned(model->parts.size());
+    }
     m_LivingStats.parts+=unsigned(model->parts.size());
     if(useDoorMotion) m_DoorMotion.resize(model->parts.size());
     if(!supply && (!m_BuildingSightlines.empty() || hasVisibilityFilter || useDoorMotion)) {
@@ -1819,6 +1831,8 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
             }
         }
         if(assetId==SupplyMesh::CarLeft || assetId==SupplyMesh::CarRight) finish=5.f;
+        if(!pose && assetId>=SupplyMesh::StreetLamp && assetId<SupplyMesh::BayX)
+            finish=assetId==SupplyMesh::StreetLamp?6.f:7.f;
         const float roomFactor=room?.5f/m_RoomExtent:(supply && m_RoomActive && !pose?-1.f:0.f);
         // Switching the indicator mesh must not animate the body's wear mask.
         const float surfaceId=finish==5.f?float(SupplyMesh::CarActive):finish*assetId;

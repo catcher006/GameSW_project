@@ -282,7 +282,8 @@ void main() {
         // the treads distinct without brightening the exterior.
         float evening=1.-smoothstep(.06,.55,u_SunStrength);
         linearColor+=evening*albedo*vec3(.075,.086,.108)*(.5+.5*horizontal);
-        linearColor+=vec3(.122,.057,.023)*ground.y*(.24+.76*horizontal);
+        linearColor+=vec3(.122,.057,.023)*ground.y*(.24+.76*horizontal)
+            *(1.+evening*(.65+.35*u_SiteLife.z));
         linearColor*=1.-.77*ground.x*horizontal;
     } else if(u_Room.y>0.) {
         vec2 p=v_LocalPosition.xy+v_LocalPosition.z*vec2(.49,1.31);
@@ -295,6 +296,18 @@ void main() {
            v_LocalPosition.x<-.04 && v_LocalPosition.y<.055)
             linearColor+=vec3(.03,.11,.12);
     }
+    if(u_Room.y>=6.) {
+        float evening=1.-smoothstep(.06,.55,u_SunStrength);
+        bool mint=v_Color.g>.94 && v_Color.b>.75 && v_Color.r<.42;
+        bool amber=v_Color.r>.94 && v_Color.g>.6 && v_Color.b<.28;
+        if(mint || amber) {
+            vec3 indicator=mint?vec3(.06,.90,.76):vec3(.94,.35,.045);
+            if(u_Room.y==6. && v_LocalPosition.z>3.65) indicator=vec3(2.8,2.65,2.18);
+            linearColor+=indicator*(.25+.75*evening);
+        } else {
+            linearColor+=albedo*mix(.055,.022,evening)*(.42+.58*max(geometricNormal.z,0.));
+        }
+    }
     if(u_Room.x<0.) {
         float fill=1.-smoothstep(.06,.55,u_SunStrength);
         float up=.52+.48*max(geometricNormal.z,0.);
@@ -303,13 +316,17 @@ void main() {
     if(glass) {
         float night=1.-smoothstep(.04,.52,u_SunStrength);
         float shade=.78+.22*sin(dot(floor(v_LocalPosition.xy*.57),vec2(2.2,4.1)));
-        linearColor+=night*u_SiteLife.y*shade*vec3(.52,.265,.091);
+        linearColor+=night*u_SiteLife.y*shade*mix(vec3(.74,.37,.14),vec3(.38,.54,.60),u_SiteLife.z*.64);
         linearColor+=u_SiteLife.z*(.82+.08*sin(u_Time*4.))*vec3(.12,.28,.33);
     } else if(!water && u_SiteLife.x>0.) {
         float stripe=dot(v_LocalPosition.xy,vec2(3.5,3.1));
         float streak=.58+.21*sin(stripe)+.17*sin(3.1*stripe+u_SiteLife.x*8.);
         float damp=clamp(1.-v_LocalPosition.z*.68,0.,1.);
         linearColor*=1.-u_SiteLife.x*streak*(.09+.34*damp)*vec3(.73,.91,1.);
+        // Stable address-specific mineral finishes on vertical facade panels.
+        float wall=1.-smoothstep(.08,.35,abs(geometricNormal.z));
+        vec3 mineral=mix(vec3(.72,.94,1.06),vec3(1.19,.90,.68),fract(13.*u_SiteLife.x));
+        linearColor*=mix(vec3(1.),mineral,.78*wall);
     }
     // Indicator lenses carry a high red channel, independent of ambient light.
     if(u_Room.y==5. && v_Color.r>2.) linearColor=vec3(3.4,.40,.006);

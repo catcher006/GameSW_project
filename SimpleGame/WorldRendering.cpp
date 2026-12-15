@@ -229,7 +229,8 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->BeginPicking(interactive?this:nullptr,HomeAddress(m_Interior),m_PlayerFloor,
         interactive && BackpackWithinReach());
     const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
-    m_Renderer->SetWorldLight(DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather));
+    const auto streetLight=DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather);
+    m_Renderer->SetWorldLight(streetLight);
     const auto setupDone=profile?Clock::now():started;
     if(m_Renderer->HasPhotoAssets()) {
         if(!m_BackgroundWidth && !indoors)
@@ -570,6 +571,21 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             WorldToScreen(float(tileX),float(tileY),&sx,&sy);
             if(fabsf(sx)>m_WindowWidth*0.5f+kActorMargins[0] ||
                sy< -m_WindowHeight*0.5f-kActorMargins[1] || sy>m_WindowHeight*0.5f+kActorMargins[2]) continue;
+            if(abs(tileX)<kWorldExtent && abs(tileY)<kWorldExtent) {
+                const int scene=m_Streetscape[(tileY+kWorldExtent)*kWorldSide+tileX+kWorldExtent];
+                if(scene) paintAt(float(tileX),float(tileY),[&](float x,float y) {
+                    const int asset=SupplyMesh::StreetLamp+scene-1;
+                    if(asset<SupplyMesh::BayX) m_Renderer->DrawGroundShadow(x,y,32.f,12.f,.52f);
+                    if(asset==SupplyMesh::StreetLamp && streetLight.lamps>.01f) {
+                        const float uv[]={0,1,1,1,1,0,0,0};
+                        const float pool[]={x-86,y-47,x+86,y-47,x+86,y+47,x-86,y+47};
+                        m_Renderer->DrawTexturedQuad(pool,uv,16,2.20f,2.53f,2.48f,.52f*streetLight.lamps);
+                    }
+                    m_Renderer->DrawStreetFixture(asset,x,y,
+                        {WorldContent::TilesToMetres(m_PlayerX-tileX),
+                         WorldContent::TilesToMetres(m_PlayerY-tileY),playerHeight+1.35f});
+                });
+            }
             const int facility=FacilityAt(tileX,tileY);
             if(facility>=0 && IsActorActive(m_FacilityActors[facility]))
             {
@@ -1049,12 +1065,19 @@ void PrototypeWorld::DrawLandCover(int centerX,int centerY,int radius)
                 const float bankClearance=RiverBankClearance(float(x),float(y));
                 if(ground==Terrain::Field && bankClearance<6.f)
                     sample[2]=static_cast<unsigned char>(49.f+127.f*(1.f-(std::max)(0.f,bankClearance)/6.f));
-                else if(openLot && inMap) {
+                else if((openLot || ground==Terrain::Field) && inMap &&
+                        abs(x)<kWorldExtent-2 && abs(y)<kWorldExtent-2) {
                     const int cell=(y+kWorldExtent)*kWorldSide+x+kWorldExtent;
-                    const bool atPaving=m_BlockGround[cell+1] || m_BlockGround[cell-1] ||
-                        m_BlockGround[cell+kWorldSide] || m_BlockGround[cell-kWorldSide];
+                    // Fade the worn verge over two cells on the natural side.
+                    // Keep the kerb and the traffic surface at their true width.
+                    float verge=0;
+                    for(int d:{1,-1,kWorldSide,-kWorldSide}) {
+                        if(m_BlockGround[cell+d] || m_SidewalkTiles[cell+d]) {verge=1.f;break;}
+                        if(m_BlockGround[cell+2*d] || m_SidewalkTiles[cell+2*d]) verge=.45f;
+                    }
                     const float wear=.5f+.5f*sinf(x*.22f+y*.16f)*cosf(x*.11f-y*.18f);
-                    sample[2]=static_cast<unsigned char>((atPaving?98.f:58.f)+70.f*wear);
+                    const float base=openLot?58.f+70.f*wear:49.f;
+                    sample[2]=static_cast<unsigned char>(base+verge*(113.f+58.f*wear-base));
                 }
             }
         };

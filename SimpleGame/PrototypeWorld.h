@@ -1205,6 +1205,8 @@ private:
     int m_BackgroundPilotHalfX=0,m_BackgroundPilotHalfY=0;
     std::vector<unsigned char> m_BackgroundCrossings;
     std::vector<unsigned char> m_BlockGround,m_AlleyLinks;
+    void InitializeStreetscape();
+    std::vector<unsigned char> m_Streetscape; // Offset from StreetLamp, plus one.
     std::vector<unsigned char> m_RiverRoadLandings;
     std::vector<unsigned char> m_AlleySurfaceEdges,m_AlleyDepthCm;
     bool m_BackgroundPilotEnabled=true;
