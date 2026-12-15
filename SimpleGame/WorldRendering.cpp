@@ -170,6 +170,148 @@ void PrototypeWorld::FrameInterior()
 }
 
 // World-space anchors keep the trail fixed while the camera follows the player.
+void PrototypeWorld::DrawGuardAttack(const DistrictGuard& g,float x,float y)
+{
+    if(g.disabled || !g.locked || (g.state!=GuardState::Windup && g.flash<=0)) return;
+    const bool laser=g.Attack()==GuardAttack::Laser,drop=g.Attack()==GuardAttack::Drop;
+    const float px=1.f/m_Renderer->ViewZoom();
+    const float glow=g.flash/DistrictGuard::FlashSeconds;
+    const float charge=glow>0?1.f:GuardMesh::unit(1.f-g.timer/DistrictGuard::ChargeSeconds);
+    const float red=laser?1.f:drop?.78f:.14f,green=laser?.26f:drop?.36f:.94f,blue=laser?.1f:1.f;
+    const auto p=g.Position();
+    const float dx=g.markX-p[0],dy=g.markY-p[1];
+    const float X=x+(dx-dy)*WorldContent::kTileHalfWidthPixels;
+    const float Y=y+(dx+dy)*WorldContent::kTileHalfHeightPixels;
+    auto line=[&](float a,float b,float c,float d,float width,float alpha) {
+        m_Renderer->DrawLine(a,b,c,d,width*px,red,green,blue,alpha);
+    };
+    const float h=WorldContent::ProjectedHeight(.92f);
+    const float power=glow>0?glow:.42f+.55f*charge;
+    const float phase=1.f-glow;
+    const float tick=m_WorldSeconds*5.f;
+    auto flare=[&](float a,float b,float r,float energy) {
+        const float size=r*px;
+        m_Renderer->DrawGlow(a,b,6*size,6*size,red,green,blue,.78f*energy);
+        m_Renderer->DrawGlow(a,b,8*size,.49f*size,red,green,blue,energy);
+        m_Renderer->DrawGlow(a,b,2*size,2*size,1,.95f,1,energy);
+        m_Renderer->DrawCircle(a,b,size*.42f,16,1,.98f,1,energy);
+    };
+    flare(x,y+h,9+charge*12,power);
+    const float burst=glow*glow;
+    const float ground=laser?X:drop?X:x;
+    const float spread=drop?.78f:laser?.66f:1.38f;
+    const float halo=WorldContent::kTileHalfWidthPixels*spread;
+    m_Renderer->DrawGlow(ground,Y,halo,halo*.57f,red,green,blue,
+        glow>0?.95f*glow:.16f+.25f*charge);
+    if(glow>0) {
+        const float ox=laser?X:drop?X:x,oy=laser?Y+h:drop?Y:y+h;
+        flare(ox,oy,22+burst*27,glow);
+        // A fast white centre followed by a softer expanding shock front.
+        const float ringRadius=halo*(.24f+.76f*sqrtf(phase));
+        for(int i=0;i<48;++i) {
+            const float a=i*.13089969f,b=a+.13f;
+            line(ground+ringRadius*cosf(a),Y+ringRadius*.57f*sinf(a),
+                 ground+ringRadius*cosf(b),Y+ringRadius*.57f*sinf(b),4+9*burst,.68f*glow);
+        }
+        for(int i=0;i<42;++i) {
+            const float angle=2.39996f*i;
+            const float speed=px*(68+(i*37)%165);
+            const float vx=cosf(angle)*speed,vy=(sinf(angle)+.56f)*speed;
+            const float t=sqrtf(phase),tail=fmaxf(0.f,t-.26f*glow);
+            line(ox+vx*tail,oy+vy*tail-55*px*tail*tail,
+                 ox+vx*t,oy+vy*t-55*px*phase,2.f+(i%3)*1.25f,glow);
+            if(i%3==0) m_Renderer->DrawGlow(ox+vx*t,oy+vy*t-55*px*phase,13*px,13*px,1,1,1,glow);
+        }
+    } else {
+        for(int i=0;i<10;++i) {
+            const float angle=i*2.4f+tick;
+            const float distance=px*(11+32*fmodf(i*.37f+1.f-charge,1.f));
+            const float a=cosf(angle)*distance,b=sinf(angle)*distance;
+            line(x+a,y+h+b,x+a*.79f,y+h+b*.79f,2,power);
+        }
+    }
+    if(laser) {
+        const float length=fmaxf(.001f,hypotf(dx,dy));
+        const float u=(dy+dx)/length*DistrictGuard::BeamWidth*WorldContent::kTileHalfWidthPixels;
+        const float v=(dy-dx)/length*DistrictGuard::BeamWidth*WorldContent::kTileHalfHeightPixels;
+        for(float side:{-1.f,1.f}) line(x+side*u,y+side*v,X+side*u,Y+side*v,1.4f,power);
+        if(glow>0) {
+            for(int i=1;i<=6;++i) line(x,y+h,X,Y+h,i*17.f,glow*.85f/i);
+            for(int j=1;j<8;++j) {
+                const float k=j/8.f;
+                m_Renderer->DrawGlow(x+(X-x)*k,y+h+(Y-y)*k,92*px,92*px,1,.16f,.035f,.48f*glow);
+            }
+            m_Renderer->DrawLine(x,y+h,X,Y+h,(6+8*burst)*px,1,.98f,.85f,glow);
+            for(float side:{-1.f,1.f}) {
+                float a=x,b=y+h;
+                for(int i=1;i<=22;++i) {
+                    const float t=i/22.f;
+                    const float wave=side*sinf(t*3.14159f)*cosf(t*19.f+phase*16.f)*glow*1.12f;
+                    const float c=x+t*(X-x)+u*wave,d=y+h+t*(Y-y)+v*wave;
+                    line(a,b,c,d,4.6f,glow);a=c;b=d;
+                }
+            }
+        } else {
+            line(x,y+h,X,Y+h,1.8f,power);
+            const float f=fmodf(charge*3,1.f);
+            flare(x+f*(X-x),y+h+f*(Y-y),6,power);
+        }
+        return;
+    }
+    const float radius=(drop?DistrictGuard::DropRadius:DistrictGuard::PulseRadius)*1.414214f;
+    const float rx=radius*WorldContent::kTileHalfWidthPixels,ry=radius*WorldContent::kTileHalfHeightPixels;
+    auto ring=[&](float size,float width,float alpha) {
+        float a=X+rx*size,b=Y;
+        for(int i=1;i<=40;++i) {
+            const float t=i*.157079633f,c=X+cosf(t)*rx*size,d=Y+sinf(t)*ry*size;
+            line(a,b,c,d,width,alpha);a=c;b=d;
+        }
+    };
+    ring(1,4,power);
+    ring(1,17,power*.32f);
+    for(int i=0;i<12;++i) {
+        const float t=i*.523599f+tick*.34f;
+        line(X+rx*cosf(t),Y+ry*sinf(t),X+rx*.90f*cosf(t),Y+ry*.90f*sinf(t),2.6f,power);
+    }
+    const float wave=g.WaveRadius(DistrictGuard::FlashSeconds-g.flash)/DistrictGuard::PulseRadius;
+    ring(glow>0?(drop?1.f-.7f*glow:wave):drop?1-charge:charge,glow>0?8.f:2.f,power);
+    if(drop) {
+        const float top=Y+WorldContent::ProjectedHeight(6.4f);
+        const float head=glow>0?Y:top-(top-Y)*charge*charge;
+        m_Renderer->DrawGlow(X,(top+Y)*.5f,rx*1.9f,top-Y,red,green,blue,power*.68f);
+        line(X,Y,X,top,glow>0?94.f:3.f,power*.38f);
+        line(X,head,X,top,glow>0?53.f:10.f,power*.72f);
+        m_Renderer->DrawLine(X,head,X,top,px*(glow>0?21:3),1,.87f,1,power);
+        flare(X,head,12+10*charge,power);
+        for(float side:{-1.f,1.f}) {
+            float a=X,b=head;
+            for(int i=1;i<=32;++i) {
+                const float f=i/32.f;
+                const float t=f*13.f+tick*2;
+                const float c=X+rx*side*.93f*cosf(t)*sinf(f*3.14159f);
+                const float d=head+f*(top-head);
+                line(a,b,c,d,5,power);a=c;b=d;
+            }
+        }
+    } else if(glow>0) {
+        for(int i=0;i<10;++i) {
+            const float t=i*.628319f+glow*.28f;
+            float a=x,b=y+h;
+            for(int j=1;j<=9;++j) {
+                const float f=j/9.f;
+                const float wiggle=sinf(f*3.14159f)*.11f*sinf(i*17.f+j*27.f+phase*14.f);
+                const float c=X+rx*wave*(f*cosf(t)-wiggle*sinf(t));
+                const float d=Y+h*(1-f)+ry*wave*(f*sinf(t)+wiggle*cosf(t));
+                line(a,b,c,d,28,.22f*glow);
+                line(a,b,c,d,13,.72f*glow);
+                if(j==9) flare(c,d,10,glow);
+                m_Renderer->DrawLine(a,b,c,d,4.5f*px,.83f,1,1,glow);
+                a=c;b=d;
+            }
+        }
+    }
+}
+
 void PrototypeWorld::DrawAttackTrace()
 {
     if(m_Interior.model>=0 || Riding()) return;
@@ -740,8 +882,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     float turn=0.f;
                     if(!guard.disabled && guard.target!=NoTarget &&
                        (guard.target==PlayerTarget || (guard.target>=0 && guard.target<int(m_Residents.size())))) {
-                        const float tx=guard.target==PlayerTarget?m_PlayerX:m_Residents[guard.target].worldX;
-                        const float ty=guard.target==PlayerTarget?m_PlayerY:m_Residents[guard.target].worldY;
+                        const bool fixed=guard.locked && guard.patrol && (charging || guard.flash>0);
+                        const float tx=fixed?guard.markX:guard.target==PlayerTarget?m_PlayerX:m_Residents[guard.target].worldX;
+                        const float ty=fixed?guard.markY:guard.target==PlayerTarget?m_PlayerY:m_Residents[guard.target].worldY;
                         const float base=guard.facingRight?.06f:-1.63f;
                         const float delta=std::atan2(tx-entry.x,entry.y-ty)-base;
                         const float aim=guard.state==GuardState::Warning?GuardMesh::ease((kGuardWarningSeconds-guard.timer)*2.f):
@@ -752,9 +895,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         turn=.61f*std::sin(m_WorldSeconds*1.85f+guard.home[0]);
                     const auto pose=GuardMesh::animate({
                         float(m_WorldSeconds)+entry.index*1.71f,guard.treadPhase,
-                        charging?1.f-guard.timer/1.2f:0.f,
+                        charging?1.f-guard.timer/DistrictGuard::ChargeSeconds:0.f,
                         guard.state==GuardState::Recovering?GuardMesh::unit((guard.timer-1.55f)/.45f):0.f,
-                        guard.impactRemaining/.22f,collapse,guard.facingRight,alert,guard.salvaged,turn
+                        guard.impactRemaining/.22f,collapse,guard.facingRight,alert,guard.salvaged,turn,guard.patrol,guard.Surveyor()
                     });
                     unsigned pick=0;
                     if(guard.disabled && guard.collapseRemaining<=0.f && !guard.salvaged)
@@ -762,6 +905,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     m_Renderer->DrawGroundShadow(sx,sy,npcHeight*.89f,npcHeight*.44f,.81f);
                     const float z=elevation(entry);
                     m_Renderer->DrawGuard(sx,sy-WorldContent::ProjectedHeight(z),z,guard.patrol,pose,pick,guard.Surveyor());
+                    DrawGuardAttack(guard,sx,sy);
                     if(guard.impactRemaining>0.f || guard.collapseRemaining>0.f) {
                         const float t=guard.disabled?collapse:1.f-guard.impactRemaining/.22f;
                         const float fade=1.f-t;

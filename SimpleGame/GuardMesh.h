@@ -6,12 +6,13 @@
 // Parts share a single static vertex buffer. The last row of each rigid
 // transform carries a per-part paint multiplier for the inspection lights.
 namespace GuardMesh {
-enum Joint { LeftTrack,RightTrack,LeftRoller,RightRoller,Body,Scanner,Lenses,Arm,Panel,Beacon,Count };
+enum Joint { LeftTrack,RightTrack,LeftRoller,RightRoller,Body,Scanner,Lenses,Emitter,Panel,Beacon,Count };
 struct Pose { std::array<float,16*Count> matrix{}; };
 struct Motion {
     float seconds, tread, windup, recovery, impact, collapse;
     bool right, alert, salvaged;
     float turn=0.f;
+    bool patrol=false,survey=false;
 };
 inline float unit(float x) { return (std::min)(1.f,(std::max)(0.f,x)); }
 inline float ease(float x) { x=unit(x);return x*x*(3.f-2.f*x); }
@@ -47,12 +48,13 @@ inline Pose animate(const Motion& m) {
                 pz=1.2f;
                 pitch+=.31f*drop;
             }
-            if(j==Arm) {
+            if(j==Emitter) {
                 pz=.87f;
-                // Uncoil on the final beat of the wind-up, then spring back.
-                pitch=.75f+.52f*hit-1.57f*lift+1.76f*ease((m.windup-.88f)/.12f)+.19f*(1.f-follow);
-                pitch=pitch*(1.f-drop)+.53f*drop;
-                x+=.142f+.294f*drop;
+                const float active=lift+.45f*(1.f-follow);
+                z+=(m.survey?.32f:m.patrol?.06f:.15f)*active;
+                pitch+=m.survey?-.36f*active:m.patrol?.10f*active:0.f;
+                yaw+=m.patrol?0.f:active*3.14159f;
+                red+=.45f*active;green+=.7f*active;blue+=active;
             }
             if(j==Panel) {
                 const float detach=ease((m.collapse-.04f)/.87f);
@@ -66,7 +68,7 @@ inline Pose animate(const Motion& m) {
                 blue=.1f;
                 if(m.collapse>0.f) red=green=blue=.08f;
             }
-            if(m.salvaged && (j==Panel || j==Arm || j==Beacon || j==Lenses || j==Scanner)) {
+            if(m.salvaged && (j==Panel || j==Emitter || j==Beacon || j==Lenses || j==Scanner)) {
                 // Zero-area triangles remove recovered components from depth and ID.
                 continue;
             }
@@ -181,13 +183,19 @@ inline ModularBuildings::Model build(bool patrol,bool survey=false) {
     joint(Scanner);
     for(int i=-1;i<=1;++i)b.box(i*.173f,-.404f,1.13f,.141f,.024f,.099f,0xfffedd);
     joint(Lenses);
-    b.box(.49f,.01f,.77f,.174f,.229f,.211f,steel);
-    b.box(.532f,-.329f,.81f,.153f,.631f,.118f,brass);
-    b.box(.532f,-.349f,.934f,.076f,.456f,.051f,dark);
-    b.box(.532f,-.682f,.721f,.291f,.201f,.293f,dark);
-    b.box(.532f,-.792f,.744f,.266f,.053f,.237f,brass);
-    for(int i=-1;i<=1;++i)b.box(.532f+i*.077f,-.822f,.76f,.032f,.014f,.197f,rubber);
-    joint(Arm);
+    const unsigned glow=survey?0xcf80ff:patrol?0xff6149:0x64f3ff;
+    if(patrol && !survey) {
+        b.box(0,-.43f,.91f,.42f,.17f,.21f,dark);
+        b.box(0,-.53f,.91f,.33f,.04f,.075f,glow);
+        for(int i:{-1,1}) b.box(.19f*i,-.51f,.91f,.04f,.08f,.20f,steel);
+    } else {
+        for(int i:{-1,1}) {
+            b.box(.36f*i,0,1.28f,.12f,.32f,.16f,dark);
+            b.box(.36f*i,0,1.38f,.084f,.27f,.06f,glow);
+            if(survey) b.box(.36f*i,0,1.5f,.047f,.085f,.21f,glow);
+        }
+    }
+    joint(Emitter);
     b.box(-.434f,0,.549f,.091f,.71f,.407f,brass);
     b.box(-.489f,0,.617f,.026f,.55f,.247f,enamel);
     for(int i=-2;i<=2;++i)b.box(-.506f,i*.089f,.651f,.023f,.036f,.169f,dark);
@@ -195,7 +203,7 @@ inline ModularBuildings::Model build(bool patrol,bool survey=false) {
     b.round(0,-.085f,1.401f,.08f,.104f,0xffe6ae);
     joint(Beacon);
     mesh.materials.emplace_back();
-    // Conservative envelope covers the raised arm and the detached panel.
+    // Conservative envelope covers the active emitter and the detached panel.
     mesh.bounds.Add({-1.63f,-1.63f,0});mesh.bounds.Add({1.63f,1.63f,1.83f});
     return std::move(mesh);
 }
