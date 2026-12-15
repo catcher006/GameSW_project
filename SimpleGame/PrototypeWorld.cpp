@@ -4553,7 +4553,7 @@ void PrototypeWorld::InitializeAlleySurfaces() {
 
     const auto approach=[&](int cell) {return m_BuildingAccess[cell] || m_FacilityAccess[cell];};
     const auto pedestrianRoad=[&](int cell) {
-        return m_Terrain[cell]==Terrain::Road && !m_RoadClasses[cell] && !m_RailTiles[cell];
+        return m_Terrain[cell]==Terrain::Road && !m_RoadClasses[cell] && !m_RailTiles[cell] && !m_SidewalkTiles[cell];
     };
     const auto motorRoad=[&](int cell) {
         return (m_Terrain[cell]==Terrain::Road || m_Terrain[cell]==Terrain::Bridge) &&
@@ -4584,6 +4584,17 @@ void PrototypeWorld::InitializeAlleySurfaces() {
         m_AlleyDepthCm[cell]=flush?0:maximumDepth;
         paths.push_back(cell);
     }
+    // A group of adjoining access paths is one paved forecourt. Recessing
+    // each arm independently leaves a raised square between every four arms.
+    // Keep the surface links for walking, but flatten the entire shared pad.
+    for(int cell:paths) {
+        if(!m_AlleyLinks[cell]) m_AlleyDepthCm[cell]=0;
+        const int east=cell+1,north=cell+kWorldSide,corner=north+1;
+        if((m_AlleySurfaceEdges[cell]&3)==3 && (m_AlleySurfaceEdges[east]&6)==6 &&
+           (m_AlleySurfaceEdges[north]&9)==9 && (m_AlleySurfaceEdges[corner]&12)==12) {
+            for(int pad:{cell,east,north,corner}) m_AlleyDepthCm[pad]=0;
+        }
+    }
     // Street and door mouths stay flush. Lower the tread gradually away from
     // those fixed endpoints so ramps and their shared seams stay continuous.
     for(int cell:paths) {
@@ -4596,7 +4607,7 @@ void PrototypeWorld::InitializeAlleySurfaces() {
     for(size_t head=0;head<queue.size();++head) {
         const int cell=queue[head];
         const int depth=m_AlleyDepthCm[cell];
-        const int nextDepth=depth+(depth?14:8);
+        const int nextDepth=depth+7;
         for(int edge=0;edge<4;++edge) if(m_AlleySurfaceEdges[cell]&(1u<<edge)) {
             const int next=cell+offsets[edge];
             if(!(m_AlleySurfaceEdges[next]&(1u<<((edge+2)&3))) || m_AlleyDepthCm[next]<=nextDepth) continue;

@@ -556,20 +556,24 @@ class Builder {
             Drain(edge,streetEdges&(1u<<low)?WalkServiceWidth:0.f,
                 streetEdges&(1u<<high)?4.f-WalkServiceWidth:4.f);
         }
-        // A single corner cap prevents overlapping perpendicular drains and open holes.
+        // Join matching strips around each corner without a separate raised block.
         for(int xside=0;xside<2;xside++) for(int yside=0;yside<2;yside++) {
             const int xe=xside?0:2,ye=yside?1:3;
-            if((streetEdges&(1u<<xe)) && (streetEdges&(1u<<ye))) {
-                const float x=xside?r.maxX-WalkServiceWidth:r.minX;
-                const float y=yside?r.maxY-WalkServiceWidth:r.minY;
-                const float curbX=xside?r.maxX-DrainWidth:r.minX;
-                const float curbY=yside?r.maxY-DrainWidth:r.minY;
-                const Rect corner={x,y,x+WalkServiceWidth,y+WalkServiceWidth};
-                const Rect curb={curbX,curbY,curbX+DrainWidth,curbY+DrainWidth};
-                for(const auto& band:Exclude(corner,curb))
-                    WalkingPatch(band,-.003f,tile.crossing?Role::Paving:Role::Boundary,tile.id,.90f);
-                Slab(curb,0,.05f,.022f,Role::Curb,tile.id,true);
-            }
+            if(!(streetEdges&(1u<<xe)) || !(streetEdges&(1u<<ye))) continue;
+            auto cornerBand=[&](float lo,float hi,float z,Role role,float ao=1.f) {
+                const float a=yside?4.f-WalkServiceWidth:lo,b=yside?4.f-lo:WalkServiceWidth;
+                const float c=xside?4.f-WalkServiceWidth:hi,d=xside?4.f-hi:WalkServiceWidth;
+                WalkingPatch(Edge(xe,a,b,lo,hi),z,role,EdgeFinish(xe),ao);
+                if(hi<WalkServiceWidth) WalkingPatch(Edge(ye,c,d,lo,hi),z,role,EdgeFinish(ye),ao);
+            };
+            cornerBand(0,.22f,.01f,Role::Curb);
+            cornerBand(.22f,.27f,-.008f,Role::Joint,.70f);
+            cornerBand(.27f,.35f,0,Role::Metal);
+            cornerBand(.35f,.69f,-.004f,Role::Metal);
+            cornerBand(.69f,.77f,0,Role::Metal);
+            cornerBand(.77f,DrainWidth,-.009f,Role::Joint,.73f);
+            cornerBand(DrainWidth,WalkServiceWidth-.06f,-.003f,tile.crossing?Role::Paving:Role::Boundary,.90f);
+            cornerBand(WalkServiceWidth-.06f,WalkServiceWidth,.001f,Role::Curb);
         }
         if(!tile.crossing && !tile.junction && !tile.alley && tile.id%19==0 && streetEdges) {
             const Rect hatch={r.minX+1.10f,r.minY+1.10f,r.minX+2.40f,r.minY+2.00f};

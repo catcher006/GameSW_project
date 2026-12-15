@@ -3385,6 +3385,11 @@ struct WorldExplorationTests {
         for(size_t start=0;start<links.size();++start) {
             if(block[start]) assert(!world.HasPlacedStreetProp(start));
             assert(depths[start]<=maximumDepthCm);
+            if(!links[start]) assert(!depths[start]);
+            if((surfaceEdges[start]&3)==3 && (surfaceEdges[start+1]&6)==6 &&
+               (surfaceEdges[start+side]&9)==9 && (surfaceEdges[start+side+1]&12)==12) {
+                assert(!depths[start] && !depths[start+1] && !depths[start+side] && !depths[start+side+1]);
+            }
             if(roads[start] || sidewalks[start] || world.m_BuildingFootprints[start] ||
                 world.m_FacilityFootprints[start]) assert(depths[start]==0);
             if(!depths[start] && surfaceEdges[start] && !roads[start] &&
@@ -3422,7 +3427,7 @@ struct WorldExplorationTests {
                     assert(next>=0 && size_t(next)<links.size() && (links[next]&(1u<<((edge+2)&3))));
                     assert(surfaceEdges[cell]&(1u<<edge));
                     const int grade=std::abs(int(depths[cell])-int(depths[next]));
-                    assert(grade<=14);
+                    assert(grade<=7);
                     rampJoins+=grade>0;
                     const auto a=world.AlleyProfileAt(cell),b=world.AlleyProfileAt(next);
                     assert(std::abs(a.seams[edge]-b.seams[(edge+2)&3])<.0001f);
