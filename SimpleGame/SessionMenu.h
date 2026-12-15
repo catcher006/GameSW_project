@@ -1,5 +1,5 @@
 #pragma once
-// Internal Win32 overlay for SimpleGame.cpp. All saves use the existing atomic world writer.
+// Internal Win32 overlay for GameUi.cpp. All saves use the existing atomic world writer.
 namespace Session {
 enum class View { Playing, Menu, Slots, Options, Journal, Confirm };
 enum class Op { None, Save, Load, Restart, Exit };

@@ -42,6 +42,12 @@
     <ClInclude Include="PlayerWeapons.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="GameUi.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="GameUiInternal.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="GameInput.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -162,6 +168,15 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="WorldRendering.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="GameUi.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="HudMap.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="HudInventory.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="GameInput.cpp">

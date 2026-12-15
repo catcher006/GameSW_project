@@ -198,6 +198,8 @@
     <ClInclude Include="TailoredClothing.h" />
     <ClInclude Include="Backpack.h" />
     <ClInclude Include="PlayerWeapons.h" />
+    <ClInclude Include="GameUi.h" />
+    <ClInclude Include="GameUiInternal.h" />
     <ClInclude Include="GameInput.h" />
     <ClInclude Include="FrameProfile.h" />
     <ClInclude Include="HudArtwork.h" />
@@ -218,6 +220,9 @@
     <ClCompile Include="ModularBuildingData.cpp" />
     <ClCompile Include="WorldMonitoring.cpp" />
     <ClCompile Include="WorldRendering.cpp" />
+    <ClCompile Include="GameUi.cpp" />
+    <ClCompile Include="HudMap.cpp" />
+    <ClCompile Include="HudInventory.cpp" />
     <ClCompile Include="GameInput.cpp" />
     <ClCompile Include="FrameProfile.cpp" />
     <ClCompile Include="HudArtwork.cpp" />
