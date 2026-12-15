@@ -30,13 +30,15 @@ RECT CraftRow(int width,int slot,bool star)
 // Inventory, recipes and barter share the same item gutter and emphasis.
 void DrawItemRow(HDC dc,RECT area,int item,bool selected,bool caution=false)
 {
-    const auto shade=selected?RGB(35,63,62):RGB(32,43,48);
+    const bool over=HoveredControl(area);
+    const auto shade=over?Theme::hover:selected?Theme::active:Theme::surface;
     const auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
     const auto previous=SetDCBrushColor(dc,shade);
     FillRect(dc,&area,brush);
-    if(selected || caution) {
+    Theme::fill(dc,{area.left+4,area.top+2,area.left+54,area.bottom-2},Theme::base);
+    if(selected || caution || over) {
         RECT edge=area;edge.right=edge.left+3;
-        SetDCBrushColor(dc,caution?RGB(238,185,118):RGB(148,230,206));
+        SetDCBrushColor(dc,caution?RGB(255,161,111):over?Theme::gold:Theme::mint);
         FillRect(dc,&edge,brush);
     }
     SetDCBrushColor(dc,previous);
@@ -260,7 +262,8 @@ void DrawBagPanel(HDC dc,int width)
     const auto filter=std::wstring(g_World->BagFilterName())+L"  0";
     DrawActionButton(dc,BagFilterButton(),filter.c_str(),g_World->FilteringBag());
     DrawTextW(dc,g_VisibleDialogue.c_str(),-1,&title,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-    if(width>=1030) {
+    const auto& items=g_World->BagItems();
+    if(width>=1030 && !items.empty()) {
         RECT hint={width/3,6,width-486,32};
         SetTextColor(dc,RGB(184,207,201));
         DrawTextW(dc,width>=1160?L"클릭 사용 · 우클릭 선택 · 휠 이동":L"우클릭 선택",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
@@ -271,7 +274,7 @@ void DrawBagPanel(HDC dc,int width)
     const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
     if(!riding) DrawActionButton(dc,backpack,action,true);
     RECT next=PanelNextButton(width),close=PanelCloseButton(width);
-    DrawActionButton(dc,next,L"다음 Space");
+    if(items.size()>4) DrawActionButton(dc,next,L"다음 Space");
     DrawActionButton(dc,close,L"닫기 B");
     if(!g_World->BagResult().empty()) {
         RECT bar={12,147,width-14,186};
@@ -282,6 +285,14 @@ void DrawBagPanel(HDC dc,int width)
         SetTextColor(dc,RGB(164,249,222));
         DrawTextW(dc,ControlHint(g_World->BagResult()).c_str(),-1,&bar,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
     }
+    if(items.empty()) {
+        const bool filtered=g_World->FilteringBag();
+        Theme::fill(dc,{12,42,width-12,139},RGB(15,26,39));
+        HudLabel(dc,{16,56,width-16,90},filtered?L"이 분류에 물품이 없습니다":L"배낭이 비어 있습니다",Theme::paper,g_TitleFont,DT_CENTER);
+        HudLabel(dc,{16,90,width-16,121},filtered?L"0 키로 다른 분류를 확인하세요":riding?L"하차 후 물품을 수집할 수 있습니다":L"물품 가까이에서 F를 눌러 수집하세요",RGB(166,191,204),g_LabelFont,DT_CENTER);
+        if(!riding) DrawActionButton(dc,BagDestination(1,width),L"개인 보관함 열기");
+        return;
+    }
     const wchar_t* labels[]={L"장착 · 들기",L"개인 보관함 열기",L"바닥에 놓기"};
     const int selected=BagChoice();
     if(selected>=0) {
@@ -289,18 +300,13 @@ void DrawBagPanel(HDC dc,int width)
         for(int i=0;i<5;++i) if(!riding || (i!=1 && i!=2)) DrawActionButton(dc,BagOption(i,width),options[i]);
     } else for(int i=0;i<(riding?1:3);++i)
         DrawActionButton(dc,BagDestination(i,width),labels[i],bagDrag.target==i);
-    const auto& items=g_World->BagItems();
-    if(items.empty()) {
-        RECT empty={18,55,width-16,100};
-        DrawTextW(dc,g_World->FilteringBag()?L"이 분류에 물품이 없습니다.":L"배낭이 비었습니다.",-1,&empty,DT_WORDBREAK);
-    }
     for(int slot=0;slot<4;++slot) {
         const int index=g_World->BagPage()*4+slot;
         if(index>=int(items.size())) break;
         const auto& entry=items[index];
         RECT cell=BagCell(slot,width);
         DrawItemRow(dc,cell,entry.item,slot==selected || (bagDrag.moving && slot==bagDrag.slot) || (entry.item==g_World->Outfit() && entry.count>0),entry.lowCondition);
-        cell.left+=57;cell.top+=4;
+        cell.left+=62;cell.right-=6;cell.top+=4;
         std::wstring name=std::to_wstring(slot+1)+L"   "+ItemArt::Name(entry.item);
         name+=(entry.item==ItemArt::Pistol?L" · 장탄 ":L" ×")+std::to_wstring(entry.count);
         if(entry.stored) name+=L" · 보관 "+std::to_wstring(entry.stored);
