@@ -34,6 +34,7 @@ void DrawMiniMap(HDC dc)
     HudLabel(dc,{105,4,212,33},ClockText(minute)+L"  "+weather,RGB(237,242,233),g_DetailFont,DT_RIGHT);
     BITMAPINFO info{};auto& h=info.bmiHeader;
     h.biSize=sizeof(h);h.biWidth=M::Width;h.biHeight=-M::Height;h.biPlanes=1;h.biBitCount=32;
+    Theme::fill(dc,{11,35,13+M::Width,37+M::Height},Theme::line);
     StretchDIBits(dc,12,36,M::Width,M::Height,0,0,M::Width,M::Height,m.pixels.data(),&info,DIB_RGB_COLORS,SRCCOPY);
     const int cx=12+M::Width/2,cy=36+M::Height/2;
     auto pen=SelectObject(dc,GetStockObject(DC_PEN)),brush=SelectObject(dc,GetStockObject(DC_BRUSH));
@@ -67,7 +68,8 @@ void DrawMiniMap(HDC dc)
     Ellipse(dc,cx-4,cy-4,cx+5,cy+5);
     SelectObject(dc,pen);SelectObject(dc,brush);
     HudLabel(dc,{12,152,148,180},destination.name.empty()?L"생활권 지도":destination.name,RGB(234,238,231),g_LabelFont);
-    HudLabel(dc,{145,152,212,180},L"M",RGB(155,205,193),g_LabelFont,DT_RIGHT);
+    Theme::fill(dc,{184,155,212,177},Theme::surface);
+    HudLabel(dc,{184,155,212,177},L"M",Theme::gold,g_LabelFont,DT_CENTER);
 }
 
 using MapImage=PrototypeWorld::StreetMap;
@@ -186,8 +188,9 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit,const POINT* pixel)
     };
     if(button({width-114,9,width-14,39},L"닫기 Esc")) {g_World->DismissDialogue();return;}
     if(button({width-254,9,width-122,39},L"안내 해제")) {g_World->SelectMapPlace(-1);return;}
-    if(button({width-224,381,width-123,413},L"이전")) {g_World->ChangeMapPage(-1);return;}
-    if(button({width-115,381,width-14,413},L"다음")) {g_World->ChangeMapPage(1);return;}
+    const bool paged=m.places.size()>Map::Rows;
+    if(paged && button({width-224,381,width-123,413},L"이전")) {g_World->ChangeMapPage(-1);return;}
+    if(paged && button({width-115,381,width-14,413},L"다음")) {g_World->ChangeMapPage(1);return;}
     const auto label=[&](RECT r,const std::wstring& s,COLORREF color,HFONT font,UINT align=DT_LEFT) {
         SelectObject(dc,font);
         SetTextColor(dc,color);
@@ -201,9 +204,11 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit,const POINT* pixel)
     const int cy=top+Map::Height/2-int(std::lround((px+py)*m.tileScale));
     if(dc) {
         label({14,7,width-260,41},MapHoverLabel(m,L"생활권 지도    /    건물에 핀 찍기"),green,g_TitleFont);
+        Theme::fill(dc,{mapArea.left-1,mapArea.top-1,mapArea.right+1,mapArea.bottom+1},Theme::line);
         PaintMap(dc,mapArea,m);
         label({left+98,378,left+size,413},L"드래그 이동   ·   휠 확대/축소",muted,g_LabelFont,DT_CENTER);
-        label({x+14,377,width-230,416},std::to_wstring(m.first/Map::Rows+1)+L" / "+
+        if(!paged) label({x+14,377,width-14,416},L"기록된 장소   "+std::to_wstring(m.places.size())+L"곳",muted,g_LabelFont);
+        else label({x+14,377,width-230,416},std::to_wstring(m.first/Map::Rows+1)+L" / "+
             std::to_wstring((m.places.size()+Map::Rows-1)/Map::Rows),muted,g_DetailFont);
     }
     RECT tags[Map::Rows]{};
@@ -247,6 +252,7 @@ void StreetMapPanel(HDC dc,int width,const POINT* hit,const POINT* pixel)
         }
         const auto num=std::to_wstring(row+1);
         DrawActionButton(dc,entry,L"");
+        Theme::fill(dc,{entry.left,y+6,entry.left+3,y+44},PlaceColor(p.kind));
         label({x+16,y,x+56,y+50},num,PlaceColor(p.kind),g_TitleFont,DT_CENTER);
         label({x+60,y+1,width-105,y+26},p.name,PlaceColor(p.kind),g_DetailFont);
         label({x+60,y+25,width-24,y+48},p.address,muted,g_LabelFont);
