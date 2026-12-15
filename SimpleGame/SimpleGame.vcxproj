@@ -204,6 +204,7 @@
     <ClInclude Include="FrameProfile.h" />
     <ClInclude Include="HudArtwork.h" />
     <ClInclude Include="PrototypeWorld.h" />
+    <ClInclude Include="WorldSimulationInternal.h" />
     <ClInclude Include="WorldExplorationInternal.h" />
     <ClInclude Include="ItemArt.h" />
     <ClInclude Include="Renderer.h" />
@@ -227,6 +228,14 @@
     <ClCompile Include="FrameProfile.cpp" />
     <ClCompile Include="HudArtwork.cpp" />
     <ClCompile Include="PrototypeWorld.cpp" />
+    <ClCompile Include="ResidentRoutine.cpp" />
+    <ClCompile Include="ResidentSocial.cpp" />
+    <ClCompile Include="ResidentInteraction.cpp" />
+    <ClCompile Include="ResidentTrade.cpp" />
+    <ClCompile Include="PlayerInteraction.cpp" />
+    <ClCompile Include="PlayerBackpack.cpp" />
+    <ClCompile Include="WorldMovement.cpp" />
+    <ClCompile Include="WorldTerrain.cpp" />
     <ClCompile Include="SceneGraph.cpp" />
     <ClCompile Include="WorldSave.cpp" />
     <ClCompile Include="WorldExploration.cpp" />
