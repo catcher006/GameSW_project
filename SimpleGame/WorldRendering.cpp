@@ -169,6 +169,92 @@ void PrototypeWorld::FrameInterior()
     Resize(width,height);
 }
 
+// World-space anchors keep the trail fixed while the camera follows the player.
+void PrototypeWorld::DrawAttackTrace()
+{
+    if(m_Interior.model>=0 || Riding()) return;
+    const float age=m_WorldSeconds-m_Attack.start;
+    if(m_Weapons.reloading && age>.14f) {
+        float x,y;
+        if(m_Renderer->ShotOrigin(x,y)) {
+            const float px=1.f/m_Renderer->ViewZoom();
+            const float progress=m_Weapons.ReloadProgress();
+            x+=22*px;y+=18*px;
+            for(int i=0;i<32;++i) {
+                const float a=i*.19634954f,b=a+.16f;
+                const bool lit=i<progress*32;
+                m_Renderer->DrawLine(x+cosf(a)*12*px,y+sinf(a)*12*px,x+cosf(b)*12*px,y+sinf(b)*12*px,
+                    2.4f*px,.28f,1,.9f,lit?.98f:.25f);
+            }
+        }
+        return;
+    }
+    if(!m_Aiming && (age<0.f || age>.38f)) return;
+    const AttackTrace t=m_Aiming?TraceAttack():m_Attack;
+    float x,y;
+    WorldToScreen(t.x,t.y,&x,&y);
+    y+=WorldContent::ProjectedHeight(.9f+PlayerRenderElevation());
+    const float vx=(t.dx-t.dy)*WorldContent::kTileHalfWidthPixels;
+    const float vy=(t.dx+t.dy)*WorldContent::kTileHalfHeightPixels;
+    const float X=x+t.length*vx,Y=y+t.length*vy;
+    const float pixel=1.f/m_Renderer->ViewZoom();
+    const float inv=pixel/hypotf(vx,vy),ux=vx*inv,uy=vy*inv;
+    const bool hit=t.guard>=0;
+    auto line=[&](float a,float b,float c,float d,float size,float alpha) {
+        m_Renderer->DrawLine(a,b,c,d,size*pixel,1.f,hit?.42f:.85f,hit?.19f:.53f,alpha);
+    };
+    if(m_Aiming) {
+        float ax=x,ay=y;
+        m_Renderer->ShotOrigin(ax,ay);
+        const float distance=hypotf(X-ax,Y-ay)/pixel;
+        const float count=fminf(distance,165.f);
+        const float stepX=(X-ax)/fmaxf(1.f,distance),stepY=(Y-ay)/fmaxf(1.f,distance);
+        for(float n=18;n<count;n+=10)
+            m_Renderer->DrawLine(ax+stepX*n,ay+stepY*n,ax+stepX*(n+4),ay+stepY*(n+4),1.65f*pixel,.32f,1,1,.92f*(1.f-n/count));
+        const float d=hit?distance:fminf(distance,175.f);
+        const float cx=ax+stepX*d,cy=ay+stepY*d;
+        for(float side:{-1.f,1.f}) {
+            line(cx+side*5*pixel,cy,cx+side*11*pixel,cy,2,1);
+            line(cx,cy+side*5*pixel,cx,cy+side*11*pixel,2,1);
+        }
+        m_Renderer->DrawCircle(cx,cy,1.6f*pixel,8,1,.9f,.66f,1);
+        return;
+    }
+    float a=x,b=y;
+    m_Renderer->ShotOrigin(a,b);
+    const float glow=fmaxf(0.f,1.f-age/.115f);
+    if(glow>0) {
+        const float r=pixel*glow;
+        for(int i=3;i>=1;--i)
+            m_Renderer->DrawCircle(a,b,r*7*i,16,.26f,.86f,1,.3f/i);
+        m_Renderer->DrawCircle(a,b,5*r,12,.9f,1,1,glow);
+        for(int i=0;i<7;++i) {
+            const float k=i*6.283185f/7.f;
+            const float length=(i==0?26.f:6.f+i)*glow;
+            m_Renderer->DrawLine(a,b,a+(ux*cosf(k)-uy*sinf(k))*length,
+                b+(uy*cosf(k)+ux*sinf(k))*length,2*pixel,.65f,1,1,glow);
+        }
+        if(t.length>.24f) {
+            m_Renderer->DrawLine(a,b,X,Y,4*pixel,.19f,.86f,1,.35f*glow);
+            m_Renderer->DrawLine(a,b,X,Y,1.4f*pixel,.85f,1,1,glow);
+        }
+    }
+    if(hit || t.blocked) {
+        const float life=1.f-age/.38f;
+        const float scale=pixel*(1.f-life*life);
+        for(int i=0;i<(hit?13:6);++i) {
+            const float k=i*2.4f+t.dx,dist=14.f+(i*17%32);
+            const float sx=cosf(k)*dist,sy=sinf(k)*dist+10.f;
+            const float ex=X+sx*scale,ey=Y+sy*scale-210.f*age*age*pixel;
+            m_Renderer->DrawLine(ex,ey,ex-sx*pixel*.18f*life,ey-(sy-130.f*age)*pixel*.18f*life,
+                1.8f*pixel,1,.48f+.21f*(i%3),.21f,life);
+        }
+        if(glow>0) m_Renderer->DrawCircle(X,Y,12*pixel*glow,14,1,.68f,.24f,.8f*glow);
+    }
+    if(hit) for(float i:{-1.f,1.f}) for(float j:{-1.f,1.f})
+        line(X+i*4*pixel,Y+j*4*pixel,X+i*10*pixel,Y+j*10*pixel,2,1-age/.38f);
+}
+
 void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
 {
     using Clock=std::chrono::steady_clock;
@@ -676,6 +762,28 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                     m_Renderer->DrawGroundShadow(sx,sy,npcHeight*.89f,npcHeight*.44f,.81f);
                     const float z=elevation(entry);
                     m_Renderer->DrawGuard(sx,sy-WorldContent::ProjectedHeight(z),z,guard.patrol,pose,pick,guard.Surveyor());
+                    if(guard.impactRemaining>0.f || guard.collapseRemaining>0.f) {
+                        const float t=guard.disabled?collapse:1.f-guard.impactRemaining/.22f;
+                        const float fade=1.f-t;
+                        const float center=sy+WorldContent::ProjectedHeight(.88f-.57f*collapse);
+                        const float px=1.f/m_Renderer->ViewZoom();
+                        const float radius=guard.disabled?25.f:12.f;
+                        for(int k=0;k<(guard.disabled?16:7);++k) {
+                            const float a=k*2.4f+entry.index;
+                            const float speed=radius*(.6f+.17f*(k%4));
+                            const float dx=cosf(a)*speed,dy=sinf(a)*speed*.55f+radius*.68f;
+                            const float flight=sqrtf(t);
+                            const float u=fmaxf(0,flight-.14f);
+                            m_Renderer->DrawLine(sx+dx*u,center+dy*u-radius*u*u,
+                                sx+dx*flight,center+dy*flight-radius*t,2.f*px,1,.52f+.14f*(k%4),.18f,fade);
+                        }
+                        if(guard.disabled) {
+                            m_Renderer->DrawCircle(sx,center,14.f*t+3,14,1,.51f,.14f,.85f*fade*fade);
+                            for(int k=0;k<4;++k)
+                                m_Renderer->DrawCircle(sx+(k-1.5f)*6*t,center+(13+k*6)*t,
+                                    (5+k)*t,10,.21f,.25f,.28f,fade*.77f);
+                        }
+                    }
                     if(pick) m_Renderer->TagLoot(pick,ItemArt::Count,std::hypot(entry.x-m_PlayerX,entry.y-m_PlayerY),
                         sx,sy+WorldContent::ProjectedHeight(.65f));
                 } else if(entry.kind==neighborhoodTap) {
@@ -960,6 +1068,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             }
         }
     }
+    DrawAttackTrace();
     const auto actorsDone=profile?Clock::now():groundDone;
     m_Renderer->EndFrame();
     if(!indoors) PrefetchBuildingModels(centerX,centerY,radius);

@@ -789,6 +789,7 @@ void Renderer::SetWorldLayout(WorldContent::LayoutVersion version)
 
 void Renderer::BeginFrame(float elapsedSeconds)
 {
+    m_HasShotOrigin=false;
     m_PickOwner=nullptr;
     m_BatchPick=0;
     m_PickTargets.clear();

@@ -130,6 +130,10 @@ public:
     void DrawPlayerShadow(float cx,float ground,float height,bool castSunShadow=true);
     // Distances in metres along the lamp centreline for 17 slopes in [-.5,.5].
     float* BeamLimits() {return m_BeamLimits;}
+    bool ShotOrigin(float& x,float& y) const {
+        if(!m_HasShotOrigin) return false;
+        x=m_ShotX;y=m_ShotY;return true;
+    }
     CameraProjection::Point BeamHand() const {return m_BeamHand;}
     void SetHandTool(int item) {m_RightTool=item;}
     void SetGesture(int kind,float progress) {m_ArmAction=kind;m_ArmProgress=progress;}
@@ -383,6 +387,8 @@ private:
     int m_RightTool=-1;
     bool m_DrawingHand=false;
     float m_HandYaw=0.f,m_HandTilt=0.f;
+    bool m_HasShotOrigin=false;
+    float m_ShotX=0.f,m_ShotY=0.f;
     CameraProjection::Point m_BeamHand{};
     float m_BeamLimits[17]={};
     GLint m_BeamLocation=-1,m_BeamLimitsLocation=-1;

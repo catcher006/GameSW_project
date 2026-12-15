@@ -34,9 +34,10 @@ inline Pose animate(const Motion& m) {
             x=(j%2?1.f:-1.f)*.208f*drop;
             if(j>=LeftRoller) {pitch=roll;pz=.215f;}
         } else {
-            x=shake; z=heave-.28f*drop;
+            x=shake; y=.13f*hit; z=heave-.28f*drop-.065f*hit;
+            yaw+=.14f*hit*sinf(m.seconds*35.f);
             py=0.f;pz=.48f;
-            pitch=-.15f*hit-.12f*lift+.22f*drop;
+            pitch=-.29f*hit-.12f*lift+.22f*drop;
             if(j==Scanner || j==Lenses || j==Beacon) {
                 yaw+=(m.alert?0.f:.28f*std::sin(m.seconds*1.73f))*(1.f-drop)+.9f*drop;
                 // The scanner tears free and bounces ahead of the chassis.
@@ -49,7 +50,7 @@ inline Pose animate(const Motion& m) {
             if(j==Arm) {
                 pz=.87f;
                 // Uncoil on the final beat of the wind-up, then spring back.
-                pitch=.75f-1.57f*lift+1.76f*ease((m.windup-.88f)/.12f)+.19f*(1.f-follow);
+                pitch=.75f+.52f*hit-1.57f*lift+1.76f*ease((m.windup-.88f)/.12f)+.19f*(1.f-follow);
                 pitch=pitch*(1.f-drop)+.53f*drop;
                 x+=.142f+.294f*drop;
             }

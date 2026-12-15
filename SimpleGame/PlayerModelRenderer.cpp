@@ -330,8 +330,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             const auto* b=rig.pose.data()+16*bone;
             for(int i=0;i<3;++i) out[i]=b[i]*x+b[i+4]*.05f+b[i+8]*1.46f+b[i+12];
         };
-        auto bend=[&](int first,int end,float x,float pitch,float swing) {
-            float p[3];point(first,x,p);
+        auto rotateChain=[&](int first,int end,const float* p,float pitch,float swing) {
             const float c=cosf(pitch),s=sinf(pitch),u=cosf(swing),v=sinf(swing);
             for(int i=first;i<end;++i) for(int j=0;j<4;++j) {
                 float* b=rig.pose.data()+i*16+j*4;
@@ -342,6 +341,34 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
                 b[2]=s*d+c*h+p[2]*b[3];
             }
         };
+        auto bend=[&](int first,int end,float x,float pitch,float swing) {
+            float p[3];point(first,x,p);
+            rotateChain(first,end,p,pitch,swing);
+        };
+        const bool charging=m_ArmAction==18;
+        const float cycle=PlayerMotion::Unit(m_ArmProgress);
+        auto ramp=[&](float a,float b){return PlayerMotion::Ease(PlayerMotion::Unit((cycle-a)/(b-a)));};
+        const float fold=ramp(.08f,.32f)-ramp(.68f,.98f);
+        if(charging || m_ArmAction==2) {
+            const float load=charging?fold:0.f;
+            const float kick=charging?0.f:ramp(0,.055f)-ramp(.055f,.30f);
+            const float weight=charging?1.f:1.f-ramp(.47f,1.f);
+            // Layer the stance over the sampled gait. Keep the feet on the ground.
+            const float dip=.028f*weight+.042f*load+.012f*kick;
+            for(int leg:{1,6}) {
+                float hip[3]={leg==1?.115f:-.115f,.045f,.99f};
+                const float angle=.18f*weight+.12f*load+.04f*kick;
+                rotateChain(leg,leg+1,hip,-angle,0);
+                float knee[3]={hip[0],hip[1],.52f};
+                rotateChain(leg+1,leg+2,knee,angle,0);
+                rig.pose[leg*16+14]-=dip;
+                rig.pose[(leg+1)*16+13]-=.47f*sinf(angle);
+                rig.pose[(leg+1)*16+14]-=dip*.5f;
+            }
+            const float pivot[3]={0,.045f,.99f};
+            rotateChain(11,64,pivot,.085f*weight+.11f*load-.065f*kick,.13f*weight-.22f*load);
+            for(int i=0;i<64;++i) if(i==0 || i>=11) rig.pose[16*i+14]-=dip;
+        }
         if(m_Torch) {
             bend(15,38,.18f,-.47f,0);
             bend(16,38,.425f,-1.05f,0);
@@ -349,11 +376,30 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         }
         const float t=(std::max)(0.f,(std::min)(1.f,m_ArmProgress));
         const float stroke=m_ArmAction==3?(t<.38f?.5f*t/.38f:.5f+.5f*(t-.38f)/.62f):t;
-        const float w=sinf(3.14159f*stroke);
+        const float w=charging?1.f:m_ArmAction==2?1.f-PlayerMotion::Ease(PlayerMotion::Unit((t-.42f)/.58f)):
+            sinf(3.14159f*stroke);
         float raise=0,flex=0,arc=0;
         switch(m_ArmAction) {
-        case 1:raise=1.07f;flex=.48f;arc=1.2f*(.52f-t);break;
-        case 2:raise=1.31f;flex=.25f+.14f*cosf(15*t);break;
+        case 18: {
+            const float reach=ramp(.22f,.47f)-ramp(.61f,.84f);
+            const float pulse=sinf(3.14159f*PlayerMotion::Unit((t-.46f)/.16f));
+            raise=1.31f-.87f*fold+.07f*pulse;
+            flex=.19f+.91f*fold;arc=.18f+.30f*fold;
+            if(!m_Torch) {
+                bend(15,38,.18f,-.31f+.19f*fold-.49f*reach,-.12f-.38f*reach);
+                bend(16,38,.425f,-.67f-.48f*reach,-.35f-.14f*reach);
+            }
+            break;
+        }
+        case 2: {
+            const float kick=PlayerMotion::Unit(t/.055f)*(1.f-PlayerMotion::Ease(PlayerMotion::Unit((t-.055f)/.25f)));
+            raise=1.31f+.085f*kick;flex=.19f+.13f*kick;arc=.18f;
+            if(!m_Torch) {
+                bend(15,38,.18f,-.31f*w,-.12f*w);
+                bend(16,38,.425f,-(.67f+.05f*kick)*w,-.35f*w);
+            }
+            break;
+        }
         case 3:raise=2.25f-1.86f*sinf(1.57f*t*t);flex=.25f+.50f*(1.f-t);arc=.36f*(.6f-t);break;
         case 4:raise=.52f;flex=.72f;arc=.34f;break;
         case 5:raise=.42f;flex=1.29f;arc=.85f;break;
@@ -530,13 +576,25 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
     draw(false);
     glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);
     glBindVertexArray(previousVao);glBindBuffer(GL_ARRAY_BUFFER,0);
-    if(arms && (m_RightTool==ItemArt::Pick || m_RightTool==ItemArt::Drill)) {
+    if(arms && (m_RightTool==ItemArt::Pick || m_RightTool==ItemArt::Drill ||
+                m_RightTool==ItemArt::Pistol)) {
         const float dx=cosf(angle)*rightHand[0]-sinf(angle)*rightHand[1];
         const float dy=sinf(angle)*rightHand[0]+cosf(angle)*rightHand[1];
         m_DrawingHand=true;
         m_HandYaw=angle;
-        m_HandTilt=m_ArmAction==3?.28f+1.94f*m_ArmProgress:
+        m_HandTilt=m_ArmAction==18?1.57f-.56f*sinf(3.14159f*PlayerMotion::Unit(m_ArmProgress)):
+            m_RightTool==ItemArt::Pistol?1.57f-.105f*sinf(3.14159f*PlayerMotion::Unit(m_ArmProgress/.19f)):
+            m_ArmAction==3?.28f+1.94f*m_ArmProgress:
             m_ArmAction==6?2.f:m_RightTool==ItemArt::Drill?1.34f:.94f;
+        if(m_RightTool==ItemArt::Pistol) {
+            // Same local transform as the held mesh, including its wrist pivot.
+            const float tip=(.375f-.105f)*.8f;
+            const float reach=tip*sinf(m_HandTilt);
+            const float tx=dx+sinf(angle)*reach,ty=dy-cosf(angle)*reach;
+            m_ShotX=x+.70710678f*(tx-ty)*WorldContent::kPixelsPerMetre;
+            m_ShotY=ground+(.40557979f*(tx+ty)+.81915204f*(rightHand[2]+tip*cosf(m_HandTilt)))*WorldContent::kPixelsPerMetre;
+            m_HasShotOrigin=true;
+        }
         DrawSupply(m_RightTool,x+.70710678f*(dx-dy)*WorldContent::kPixelsPerMetre,
             ground+(.40557979f*(dx+dy)-.81915204f*elevation)*WorldContent::kPixelsPerMetre,elevation+rightHand[2]);
         m_DrawingHand=false;

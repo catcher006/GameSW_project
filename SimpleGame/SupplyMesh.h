@@ -876,6 +876,18 @@ struct Builder {
             }
             break;
         }
+        case Pistol:
+            box(0,0,-.04f,.072f,.088f,.17f,0x182633);
+            box(0,0,.14f,.105f,.126f,.28f,0x202f40);
+            box(0,.027f,.196f,.114f,.095f,.294f,0xbacbd2);
+            box(0,0,.326f,.116f,.143f,.07f,0x263646);
+            box(0,0,.366f,.069f,.076f,.018f,0x55f4df);
+            for(float side:{-1.f,1.f}) {
+                box(side*.058f,.02f,.18f,.008f,.037f,.19f,0x364e63);
+                box(side*.063f,.02f,.2f,.006f,.013f,.125f,0x6affec);
+                for(int i=0;i<3;++i) box(side*.056f,-.035f,.08f+.035f*i,.008f,.035f,.014f,0x607c8e);
+            }
+            break;
         case Pick:
             round(0,0,-.16f,.033f,.86f,0xa47d51);
             round(0,0,.02f,.039f,.17f,0x493c32);
