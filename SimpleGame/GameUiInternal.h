@@ -7,6 +7,17 @@
 class HudArtwork;
 
 namespace GameUi {
+namespace Theme {
+constexpr COLORREF base=RGB(10,18,29),surface=RGB(24,37,51),line=RGB(49,68,85);
+constexpr COLORREF hover=RGB(38,59,75),active=RGB(31,64,67);
+constexpr COLORREF paper=RGB(241,244,239),mint=RGB(143,235,210),gold=RGB(255,204,142);
+inline void fill(HDC dc,RECT rect,COLORREF color) {
+    const auto previous=SetDCBrushColor(dc,color);
+    FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetDCBrushColor(dc,previous);
+}
+}
+bool HoveredControl(RECT bounds);
 // Shared by the native panels. Lifetime is managed in GameUi.cpp.
 extern PrototypeWorld* g_World;
 extern HWND g_DialogueWindow;

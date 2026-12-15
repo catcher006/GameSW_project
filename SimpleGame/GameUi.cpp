@@ -222,12 +222,31 @@ RECT ActionButtonRect(int index, int columns, int width, int top)
 }
 
 }
+// Keep hover invalidation independent from the simulation and the map raster.
+struct HoverPanel {
+    std::vector<RECT> controls;
+    POINT pointer{-1,-1};
+    int hit(POINT p) const {
+        for(int i=int(controls.size())-1;i>=0;--i)
+            if(PtInRect(&controls[i],p)) return i;
+        return -1;
+    }
+};
+static HoverPanel dialogueHover,equipmentHover;
+static HoverPanel* paintingPanel=nullptr;
+bool HoveredControl(RECT bounds) {
+    if(!paintingPanel) return false;
+    paintingPanel->controls.push_back(bounds);
+    return PtInRect(&bounds,paintingPanel->pointer)!=FALSE;
+}
+
 void DrawActionButton(HDC dc, RECT bounds, const wchar_t* label, bool selected)
 {
-    HBRUSH brush=CreateSolidBrush(selected?RGB(47,82,79):RGB(32,43,48));
-    FillRect(dc,&bounds,brush);
-    DeleteObject(brush);
-    SetTextColor(dc,RGB(232,233,222));
+    const bool over=HoveredControl(bounds);
+    Theme::fill(dc,bounds,over?Theme::hover:selected?Theme::active:Theme::surface);
+    RECT edge=bounds;edge.top=edge.bottom-(over || selected?2:1);
+    Theme::fill(dc,edge,over?Theme::gold:selected?Theme::mint:Theme::line);
+    SetTextColor(dc,over?Theme::gold:selected?Theme::mint:Theme::paper);
     DrawTextW(dc,label,-1,&bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
 }
 
@@ -347,7 +366,7 @@ LRESULT CALLBACK StartPanelProc(HWND window,UINT message,WPARAM wp,LPARAM lp)
     if(message==WM_LBUTTONUP && !startMenu.intro && startMenu.manual && startMenu.choice==StartScreen::Choice::Waiting) {
         const int x=short(LOWORD(lp))-layout.x,y=short(HIWORD(lp))-layout.y;
         if(y>=layout.px(376) && y<layout.px(408) && x>=0 && x<layout.width) {
-            SelectTitleSave(x<layout.px(208)?-1:1);
+            SelectTitleSave(x<layout.width/2?-1:1);
             InvalidateRect(window,nullptr,FALSE);return 0;
         }
     }
@@ -671,6 +690,17 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
     const bool actionMenu=window==g_ActionWindow;
     const bool equipment=window==g_EquipmentWindow;
     const bool dialogue=window==g_DialogueWindow;
+    auto* hover=dialogue?&dialogueHover:equipment?&equipmentHover:nullptr;
+    if(hover && (message==WM_MOUSEMOVE || message==WM_MOUSELEAVE)) {
+        const POINT p=message==WM_MOUSELEAVE?POINT{-1,-1}:
+            POINT{LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
+        if(message==WM_MOUSEMOVE && hover->pointer.x<0) {
+            TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,window,0};
+            TrackMouseEvent(&track);
+        }
+        if(hover->hit(p)!=hover->hit(hover->pointer)) InvalidateRect(window,nullptr,FALSE);
+        hover->pointer=p;
+    }
     if(dialogue && MapMouse(window,message,wParam,lParam)) return 0;
     if(message==WM_MOUSEWHEEL && BagWheel({short(LOWORD(lParam)),short(HIWORD(lParam))},
             float(GET_WHEEL_DELTA_WPARAM(wParam))/WHEEL_DELTA)) return 0;
@@ -852,11 +882,11 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         const RECT filter=BagFilterButton();
         if(PtInRect(&filter,point)) {g_World->CycleBagFilter();return 0;}
         const RECT backpack=BackpackButton(width);
-        if(PtInRect(&backpack,point)) {g_World->ToggleBackpack();return 0;}
+        if(!g_World->Riding() && PtInRect(&backpack,point)) {g_World->ToggleBackpack();return 0;}
         const RECT openCraft=BagCraftButton(width),close=PanelCloseButton(width),next=PanelNextButton(width);
-        if(PtInRect(&openCraft,point)) {g_World->OpenCrafting();return 0;}
+        if(!g_World->Riding() && PtInRect(&openCraft,point)) {g_World->OpenCrafting();return 0;}
         if(PtInRect(&close,point)) {g_World->DismissDialogue();return 0;}
-        if(PtInRect(&next,point)) {g_World->NextDialoguePage();return 0;}
+        if(g_World->BagItems().size()>4 && PtInRect(&next,point)) {g_World->NextDialoguePage();return 0;}
         for(int slot=0;slot<4;++slot) {
             RECT cell=BagCell(slot,width);
             if(PtInRect(&cell,point)) {
@@ -891,29 +921,27 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 		SetWindowExtEx(dc,logicalWidth,logicalHeight,nullptr);
 		SetViewportExtEx(dc,area.right,area.bottom,nullptr);
 		area.right=logicalWidth;area.bottom=logicalHeight;
-		HBRUSH background=CreateSolidBrush(RGB(15,25,31));
-		FillRect(dc,&area,background); DeleteObject(background);
-		HPEN pen=CreatePen(PS_SOLID,1,RGB(69,96,102));
-		HGDIOBJ oldPen=SelectObject(dc,pen),oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-		RoundRect(dc,1,1,area.right-1,area.bottom-1,12,12);
-		SelectObject(dc,oldBrush); SelectObject(dc,oldPen); DeleteObject(pen);
-		SetBkMode(dc,TRANSPARENT);
+		paintingPanel=hover;
+        if(hover) hover->controls.clear();
+        Theme::fill(dc,area,Theme::line);
+        Theme::fill(dc,{1,1,area.right-1,area.bottom-1},Theme::base);
+        Theme::fill(dc,{1,1,dialogue?82:40,3},dialogue?Theme::gold:Theme::mint);
+        SetBkMode(dc,TRANSPARENT);
 		HGDIOBJ oldFont=SelectObject(dc,g_UiFont);
 		SetTextColor(dc,RGB(218,226,220));
         if(dialogue && Session::paused()) Session::Panel(dc,logicalWidth);
 		else if(window==g_StatusWindow)
 		{
-			RECT title={14,10,210,34};
-			SetTextColor(dc,RGB(141,218,201));
-			DrawTextW(dc,L"생존 상태",-1,&title,DT_LEFT|DT_SINGLELINE|DT_NOPREFIX);
-            HudLabel(dc,{110,8,210,34},L"기록  F4",RGB(164,201,201),g_LabelFont,DT_RIGHT);
-            SelectObject(dc,g_UiFont);
+			HudLabel(dc,{14,4,116,34},L"생존 상태",Theme::mint,g_TitleFont);
+            HudLabel(dc,{118,5,210,34},L"기록   F4",Theme::gold,g_LabelFont,DT_RIGHT);
+            Theme::fill(dc,{14,35,210,36},Theme::line);
+            SelectObject(dc,g_DetailFont);
             const auto& labels=vitalLabels;
             const auto& colors=vitalColors;
 			for(int i=0;i<6;++i)
 			{
 				const int y=38+i*30;
-                RECT label={14,y+1,83,y+26},value={158,y+1,210,y+26};
+                RECT label={28,y+1,68,y+26},value={158,y+1,210,y+26};
                 const int pct=(std::max)(0,(std::min)(100,g_StatusValues[i]));
                 const bool danger=(i==3 || i==5)?pct>=80:pct<=20;
                 const COLORREF ink=danger?RGB(255,145,112):colors[i];
@@ -922,10 +950,44 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
 				SetTextColor(dc,danger?ink:RGB(240,244,241));
                 const std::wstring number=std::to_wstring(pct);
 				DrawTextW(dc,number.c_str(),-1,&value,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
-				RECT track={70,y+10,163,y+17};
-				HBRUSH brush=CreateSolidBrush(RGB(40,53,59)); FillRect(dc,&track,brush); DeleteObject(brush);
-				track.right=70+93*pct/100;
-				brush=CreateSolidBrush(ink); FillRect(dc,&track,brush); DeleteObject(brush);
+				// Distinct silhouettes keep the six readings identifiable without colour.
+                const int cy=y+14;
+                auto oldPen=SelectObject(dc,GetStockObject(DC_PEN));
+                auto oldBrush=SelectObject(dc,GetStockObject(DC_BRUSH));
+                SetDCPenColor(dc,ink);SetDCBrushColor(dc,ink);
+                switch(i) {
+                case 0:
+                    Theme::fill(dc,{10,cy-2,22,cy+2},ink);
+                    Theme::fill(dc,{14,cy-6,18,cy+6},ink);break;
+                case 1: {
+                    POINT bolt[]={{17,cy-7},{11,cy+1},{16,cy+1},{14,cy+7},{22,cy-2},{17,cy-2}};
+                    Polygon(dc,bolt,6);break;
+                }
+                case 2: {
+                    POINT drop[]={{16,cy-7},{11,cy+1},{21,cy+1}};
+                    Polygon(dc,drop,3);Ellipse(dc,11,cy-2,22,cy+7);break;
+                }
+                case 3: {
+                    POINT warning[]={{16,cy-6},{10,cy+5},{22,cy+5}};
+                    Polygon(dc,warning,3);
+                    Theme::fill(dc,{15,cy-2,17,cy+1},Theme::base);
+                    Theme::fill(dc,{15,cy+2,17,cy+4},Theme::base);break;
+                }
+                case 4:
+                    Chord(dc,9,cy-6,24,cy+6,9,cy,24,cy);
+                    Theme::fill(dc,{13,cy+5,20,cy+7},ink);break;
+                case 5:
+                    Ellipse(dc,10,cy-6,23,cy+7);
+                    SetDCPenColor(dc,Theme::base);SetDCBrushColor(dc,Theme::base);
+                    Ellipse(dc,15,cy-8,25,cy+3);break;
+                }
+                SelectObject(dc,oldBrush);SelectObject(dc,oldPen);
+                RECT track={69,y+11,165,y+17};
+                Theme::fill(dc,track,Theme::line);
+                track.right=69+(96*pct+50)/100;
+                Theme::fill(dc,track,ink);
+                for(int x:{93,117,141}) Theme::fill(dc,{x,y+11,x+1,y+17},Theme::base);
+                if(danger) Theme::fill(dc,{5,y+7,8,y+21},ink);
 			}
 		}
         else if(window==g_MiniWindow && g_World) DrawMiniMap(dc);
@@ -1007,6 +1069,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             }
 		}
 		SelectObject(dc,oldFont);
+        paintingPanel=nullptr;
         RestoreDC(dc,savedDc);
         if(dc!=target) {
             // Restore MM_TEXT before copying the invalidated physical pixels.
