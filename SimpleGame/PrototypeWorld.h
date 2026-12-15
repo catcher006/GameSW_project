@@ -257,7 +257,13 @@ public:
     const std::wstring& BagResult() const { return m_BagResult; }
     int FeedbackItem() const { return m_FeedbackItem; }
 	void Pickup();
-	void MeleeAttack();
+	bool AimAt(float screenX,float screenY,bool held);
+    void CancelAim() { m_Aiming=false; }
+    bool InCombat() const { return m_InCombat; }
+    void EndCombat() { m_InCombat=false;CancelAim(); }
+    bool SelectCombat();
+    void PointCombat(float x,float y,bool attack);
+    bool Aiming() const { return m_Aiming; }
 	void RangedAttack();
 	void Reload();
 	const std::wstring& GetDialogueText() const;
@@ -1167,7 +1173,17 @@ private:
     void CollectGroundLoot(int index);
     void UseLootSupply(int item);
 	bool IsNearEquipmentCache() const;
-	int NearestGuard(float range) const;
+	struct AttackTrace {
+        float x=0,y=0,dx=0,dy=0,length=0,start=-10.f;
+        int guard=-1;
+        bool blocked=false;
+    };
+    AttackTrace TraceAttack() const;
+    void DrawAttackTrace();
+    void AdvanceReload(float deltaTime);
+    AttackTrace m_Attack;
+    bool m_InCombat=false;
+    bool m_Aiming=false;
 	void InterruptGuard(int index,float power);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;

@@ -109,10 +109,11 @@ template<class Archive> bool PrototypeWorld::ArchiveProgress(Archive& a)
     bool retired=true;
     // Reserved slots preserve the layout of historical save files.
     float obsolete[3]={};
+    bool unusedPlayerSlot=false;
     int unused[3]={};
     a(m_PlayerX,m_PlayerY,m_PlayerFloor,m_PlayerElevation,m_PlayerUsesBuildingSurface,m_PlayerFacing,
       m_Health,m_Stamina,m_Thirst,m_Contamination,obsolete[0],obsolete[1],obsolete[2],
-      unused[0],unused[1],m_Weapons.ammo,m_Weapons.reserve,unused[2],m_Weapons.hasKnife,m_Weapons.hasGun,
+      unused[0],unused[1],m_Weapons.ammo,m_Weapons.reserve,unused[2],unusedPlayerSlot,m_Weapons.hasGun,
       m_Weapons.reloading,m_Weapons.reloadRemaining,unusedHealth,unusedCooldown,retired,m_NpcConversationCount,
       m_WorldSeconds,m_GatherReadyAt,m_HasGatheringTool,m_CrateWorkshop,m_PublicKnowledge,m_PlayerDiscovery,
       m_KnowsMorse,m_KnowsEnglish,m_RadioCount,m_MorseCount,m_JournalIndex);
@@ -287,9 +288,10 @@ bool PrototypeWorld::ArchiveSuccession(Archive& archive)
            (body.resident>=0 && m_Residents[body.resident].health>0.f)) return false;
         seen[body.resident+1]=true;
         if(!position(body.body) || !position(body.bag)) return false;
+        bool unusedBodySlot=false;
         int obsoletePart=0;
         archive(body.hadBackpack,body.gatheringTool,body.drill,body.discovery,body.morse,body.english,
-            body.weapons.hasKnife,body.weapons.hasGun,body.weapons.ammo,body.weapons.reserve,obsoletePart);
+            unusedBodySlot,body.weapons.hasGun,body.weapons.ammo,body.weapons.reserve,obsoletePart);
         if(!archive.good() || body.discovery<0 || body.weapons.ammo<0 ||
            body.weapons.ammo>PlayerWeapons::MagazineSize || body.weapons.reserve<0 ||
            obsoletePart<0 || !inventory(body.items)) return false;

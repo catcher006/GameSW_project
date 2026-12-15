@@ -700,7 +700,7 @@ int PrototypeWorld::ItemGroup(int item)
     case Bread: case Potato: case Carrot: case Soup: return FoodGroup;
     case Herb: case MedicalSupplies: case Medkit: case Bandage: case ClothWrap: case CleanCloth: return CareGroup;
     case Boots: case Jacket: case Workwear: return ClothesGroup;
-    case Pick: case Drill: case Flashlight: case Battery: case SpentBattery: case Knife: case Pistol:
+    case Pick: case Drill: case Flashlight: case Battery: case SpentBattery: case Pistol:
     case Ammo: case Pot: case Needle: return GearGroup;
     default: return MaterialGroup;
     }
@@ -817,9 +817,8 @@ void PrototypeWorld::RefreshBag(int group)
         }
         if(i==ItemArt::Flashlight && m_Resources[i]) m_BagItems.back().action+=L" "+std::to_wstring(int(ceilf(m_FlashlightCharge)))+L"%";
     }
-    if(m_Weapons.hasKnife) m_BagItems.push_back({ItemArt::Knife,1,0,L"근접 공격"});
     if(m_Weapons.hasGun) {
-        m_BagItems.push_back({ItemArt::Pistol,m_Weapons.ammo,0,L"사격"});
+        m_BagItems.push_back({ItemArt::Pistol,m_Weapons.ammo,0,L"장비 선택"});
         m_BagItems.push_back({ItemArt::Ammo,m_Weapons.reserve,0,L"장전"});
     }
     if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,std::wstring(m_HandTool==ItemArt::Pick?L"오른손 · 내구 ":L"채집 · 내구 ")+std::to_wstring(m_ToolUses)});
@@ -984,8 +983,7 @@ void PrototypeWorld::UseBagSlot(int slot)
         SetDialogue(std::string(kResourceNames[i])+" 1개를 건넸습니다.\n"+SocialSummary(who,false));
         m_FeedbackItem=i;return;
     }
-    case ItemArt::Knife: MeleeAttack();return;
-    case ItemArt::Pistol: RangedAttack();return;
+    case ItemArt::Pistol: DismissDialogue();SelectCombat();return;
     case ItemArt::Ammo: Reload();return;
     case ItemArt::Pick: case ItemArt::Drill: {
         const bool drill=i==ItemArt::Drill;

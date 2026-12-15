@@ -725,7 +725,15 @@ void PrototypeWorld::Update(float deltaTime)
         else if(m_BagOpen && !StorageOpen() && (!CanUseBackpack() || InventoryLockerSite()!=m_BagSite)) ShowResources();
     }
 
-    m_Weapons.FinishReload(deltaTime);
+    AdvanceReload(deltaTime);
+}
+
+void PrototypeWorld::AdvanceReload(float deltaTime)
+{
+    if(!m_Weapons.reloading) return;
+    const float before=m_Weapons.ReloadProgress();
+    if(m_Weapons.FinishReload(deltaTime)) m_Sounds.emit(GameSound::Cue::Ready);
+    else if(before<.46f && m_Weapons.ReloadProgress()>=.46f) m_Sounds.emit(GameSound::Cue::Charge);
 
 }
 
@@ -1171,13 +1179,17 @@ const std::wstring& PrototypeWorld::GetEquipmentText() const
         warning=warning || guard.state!=GuardState::Idle;
         strike=strike || guard.state==GuardState::Windup;
     }
-    const std::array<int,11> state={{m_Weapons.hasGun,m_Weapons.hasKnife,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.reloading,
+    const std::array<int,11> state={{InCombat(),m_Weapons.hasGun,m_Weapons.ammo,m_Weapons.reserve,m_Weapons.reloading,
         strike?2:warning?1:0,m_Interior.model>=0,m_PlayerFloor,m_InjurySite,m_WoundRestRemaining>0.f,m_Wrapped}};
     if(!m_EquipmentLabel.empty() && state==m_EquipmentState)
         return m_EquipmentLabel;
     m_EquipmentState=state;
-	std::wstring text=m_Weapons.hasGun?L"권총  "+std::to_wstring(m_Weapons.ammo)+L" / "+std::to_wstring(m_Weapons.reserve):(m_Weapons.hasKnife?L"전투 칼":L"맨손");
-	if(m_Weapons.reloading) text+=L" · 장전 중";
+	std::wstring text=m_Weapons.hasGun?L"권총  "+std::to_wstring(m_Weapons.ammo)+L" / "+std::to_wstring(m_Weapons.reserve):L"맨손";
+	if(InCombat()) {
+        text+=m_Weapons.reloading?L" · 장전 중":L" · 좌클릭 공격";
+    }
+    else if(m_Weapons.reloading) text+=L" · 장전 중";
+    else if(m_Interior.model<0 && m_Weapons.hasGun) text+=L" · 우클릭 전투";
     if(m_Interior.model>=0) text+=L"  ·  "+std::to_wstring(m_PlayerFloor+1)+L"층";
     if(m_WoundRestRemaining>0.f) {
         text+=m_InjurySite==1?L" · 팔 부상":m_InjurySite==2?L" · 다리 부상":L" · 부상";

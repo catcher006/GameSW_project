@@ -101,7 +101,7 @@ PrototypeWorld::NearbyRemains PrototypeWorld::FindNearbyRemains(int requested) c
     for(int i=0;i<int(m_Remains.size());++i) {
         if(requested>=0 && i!=requested) continue;
         const auto& remains=m_Remains[i];
-        const bool gear=remains.weapons.hasGun || remains.weapons.hasKnife ||
+        const bool gear=remains.weapons.hasGun ||
             remains.weapons.reserve>0 || remains.gatheringTool || remains.drill;
         const bool goods=std::any_of(remains.items.begin(),remains.items.end(),[](int count){return count>0;});
         const float body=gear && requested<0?distanceTo(remains.body):(std::numeric_limits<float>::max)();
@@ -197,7 +197,6 @@ bool PrototypeWorld::RecoverRemains(int requested)
             available=false;
             ++recovered;
         };
-        takeTool(m_Weapons.hasKnife,remains.weapons.hasKnife);
         if(!m_HasGatheringTool && remains.gatheringTool) m_ToolUses=remains.toolUses;
         if(!m_HasDrill && remains.drill) m_DrillUses=remains.drillUses;
         takeTool(m_HasGatheringTool,remains.gatheringTool);
@@ -366,21 +365,12 @@ void PrototypeWorld::Pickup()
 	if(!StarterItemsVisible()) return;
 	if (IsNearEquipmentCache() && (!m_Weapons.hasGun || FindNearbyItem()<0))
 	{
-		if (!m_Weapons.hasKnife)
-		{
-			m_Weapons.hasKnife = true;
-			SetDialogue("[개인 장비함] 전투 칼을 받았습니다. Z로 근접 공격을 사용하세요.");
-            m_FeedbackItem=ItemArt::Knife;
-            m_Sounds.emit(GameSound::Cue::Pickup);
-			return;
-		}
-
 		if (!m_Weapons.hasGun)
 		{
 			m_Weapons.hasGun = true;
 			m_Weapons.ammo = PlayerWeapons::MagazineSize;
 			m_Weapons.reserve = 18;
-			SetDialogue("[개인 장비함] 권총과 탄약을 받았습니다. X로 사격하고 C로 장전하세요.");
+			SetDialogue("[개인 장비함] 권총과 탄약을 받았습니다. 우클릭으로 전투 전환 · 좌클릭으로 공격");
             m_FeedbackItem=ItemArt::Pistol;
             m_Sounds.emit(GameSound::Cue::Pickup);
 			return;
@@ -425,51 +415,96 @@ void PrototypeWorld::CollectGroundLoot(int index)
     m_Sounds.emit(GameSound::Cue::Pickup);
 }
 
-void PrototypeWorld::MeleeAttack()
+bool PrototypeWorld::SelectCombat()
 {
-	const int guard=NearestGuard(2.8f);
-	const float effort=PhysicalEffort(14.f);
-	if (!m_Weapons.hasKnife || m_Stamina < effort || guard<0)
-	{
-		SetDialogue("[전투] 칼을 준비하고 시야 안의 경비 기계에 접근하세요.");
-		return;
-	}
+    if(m_Interior.model>=0 || Riding() || IsIncapacitated() || m_Sleeping || BackpackBusy() ||
+       m_MapOpen || m_BagOpen || ResidentMenuOpen() || TransitOpen() || CraftInProgress() ||
+       CraftingOpen() || VitalsOpen()) return false;
+    if(!m_Weapons.hasGun) return false;
+    CancelAim();
+    m_InCombat=true;
+    if(!m_Weapons.ammo) m_Weapons.StartReload();
+    return true;
+}
 
-	m_Stamina -= effort;
-	m_Sounds.emit(GameSound::Cue::Impact);
-	Gesture(1);
-	InterruptGuard(guard,24.f);
+void PrototypeWorld::PointCombat(float x,float y,bool attack)
+{
+    if(!InCombat()) return;
+    if(!m_Weapons.hasGun || CraftingOpen() || VitalsOpen() ||
+       Riding() || m_Interior.model>=0 || IsIncapacitated() || m_Sleeping || ResidentMenuOpen() || TransitOpen()) { EndCombat();return; }
+    if(!AimAt(x,y,false)) return;
+    if(!attack) {
+        m_Aiming=m_WorldSeconds-m_Attack.start>.38f && m_Weapons.CanFire();
+        return;
+    }
+    if(!m_Weapons.reloading) {
+        if(m_Weapons.ammo || !m_Weapons.reserve) RangedAttack();
+        if(!m_Weapons.ammo) m_Weapons.StartReload();
+    }
+}
+
+bool PrototypeWorld::AimAt(float x,float y,bool held)
+{
+    m_Aiming=false;
+    if(m_Interior.model>=0 || Riding() || IsIncapacitated() || m_Sleeping || BackpackBusy() ||
+       m_MapOpen || m_BagOpen || ResidentMenuOpen() || TransitOpen() || CraftInProgress()) return false;
+    if(held && !m_Weapons.CanFire()) {
+        SetDialogue(m_Weapons.hasGun?"탄약이 부족하거나 장전 중입니다.":"권총이 필요합니다.");
+        return false;
+    }
+    float px,py;
+    ActorWorldToScreen(m_PlayerX,m_PlayerY,&px,&py,true);
+    const float u=(x-px)/WorldContent::kTileHalfWidthPixels;
+    const float v=(y-py-WorldContent::ProjectedHeight(.9f))/WorldContent::kTileHalfHeightPixels;
+    if(u*u+v*v<.0001f) return false;
+    m_PlayerYaw=PlayerMotion::Heading(u,v);
+    m_PlayerFacing=PlayerMotion::Direction(u,v);
+    m_Aiming=held;
+    return true;
+}
+
+PrototypeWorld::AttackTrace PrototypeWorld::TraceAttack() const
+{
+    AttackTrace t;
+    t.x=m_PlayerX;t.y=m_PlayerY;t.start=m_WorldSeconds;
+    t.dx=sinf(m_PlayerYaw);t.dy=-cosf(m_PlayerYaw);
+    t.length=15.f;
+    constexpr float radius=.23f;
+    for(int i=0;i<int(m_Guards.size());++i) {
+        if(m_Guards[i].disabled) continue;
+        auto p=m_Guards[i].Position();
+        const float x=p[0]-t.x,y=p[1]-t.y;
+        const float along=x*t.dx+y*t.dy,side=x*t.dy-y*t.dx;
+        if(along<0.f) continue;
+        if(fabsf(side)>radius) continue;
+        const float d=fmaxf(0.f,along-sqrtf(fmaxf(0.f,radius*radius-side*side)));
+        if(d<t.length) { t.guard=i;t.length=d; }
+    }
+    float dx=t.dx*t.length,dy=t.dy*t.length;
+    const int steps=int(ceilf(t.length*10.f));
+    for(int k=1;k<=steps;++k) {
+        const float f=float(k)/steps;
+        if(!CanWalk(t.x+dx*f,t.y+dy*f)) {
+            t.blocked=true;t.guard=-1;t.length*=float(k-1)/steps;break;
+        }
+    }
+    return t;
 }
 
 void PrototypeWorld::RangedAttack()
 {
-	if (!m_Weapons.CanFire())
-	{
-		SetDialogue("[전투] 권총과 장전된 탄약이 필요합니다.");
-		return;
-	}
-
-	const int guard=NearestGuard(15.f);
-	if (guard<0)
-	{
-		SetDialogue("[전투] 사격 범위 안에 보이는 경비 기계가 없습니다.");
-		return;
-	}
-
-	m_Sounds.emit(GameSound::Cue::Impact);
-	Gesture(2);
-	--m_Weapons.ammo;
-	const float accuracy = 0.65f;
-	const bool hit = Noise(static_cast<int>(m_PlayerX * 10.f), static_cast<int>(m_PlayerY * 10.f), m_Weapons.ammo + 31) < accuracy;
-
-	if (hit)
-	{
-		InterruptGuard(guard,22.f);
-	}
-	else
-	{
-		SetDialogue("[전투] 사격이 빗나갔습니다.");
-	}
+    CancelAim();
+    if(m_Interior.model>=0 || Riding() || IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
+    if(!m_Weapons.CanFire()) {
+        SetDialogue(m_Weapons.hasGun?"탄약이 부족하거나 장전 중입니다.":"권총이 필요합니다.");return;
+    }
+    if(m_WorldSeconds-m_Attack.start<.25f) return;
+    m_Attack=TraceAttack();
+    --m_Weapons.ammo;
+    m_Sounds.emit(GameSound::Cue::Pulse);
+    if(m_Attack.guard>=0) m_Sounds.emit(GameSound::Cue::Impact);
+    Gesture(2);
+    if(m_Attack.guard>=0) InterruptGuard(m_Attack.guard,22.f);
 }
 
 void PrototypeWorld::Reload()
@@ -517,24 +552,6 @@ bool PrototypeWorld::IsNearEquipmentCache() const
 	return InStarterReach(cache->GetWorldX(),cache->GetWorldY());
 }
 
-int PrototypeWorld::NearestGuard(float range) const
-{
-    if(m_Interior.model>=0) return -1;
-    int selected=-1;
-    for(int i=0;i<int(m_Guards.size());++i) {
-        if(m_Guards[i].disabled) continue;
-        const auto point=m_Guards[i].Position();
-        const float dx=point[0]-m_PlayerX,dy=point[1]-m_PlayerY;
-        const float distance=std::hypot(dx,dy);
-        if(distance>range) continue;
-        const int steps=(std::max)(1,int(std::ceil(distance*10.f)));
-        bool clear=true;
-        for(int n=1;n<=steps && clear;++n) clear=CanWalk(m_PlayerX+dx*n/steps,m_PlayerY+dy*n/steps);
-        if(clear) {range=distance; selected=i;}
-    }
-    return selected;
-}
-
 void PrototypeWorld::InterruptGuard(int index,float power)
 {
     auto& guard=m_Guards[index];
@@ -544,13 +561,13 @@ void PrototypeWorld::InterruptGuard(int index,float power)
     if(guard.health<=0.f) {
         guard.disabled=true;guard.collapseRemaining=1.25f;
         guard.target=NoTarget;guard.state=GuardState::Idle;guard.timer=0.f;
-        SetDialogue("[경비 기계] 가동이 멈췄습니다. 잔해에서 F로 부품을 회수할 수 있습니다.");
+        SetDialogue("[경비 기계] 가동 정지 · 전투 해제 후 가까이에서 잔해를 클릭하세요.");
         return;
     }
     guard.target=PlayerTarget;
     guard.state=GuardState::Recovering;
     guard.timer=(std::min)(5.f,power*.1f);
-    SetDialogue("[전투] 명중했습니다. 경비 기계가 잠시 멈춥니다.");
+
 }
 
 bool PrototypeWorld::ApplyBandage(bool improvised)
