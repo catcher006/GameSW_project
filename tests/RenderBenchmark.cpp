@@ -1681,10 +1681,67 @@ struct WorldExplorationTests {
         }
         std::cout<<"PASS: stable weather, night rain, drying, lighting, protected picks and room, powered workshop ambience\n";
     }
+    static void CheckStraightRoad(PrototypeWorld& w,Renderer& r)
+    {
+        r.SetViewZoom(1.15f);
+        Position(w,-355.f,-609.f,w.ActiveChunkRadius());
+        w.Render(.1f);
+        assert(SaveFrameBitmap("../Release/road-straight.bmp",ReadFramePixels()));
+    }
     static void CheckCar(PrototypeWorld& w,Renderer& r)
     {
         auto& car=w.m_Cars.front();
         w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerElevation=0;w.m_PlayerUsesBuildingSurface=false;
+        // Also cover a multi-lane section; the first car often starts on
+        // a narrow street with no same-direction lane separators.
+        const PrototypeWorld::RoadPaintSegment* wide=nullptr;
+        float nearest=1e9f;
+        for(const auto& road:w.m_RoadPaintSegments) {
+            if(road.lanes()<2 || road.nearJunction || road.crossingDirection || road.bridgeDeck) continue;
+            const float d=std::hypot(road.x-car.X(),road.y-car.Y());
+            if(d<nearest) {nearest=d;wide=&road;}
+        }
+        if(wide) {
+            r.SetViewZoom(2.4f);
+            Position(w,wide->x,wide->y,w.ActiveChunkRadius());
+            w.Render(.1f);
+            assert(SaveFrameBitmap("../Release/lane-wide.bmp",ReadFramePixels()));
+        }
+        // Inspect a wide approach ending at a narrower cross street.
+        const int stride=w.kWorldSide;
+        std::vector<unsigned char> widths(w.m_RoadClasses.size());
+        for(const auto& s:w.m_RoadCorridors) {
+            auto& width=widths[(s.y+w.kWorldExtent)*stride+s.x+w.kWorldExtent];
+            width=(std::max)(int(width),s.halfWidth);
+        }
+        for(const auto& s:w.m_RoadCorridors) {
+            const int at=(s.y+w.kWorldExtent)*stride+s.x+w.kWorldExtent;
+            if(widths[at+1] || widths[at+stride] || widths[at-1]!=2 || widths[at-stride]!=1) continue;
+            bool straight=true;
+            for(int n=1;n<=6;++n) if(widths[at-n]!=2 || widths[at-n*stride]!=1) straight=false;
+            if(!straight) continue;
+            r.SetViewZoom(1.8f);
+            Position(w,float(s.x),float(s.y),w.ActiveChunkRadius());
+            w.Render(.1f);
+            assert(SaveFrameBitmap("../Release/road-bend.bmp",ReadFramePixels()));
+            break;
+        }
+        for(const auto& s:w.m_RoadCorridors) {
+            const int at=(s.y+w.kWorldExtent)*stride+s.x+w.kWorldExtent;
+            if(widths[at+stride] || !widths[at-1] || widths[at-1]!=widths[at+1] ||
+               widths[at-stride]<=widths[at-1] || w.m_RoadClasses[at+(widths[at]+1)*stride]) continue;
+            if(w.m_Terrain[at+widths[at-1]*stride]!=PrototypeWorld::Terrain::Road) continue;
+            bool straight=true;
+            for(int n=1;n<=6;++n) if(widths[at-n]!=widths[at-1] ||
+                widths[at+n]!=widths[at-1] || widths[at-n*stride]!=widths[at-stride]) straight=false;
+            if(!straight) continue;
+            assert(!w.m_RoadClasses[at+widths[at-1]*stride]);
+            r.SetViewZoom(2.4f);
+            Position(w,float(s.x),float(s.y),w.ActiveChunkRadius());
+            w.Render(.1f);
+            assert(SaveFrameBitmap("../Release/road-tee.bmp",ReadFramePixels()));
+            break;
+        }
         r.SetViewZoom(5.f);
         for(float dx:{2.f,.5f}) {
             Position(w,car.X()+dx,car.Y(),w.ActiveChunkRadius());
@@ -2580,7 +2637,7 @@ struct WorldExplorationTests {
             // to be nearest the city center; center a full carriageway first.
             float roadX=0.f,roadY=0.f,nearestRoad=1e20f;
             for(const auto& road:world.m_RoadPaintSegments) {
-                if(road.halfWidth!=1.5f || road.nearJunction || road.crossingDirection ||
+                if(road.halfWidth!=1.f || road.nearJunction || road.crossingDirection ||
                     road.bridgeDeck || road.bridgeApproach || !world.CanWalk(road.x,road.y)) continue;
                 const float distance=std::hypot(road.x-playerX,road.y-playerY);
                 if(distance<nearestRoad) {nearestRoad=distance;roadX=road.x;roadY=road.y;}
@@ -4443,8 +4500,12 @@ int main(int argc, char** argv) {
     }
     if(argc>=2 && std::strcmp(argv[1],"world-transit")==0) {
         assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
-        PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
-        WorldExplorationTests::CheckCar(world,renderer);
+        {
+            PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
+            WorldExplorationTests::CheckCar(world,renderer);
+        }
+        PrototypeWorld outerStreet(&renderer,captureWidth,captureHeight,1u);
+        WorldExplorationTests::CheckStraightRoad(outerStreet,renderer);
         return 0;
     }
     if(argc>=2 && std::strcmp(argv[1],"world-residents")==0) {

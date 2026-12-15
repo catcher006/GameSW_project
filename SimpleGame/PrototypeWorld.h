@@ -1045,7 +1045,8 @@ private:
     void ConnectFacilityEntrances();
     void PlaceOrdinaryBuildings(std::vector<unsigned char>& occupied,std::array<int,29>& textileCount);
     bool IsPaintableRoad(int x,int y) const;
-    void GenerateStreetSurfaces();
+    void RemoveRoadStubs(const std::vector<unsigned char>& occupied);
+    void GenerateStreetSurfaces(const std::vector<unsigned char>& occupied);
     void GenerateBridgeSpans();
     void PopulateStartingSettlements();
 	int UrbanZoneAt(int x,int y,int city) const;
@@ -1086,10 +1087,14 @@ private:
         bool alongX,nearJunction;
         int crossingDirection;
         bool bridgeDeck=false,bridgeApproach=false;
+        // Whole lanes meet at the centre seam on regular roads.
+        int lanes() const {return int(halfWidth);}
+        float boundary(int lane) const {return halfWidth-(lanes()-lane);}
     };
     bool IsRoadPaintVisible(const RoadPaintSegment& road) const;
     std::vector<RoadPaintSegment> m_RoadPaintSegments;
     std::vector<unsigned char> m_JunctionTiles;
+    std::vector<int> m_FormerRoadEdges; // Sorted frontage cells reclaimed for pedestrians.
     std::vector<unsigned char> m_RoadClasses; // 0 pedestrian, 1 street, 2 road, 3 avenue
 	std::array<City, 10> m_Cities = {{}};
 	int m_StartCity = 0;

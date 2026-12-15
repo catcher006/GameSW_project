@@ -209,8 +209,7 @@ void PrototypeWorld::InitializeExploration()
     PlaceFacilities(centers,occupied,textileCount);
     ConnectFacilityEntrances();
     PlaceOrdinaryBuildings(occupied,textileCount);
-    m_SidewalkTiles=std::move(occupied);
-    GenerateStreetSurfaces();
+    GenerateStreetSurfaces(occupied);
     GenerateBridgeSpans();
     PopulateStartingSettlements();
 }
@@ -544,15 +543,14 @@ void PrototypeWorld::GenerateRoadNetwork(std::array<DistrictStreetGrid,29>& cent
                 const int first=continueApproach(before,before.last,before.first,-1,beforeWidth);
                 const int last=continueApproach(after,after.first,after.last,1,afterWidth);
                 for(int along=first;along<=last;++along) {
-                    bool widened=false;
+                    // Record the centre even where both original stamps already meet.
                     for(int offset=-width;offset<=width;++offset) {
                         const int cell=streetCell(before,along,offset);
-                        widened=widened || !m_RoadClasses[cell];
                         m_Terrain[cell]=Terrain::Road;
                         m_ProtectedRoads[cell]=1;
                         m_RoadClasses[cell]=(std::max)(int(m_RoadClasses[cell]),width);
                     }
-                    if(widened) {
+                    {
                         const int x=before.alongX?along:before.line,y=before.alongX?before.line:along;
                         m_RoadCorridors.push_back({x,y,width,width*2});
                     }
@@ -1152,11 +1150,249 @@ bool PrototypeWorld::IsPaintableRoad(int x,int y) const
             m_RoadClasses[(y+kExtent)*kSide+x+kExtent]>0;
 }
 
-void PrototypeWorld::GenerateStreetSurfaces()
+// Remove dangling branches on the centreline graph, not the asphalt
+// footprint: even a single dead-end street has multiple adjacent lanes.
+// Do this after parcel placement so existing addresses and doors stay fixed.
+void PrototypeWorld::RemoveRoadStubs(const std::vector<unsigned char>& occupied)
+{
+    auto index=[](const RoadCorridor& road) {
+        return (road.y+kExtent)*kSide+road.x+kExtent;
+    };
+    std::vector<unsigned char> axis(kSide*kSide,0);
+    for(const auto& road:m_RoadCorridors) axis[index(road)]=1;
+    auto degree=[&](int at) {
+        return axis[at-1]+axis[at+1]+axis[at-kSide]+axis[at+kSide];
+    };
+    // Close a block along its free outer margin before pruning. Reserve
+    // the complete three-cell strip first, including the two end corners.
+    const size_t original=m_RoadCorridors.size();
+    for(size_t i=0;i<original;++i) {
+        const int tip=index(m_RoadCorridors[i]);
+        if(degree(tip)!=1) continue;
+        int inward=0;
+        for(int d:{1,-1,kSide,-kSide}) if(axis[tip+d]) inward=d;
+        const int across=abs(inward)==1?kSide:1;
+        bool joined=false;
+        for(int back=0;back<=8 && !joined;++back) {
+            const int start=tip+back*inward;
+            if(!axis[start] || axis[start+across] || axis[start-across]) break;
+            for(int step:{across,-across}) {
+                int length=1;
+                while(length<=26 && start+length*step>=0 && start+length*step<kSide*kSide &&
+                      !axis[start+length*step]) ++length;
+                if(length<9 || length>26) continue;
+                const int finish=start+length*step;
+                if(finish<=kSide || finish>=kSide*kSide-kSide || !axis[finish] ||
+                   !axis[finish+inward]) continue;
+                bool clear=true;
+                for(int n=-1;n<=length+1 && clear;++n) for(int side=-1;side<=1;++side) {
+                    const int at=start+n*step+side*inward;
+                    const int x=at%kSide-kExtent,y=at/kSide-kExtent;
+                    if(at<0 || at>=kSide*kSide || abs(x)>=kExtent-2 || abs(y)>=kExtent-2 || occupied[at] ||
+                       m_BuildingFootprints[at] || m_FacilityFootprints[at] ||
+                       m_BuildingAccess[at] || m_FacilityAccess[at] || m_RailTiles[at] ||
+                       m_RiverRoadLandings[at] || m_Terrain[at]==Terrain::Bridge ||
+                       m_Terrain[at]==Terrain::Water || m_Terrain[at]==Terrain::Chasm ||
+                       m_Terrain[at]==Terrain::Mountain ||
+                       WorldContent::WithinCoastalSetback(float(x),float(y),4.f,m_Layout)) {
+                        clear=false;break;
+                    }
+                }
+                if(!clear) continue;
+                for(int n=0;n<=length;++n) {
+                    const int at=start+n*step;
+                    if(!axis[at]) m_RoadCorridors.push_back({at%kSide-kExtent,at/kSide-kExtent,1,2});
+                    axis[at]=1;
+                    for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) {
+                        const int cell=at+dy*kSide+dx;
+                        m_Terrain[cell]=Terrain::Road;
+                        m_ProtectedRoads[cell]=1;
+                        if(!m_RoadClasses[cell]) m_RoadClasses[cell]=1;
+                    }
+                }
+                joined=true;break;
+            }
+        }
+    }
+    // Two parallel centrelines whose carriageways touch would be measured
+    // as one wider road. Keep the wider route (lower coordinate on ties)
+    // and the transverse connections, then prune any leftover ends.
+    std::vector<unsigned char> widths(axis.size(),0);
+    for(const auto& road:m_RoadCorridors) {
+        auto& width=widths[index(road)];
+        width=(std::max)(int(width),road.halfWidth);
+    }
+    for(int along:{1,kSide}) {
+        const int across=along==1?kSide:1;
+        for(const auto& road:m_RoadCorridors) {
+            const int start=index(road);
+            if(!axis[start] || axis[start-along]) continue;
+            int end=start;
+            while(axis[end]) end+=along;
+            // A short transverse connector is not a parallel street.
+            if(end-start<7*along) continue;
+            for(int sign:{-1,1}) for(int gap=1;gap<=6;++gap) {
+                const int step=sign*across,offset=gap*step;
+                auto overlaps=[&](int p) {
+                    const int q=p+offset;
+                    if(!axis[p] || !axis[q] || gap>widths[p]+widths[q]) return false;
+                    return widths[q]>widths[p] || (widths[q]==widths[p] && sign<0);
+                };
+                for(int p=start;p<end;) {
+                    if(!overlaps(p)) {p+=along;continue;}
+                    const int first=p;
+                    while(p<end && overlaps(p)) p+=along;
+                    if(p-first<7*along) continue;
+                    for(int cell=first;cell<p;cell+=along) {
+                        if(m_Terrain[cell]!=Terrain::Road || m_RiverRoadLandings[cell]) continue;
+                        if(axis[cell-step] && axis[cell-2*step]) continue;
+                        axis[cell]=0;
+                    }
+                }
+            }
+        }
+    }
+    std::queue<int> ends;
+    for(const auto& road:m_RoadCorridors)
+        if(degree(index(road))<2) ends.push(index(road));
+    while(!ends.empty()) {
+        const int at=ends.front();ends.pop();
+        if(!axis[at]) continue;
+        axis[at]=0;
+        for(int next:{at-1,at+1,at-kSide,at+kSide})
+            if(axis[next] && degree(next)<2) ends.push(next);
+    }
+    m_RoadCorridors.erase(std::remove_if(m_RoadCorridors.begin(),m_RoadCorridors.end(),
+        [&](const RoadCorridor& road){return !axis[index(road)];}),m_RoadCorridors.end());
+
+    // A stamp at a T must end at the far edge of the through street.
+    // Recover each arm's width from its own centreline, not from the
+    // widest overlapping stamp at the junction.
+    for(const auto& road:m_RoadCorridors) {
+        const int at=index(road);
+        axis[at]=(std::max)(int(axis[at]),road.halfWidth);
+    }
+    // Reclaimed paving remains available to pedestrians and old save migration.
+    std::vector<unsigned char> kept(axis.size(),0);
+    for(const auto& road:m_RoadCorridors) {
+        const int at=index(road),r=road.halfWidth;
+        for(int dy=-r;dy<=r;++dy) for(int dx=-r;dx<=r;++dx)
+            kept[at+dy*kSide+dx]=1;
+    }
+    for(const auto& road:m_RoadCorridors) {
+        const int at=index(road);
+        for(int outward:{1,-1,kSide,-kSide}) {
+            const int along=abs(outward)==1?kSide:1;
+            if(axis[at+outward] || !axis[at-outward] ||
+               !axis[at-along] || !axis[at+along]) continue;
+            // Even-width roads use one fewer cell on the positive side.
+            const int through=(std::max)(axis[at-along],axis[at+along])-(outward>0);
+            const int branch=(std::max)(axis[at],axis[at-outward]);
+            if(branch<=through) continue;
+            for(int offset=-branch;offset<=branch;++offset) {
+                const int base=at+offset*along;
+                // Do not cut another through road or a bridge landing.
+                if(!axis[base] || axis[base+outward]) continue;
+                // Pavement touching the next street is not proof of a
+                // connection. Reserve only the next centreline's own lanes.
+                int limit=branch;
+                for(int n=1;n<=branch+3;++n) {
+                    const int other=base+n*outward;
+                    if(!axis[other]) continue;
+                    limit=(std::min)(limit,n-int(axis[other])-1);
+                    break;
+                }
+                for(int depth=through+1;depth<=limit;++depth) {
+                    const int cell=base+depth*outward;
+                    if(axis[cell] || m_Terrain[cell]!=Terrain::Road) break;
+                    kept[cell]=0;
+                }
+            }
+        }
+    }
+    // At an elbow, join the two lane strips with a rectangle. A square
+    // end cap on the wider approach protrudes past the narrower curb.
+    for(const auto& road:m_RoadCorridors) {
+        const int at=index(road);
+        if(bool(axis[at-1])==bool(axis[at+1]) ||
+           bool(axis[at-kSide])==bool(axis[at+kSide])) continue;
+        const int sx=axis[at+1]?1:-1,sy=axis[at+kSide]?1:-1;
+        const int h=axis[at+sx],v=axis[at+sy*kSide];
+        const int radius=(std::max)({int(axis[at]),h,v});
+        for(int y=-radius;y<=radius;++y) for(int x=-radius;x<=radius;++x) {
+            const int cell=at+y*kSide+x;
+            if(!kept[cell] || m_Terrain[cell]!=Terrain::Road) continue;
+            const bool inRow=y>=-h && y<h,inColumn=x>=-v && x<v;
+            if(axis[cell] || (inRow && (x*sx>=0 || inColumn)) || (inColumn && y*sy>=0)) {
+                // This strip is already even. A short run to a nearby
+                // junction can otherwise trigger the straight-road trim.
+                kept[cell]=2;
+                continue;
+            }
+            // Preserve lanes belonging to another nearby street.
+            bool shared=false;
+            for(int step:{1,kSide}) for(int d=-3;d<=3;++d) {
+                const int p=cell-d*step,along=step==1?kSide:1;
+                if(p!=at && d>=-axis[p] && d<axis[p] &&
+                   (axis[p-along] || axis[p+along])) shared=true;
+            }
+            if(!shared) kept[cell]=0;
+        }
+    }
+    for(int at=0;at<int(kept.size());++at) {
+        if(!m_RoadClasses[at] || kept[at] || m_Terrain[at]!=Terrain::Road) continue;
+        m_RoadClasses[at]=0;
+        if(!m_RailTiles[at]) m_SidewalkTiles[at]=1;
+        m_FormerRoadEdges.push_back(at);
+    }
+    const auto reclaimed=m_FormerRoadEdges.size();
+    for(int y=-kExtent+17;y<kExtent-17;++y) for(int x=-kExtent+17;x<kExtent-17;++x) {
+        const int at=(y+kExtent)*kSide+x+kExtent;
+        if(!m_RoadClasses[at] || kept[at]==2 || !IsPaintableRoad(x,y)) continue;
+        auto trim=[&](int dx,int dy) {
+            if(IsPaintableRoad(x+dx,y+dy)) return false;
+            int width=1;
+            while(width<=11 && IsPaintableRoad(x-width*dx,y-width*dy)) ++width;
+            if(width<3 || width>11 || !(width&1)) return false;
+            int length=1;
+            for(int sign:{-1,1}) for(int n=1;n<=width+2;++n) {
+                if(!IsPaintableRoad(x+sign*n*dy,y+sign*n*dx)) break;
+                if(++length>width+2) return true;
+            }
+            return false;
+        };
+        if(trim(1,0) || trim(0,1)) m_FormerRoadEdges.push_back(at);
+    }
+    // At a crossing the two original strips overlap at their outer corner.
+    // Neither axis can measure that corner until both adjoining edges are known.
+    std::vector<int> corners;
+    const auto trimmed=m_FormerRoadEdges.begin()+reclaimed;
+    for(auto it=trimmed;it!=m_FormerRoadEdges.end();++it) {
+        const int edge=*it;
+        const int at=edge-1;
+        if(m_RoadClasses[at] && kept[at]!=2 &&
+           std::binary_search(trimmed,m_FormerRoadEdges.end(),at+kSide) &&
+           !std::binary_search(trimmed,m_FormerRoadEdges.end(),at))
+            corners.push_back(at);
+    }
+    m_FormerRoadEdges.insert(m_FormerRoadEdges.end(),corners.begin(),corners.end());
+    std::sort(m_FormerRoadEdges.begin(),m_FormerRoadEdges.end());
+    for(int at:m_FormerRoadEdges) {
+        m_RoadClasses[at]=0;
+        if(m_Terrain[at]==Terrain::Road && !m_RailTiles[at]) m_SidewalkTiles[at]=1;
+    }
+}
+
+void PrototypeWorld::GenerateStreetSurfaces(const std::vector<unsigned char>& occupied)
 {
     // Pedestrian paving is generated from the completed streets and parcels.
     // It never crosses building/facility footprints or the river.
     m_SidewalkTiles.assign(kSide*kSide,0);
+    // Keep the parcel layout and addresses stable. Collapse the unoccupied
+    // middle cell by shifting the positive carriageway one cell inward.
+    // Measure both axes before changing anything, so intersections stay linked.
+    m_FormerRoadEdges.clear();
+    RemoveRoadStubs(occupied);
     m_CrosswalkTiles.assign(kSide*kSide,0);
     const int dirX[]={1,-1,0,0},dirY[]={0,0,1,-1};
     for(const City& city:m_Cities)
@@ -1200,8 +1436,8 @@ void PrototypeWorld::GenerateStreetSurfaces()
             const int left=run(x,y,-1,0),right=run(x,y,1,0);
             const int back=run(x,y,0,-1),front=run(x,y,0,1);
             const int widthX=left+right+1,widthY=back+front+1;
-            const bool alongX=widthY>=3 && widthY<=11 && widthX>widthY+2;
-            const bool alongY=widthX>=3 && widthX<=11 && widthY>widthX+2;
+            const bool alongX=widthY>=2 && widthY<=11 && widthX>widthY+2;
+            const bool alongY=widthX>=2 && widthX<=11 && widthY>widthX+2;
             if(alongX==alongY) continue;
             const int negative=alongX?back:left,positive=alongX?front:right;
             if(positive<negative || positive-negative>1) continue;
@@ -1244,8 +1480,8 @@ void PrototypeWorld::GenerateStreetSurfaces()
         std::vector<int> xPaint(kSide*kSide,-1),yPaint(kSide*kSide,-1);
         for(size_t i=0;i<m_RoadPaintSegments.size();++i) {
             const auto& road=m_RoadPaintSegments[i];
-            if(road.x!=floorf(road.x) || road.y!=floorf(road.y)) continue;
-            const int cell=(int(road.y)+kExtent)*kSide+int(road.x)+kExtent;
+            // Even streets are centred half a cell below the original axis.
+            const int cell=(int(ceilf(road.y))+kExtent)*kSide+int(ceilf(road.x))+kExtent;
             (road.alongX?xPaint:yPaint)[cell]=int(i);
         }
         std::vector<unsigned char> done(kSide*kSide,0);
@@ -1273,8 +1509,8 @@ void PrototypeWorld::GenerateStreetSurfaces()
                 return (std::min)(m_RoadPaintSegments[a].halfWidth,m_RoadPaintSegments[b].halfWidth);
             };
             const float halfX=armWidth(back,front),halfY=armWidth(left,right);
-            for(int dy=-int(floorf(halfY));dy<=int(floorf(halfY));++dy)
-                for(int dx=-int(floorf(halfX));dx<=int(floorf(halfX));++dx) {
+            for(int dy=-int(floorf(halfY));dy<int(ceilf(halfY));++dy)
+                for(int dx=-int(floorf(halfX));dx<int(ceilf(halfX));++dx) {
                     const int tx=x+dx,ty=y+dy;
                     if(IsPaintableRoad(tx,ty)) m_JunctionTiles[(ty+kExtent)*kSide+tx+kExtent]=1;
                 }
@@ -2126,8 +2362,13 @@ void PrototypeWorld::DrawMapRaster(std::vector<unsigned>& pixels,int width,int h
         const int x=int(std::lround(cx+up+right)),y=int(std::lround(cy+up-right));
         unsigned color=0x27393c;
         switch(GetTerrain(x,y)) {
-            case Terrain::Bridge: color=0x94a397;break;
-            case Terrain::Road: color=0x5a7073;break;
+            case Terrain::Bridge:
+            case Terrain::Road: {
+                const int at=(y+kExtent)*kSide+x+kExtent;
+                if(!m_RoadClasses[at] || m_BridgeApproachPaving[at]) color=0x394649;
+                else color=m_Terrain[at]==Terrain::Bridge?0x94a397:0x5a7073;
+                break;
+            }
             case Terrain::Water: color=0x194f6c;break;
             case Terrain::Field: color=0x515941;break;
             case Terrain::Forest: color=0x23483e;break;
@@ -2136,6 +2377,13 @@ void PrototypeWorld::DrawMapRaster(std::vector<unsigned>& pixels,int width,int h
             default: break;
         }
         pixels[v*width+u]=color;
+    }
+    // Keep narrow streets visible at overview scale on every map.
+    if(scale<1.f) for(const auto& r:m_RoadPaintSegments) {
+        const int u=width/2+int(std::lround((r.x-r.y-cx+cy)*scale));
+        const int v=height/2-int(std::lround((r.x+r.y-cx-cy)*scale));
+        if(u>=0 && v>=0 && u<width && v<height)
+            pixels[v*width+u]=r.bridgeDeck?0x94a397:0x5a7073;
     }
 }
 

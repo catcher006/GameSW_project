@@ -493,6 +493,138 @@ struct WorldTerrainTests {
             assert(world.CanWalk(float(x),float(y)+0.25f));
             assert(world.CanWalk(float(x),float(y)-0.25f));
         }
+        // A wide side street must stop flush with the opposite curb of
+        // the narrower through street, including the half-cell offset.
+        std::vector<unsigned char> axis(world.m_RoadClasses.size());
+        for(const auto& r:world.m_RoadCorridors) {
+            auto& w=axis[index(r.x,r.y)];
+            w=(std::max)(int(w),r.halfWidth);
+        }
+        if(seed==1) {
+            for(auto c:std::vector<std::pair<int,int>>{{-310,-193},{513,-95},{-546,-609},{-362,-609}}) {
+                const int at=index(c.first,c.second),stride=2*extent+1;
+                for(int d=-3;d<=2;++d) {
+                    if(bool(world.m_RoadClasses[at+d*stride])!=(d>=-2 && d<2)) {
+                        std::cerr<<"Unexpected straight width "<<c.first<<","<<c.second<<" offset "<<d<<std::endl;
+                        assert(false);
+                    }
+                }
+            }
+        }
+        // Follow actual painted lanes along both axes, including the
+        // far edge of each district. Junction gaps have no painted lanes.
+        for(int along:{1,2*extent+1}) {
+            std::vector<unsigned char> lanes(axis.size());
+            for(const auto& paint:world.m_RoadPaintSegments) {
+                if(paint.alongX!=(along==1) || paint.bridgeDeck) continue;
+                lanes[index(int(ceilf(paint.x)),int(ceilf(paint.y)))]=paint.lanes()*2;
+            }
+            for(const auto& road:world.m_RoadCorridors) {
+                const int start=index(road.x,road.y);
+                if(axis[start-along]) continue;
+                int previous=0,current=0;
+                for(int p=start;axis[p];p+=along) {
+                    if(!lanes[p] || lanes[p]==current) continue;
+                    assert(!(previous==4 && current==6 && lanes[p]==4));
+                    previous=current;
+                    current=lanes[p];
+                }
+            }
+        }
+        int checkedT=0,bends=0,orientations=0;
+        std::vector<unsigned> pixel;
+        for(const auto& r:world.m_RoadCorridors) {
+            const int at=index(r.x,r.y),stride=2*extent+1;
+            if(bool(axis[at-1])!=bool(axis[at+1]) &&
+               bool(axis[at-stride])!=bool(axis[at+stride])) {
+                int sx=axis[at+1]?1:-1,sy=axis[at+stride]?1:-1;
+                int h=axis[at+sx],v=axis[at+sy*stride],radius=(std::max)(h,v);
+                bool clear=h!=v;
+                for(int y=-radius-3;clear && y<=radius+3;++y)
+                    for(int x=-radius-3;x<=radius+3;++x) {
+                        int p=at+y*stride+x;
+                        // Bridge decks extend across water without centreline
+                        // stamps. Their landings are not two-arm bends.
+                        if(world.m_Terrain[p]==PrototypeWorld::Terrain::Bridge) clear=false;
+                        if(!x && !y) continue;
+                        if(axis[p]!=(!y && x*sx>0?h:!x && y*sy>0?v:0)) clear=false;
+                    }
+                if(clear) {
+                    ++bends;
+                    orientations|=1<<((sx>0)+2*(sy>0));
+                    for(int y=-radius;y<=radius;++y) for(int x=-radius;x<=radius;++x) {
+                        bool expected=x>=(sx<0?-radius:-v) && x<=(sx>0?radius:v-1) &&
+                            y>=(sy<0?-radius:-h) && y<=(sy>0?radius:h-1) &&
+                            (x>=-v && x<v || y>=-h && y<h);
+                        if(bool(world.m_RoadClasses[at+y*stride+x])!=expected) {
+                            std::cerr<<"Bend "<<r.x<<","<<r.y<<" arms "<<sx*h<<","<<sy*v
+                                     <<" offset "<<x<<","<<y<<" expected "<<expected<<std::endl;
+                            for(int j=5;j>=-5;--j) {
+                                for(int i=-5;i<=5;++i) {
+                                    int p=at+i+j*stride;
+                                    std::cerr<<(axis[p]?char('0'+axis[p]):world.m_RoadClasses[p]?'#':world.m_Terrain[p]==PrototypeWorld::Terrain::Road?'x':'.');
+                                }
+                                std::cerr<<std::endl;
+                            }
+                            assert(false);
+                        }
+                    }
+                }
+            }
+            for(int out:{-1,1,-stride,stride}) {
+                const int along=abs(out)==1?stride:1;
+                if(axis[at+out] || !axis[at-out] || !axis[at-along] ||
+                   axis[at-along]!=axis[at+along] || axis[at-out]<=axis[at-along]) continue;
+                // Exclude overlapping junctions where the apparent stem
+                // is actually another parallel through street.
+                const int radius=axis[at-out];
+                bool isolated=true;
+                for(int n=1;n<=radius+2;++n) {
+                    if(axis[at-n*out]!=radius || axis[at+n*out]) isolated=false;
+                    for(int sign:{-1,1}) {
+                        const int p=at+sign*n*along;
+                        if(axis[p]!=axis[at-along] || axis[p+out] || axis[p-out]) isolated=false;
+                    }
+                }
+                if(!isolated) continue;
+                const int first=axis[at-along]+(out<0);
+                for(int offset=-radius;offset<=radius;++offset) {
+                    const int base=at+offset*along;
+                    assert(world.m_RoadClasses[base]);
+                    for(int d=first;d<=radius;++d) {
+                        if(world.m_RoadClasses[base+d*out]) {
+                            std::cerr<<"T at "<<r.x<<","<<r.y<<" out "<<out<<" d "<<d<<" offset "<<offset<<std::endl;
+                            for(int y=8;y>=-8;--y) {
+                                for(int x=-9;x<=9;++x) {
+                                    int n=at+y*stride+x;
+                                    std::cerr<<(!x && !y?'@':axis[n]?char('0'+axis[n]):world.m_RoadClasses[n]?'#':'.');
+                                }
+                                std::cerr<<std::endl;
+                            }
+                        }
+                        assert(!world.m_RoadClasses[base+d*out]);
+                    }
+                }
+                ++checkedT;
+            }
+        }
+        std::cout<<"Unequal bends "<<bends<<" orientation mask "<<orientations<<std::endl;
+        assert(orientations==15);
+        assert(checkedT>0);
+        int reclaimed=0;
+        for(const auto& paint:world.m_RoadPaintSegments) {
+            if(paint.bridgeDeck || paint.bridgeApproach) continue;
+            world.DrawMapRaster(pixel,1,1,ceilf(paint.x),ceilf(paint.y),2.f);
+            assert(pixel[0]==0x5a7073 || pixel[0]==0x94a397);
+        }
+        for(int at:world.m_FormerRoadEdges) {
+            if(world.m_Terrain[at]!=Terrain::Road) continue;
+            world.DrawMapRaster(pixel,1,1,float(at%(2*extent+1)-extent),float(at/(2*extent+1)-extent),2.f);
+            assert(pixel[0]!=0x5a7073);
+            ++reclaimed;
+        }
+        assert(reclaimed>0);
+        std::cout<<"Flush T junctions "<<checkedT<<", reclaimed map cells "<<reclaimed<<std::endl;
         std::array<int,4> classes={{}};
         for(const auto& corridor:world.m_RoadCorridors) {
             assert(corridor.halfWidth>=1 && corridor.halfWidth<=3);
@@ -738,13 +870,13 @@ struct WorldTerrainTests {
         assert(!world.m_RoadPaintSegments.empty());
         int paintedCrossings=0,paintedDeckStations=0,paintedApproaches=0;
         for(const auto& paint:world.m_RoadPaintSegments) {
-            if(paint.halfWidth<1.5f || paint.halfWidth>5.5f) {
+            if(paint.halfWidth<1.f || paint.halfWidth>5.5f) {
                 std::cerr<<"Unexpected road section for seed "<<seed<<" at "<<paint.x<<','<<paint.y
                     <<" halfWidth="<<paint.halfWidth<<" alongX="<<paint.alongX
                     <<" junction="<<paint.nearJunction<<" crossing="<<paint.crossingDirection
                     <<" bridge="<<paint.bridgeDeck<<" approach="<<paint.bridgeApproach<<std::endl;
             }
-            assert(paint.halfWidth>=1.5f && paint.halfWidth<=5.5f);
+            assert(paint.halfWidth>=1.f && paint.halfWidth<=5.5f);
             if(paint.bridgeDeck || paint.bridgeApproach) {
                 const int axis=paint.alongX?0:1,cross=1-axis;
                 const float station=paint.alongX?paint.x:paint.y;

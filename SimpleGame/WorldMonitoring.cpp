@@ -182,6 +182,11 @@ PrototypeWorld::Monitor::Snapshot PrototypeWorld::Monitor::Capture(const Prototy
         initial->catalog=MonitoringBuildingCatalog(world.m_Layout);
         initial->terrain=world.m_Terrain;
         initial->roads=world.m_RoadClasses;
+        for(size_t at=0;at<initial->terrain.size();++at) {
+            auto& terrain=initial->terrain[at];
+            if((terrain==Terrain::Road || terrain==Terrain::Bridge) &&
+               (!initial->roads[at] || world.m_BridgeApproachPaving[at])) terrain=Terrain::Rubble;
+        }
         this->map=std::move(initial);
     }
     const auto timestamp=std::chrono::duration_cast<std::chrono::milliseconds>(

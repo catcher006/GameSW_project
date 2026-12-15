@@ -5018,7 +5018,9 @@ bool PrototypeWorld::FindBuildingFrontage(int x,int y,
         {
             const int px=x+direction[0]*step;
             const int py=y+direction[1]*step;
-            if(GetTerrain(px,py)!=Terrain::Road || m_RoadClasses[(py+kWorldExtent)*kWorldSide+px+kWorldExtent]==0) continue;
+            const int frontage=(py+kWorldExtent)*kWorldSide+px+kWorldExtent;
+            if(GetTerrain(px,py)!=Terrain::Road || (!m_RoadClasses[frontage] &&
+                !std::binary_search(m_FormerRoadEdges.begin(),m_FormerRoadEdges.end(),frontage))) continue;
             bool open=true;
             for(int path=1;path<step;++path)
             {
