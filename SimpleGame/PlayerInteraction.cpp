@@ -4,7 +4,7 @@
 void PrototypeWorld::ToggleSleep(int furnitureIndex)
 {
     if(IsIncapacitated()) return;
-    if(m_Sleeping) {m_Sleeping=false; m_WakeAt=0; SetDialogue("[수면] 잠에서 깼습니다.");return;}
+    if(m_Sleeping) {RestEndSound();m_Sleeping=false; m_WakeAt=0; SetDialogue("[수면] 잠에서 깼습니다.");return;}
     if(m_BagOpen || BackpackBusy()) return;
     if(m_Bleeding) {SetDialogue("[수면] 먼저 배낭의 의료 소모품으로 지혈하세요.");return;}
     if(m_Interior.model<0) {SetDialogue("[수면] 실내에 들어가서 잠을 청하세요.");return;}
@@ -33,6 +33,7 @@ void PrototypeWorld::ToggleSleep(int furnitureIndex)
     m_GestureEnd=0.f;
     m_PlayerVelocity={};
     m_SleepOnSofa=SupplyMesh::kind(decor[index].asset)==SupplyMesh::Sofa;
+    m_Sounds.emit(m_SleepOnSofa?GameSound::Cue::Sit:GameSound::Cue::Bedding);
     m_SleepStart=m_WorldSeconds;m_SleepStartFatigue=m_Fatigue;
     PlanSleep(0);
 }

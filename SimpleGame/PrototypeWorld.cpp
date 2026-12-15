@@ -468,7 +468,7 @@ void PrototypeWorld::Update(float deltaTime)
     }
     m_PlayerMoving=actualDistance>.0001f;
     if(oldSite!=HomeAddress(m_Interior) || oldFloor!=m_PlayerFloor) BeginCameraBlend();
-    if(hasMovementInput || m_PlayerMoving) {m_Sleeping=false;m_WakeAt=0.f;}
+    if(hasMovementInput || m_PlayerMoving) {if(m_Sleeping) RestEndSound();m_Sleeping=false;m_WakeAt=0.f;}
     if(!incapacitated) {
         const auto calendar=DayLighting::CalendarAt(m_WorldSeconds);
         const bool running=m_PlayerMoving && m_PlayerVelocity.Speed()>PlayerMotion::WalkSpeed+.1f;
@@ -491,7 +491,8 @@ void PrototypeWorld::Update(float deltaTime)
                     (guard.state==GuardState::Pursuit || guard.state==GuardState::Windup);
             });
             if(danger || hungry || (m_WakeAt>0.f?m_WorldSeconds>=m_WakeAt:m_Fatigue<=0.f && m_WoundRestRemaining<=0.f)) {
-                m_Sleeping=false;m_WakeAt=0.f;
+                if(danger) m_Sounds.emit(GameSound::Cue::Startle);
+                RestEndSound();m_Sleeping=false;m_WakeAt=0.f;
                 const int minutes=int((m_WorldSeconds-m_SleepStart)*60.f/DayLighting::SecondsPerHour+.5f);
                 SetDialogue(std::string(danger?"[기상] 가까이서 경보음이 들립니다. ":hungry?"[기상] 음식이나 물이 필요합니다. ":"[기상] ")+
                     std::to_string(minutes/60)+"시간 "+std::to_string(minutes%60)+"분 휴식 · 피로 "+
@@ -560,7 +561,17 @@ void PrototypeWorld::Update(float deltaTime)
     if(m_PlayerMoving && !handlingPose && int((m_PlayerGaitPhase+stride)*2)!=int(m_PlayerGaitPhase*2)) {
         const auto ground=GetTerrain(int(std::lround(m_PlayerX)),int(std::lround(m_PlayerY)));
         const bool soft=ground==Terrain::Forest || ground==Terrain::Field || ground==Terrain::Mountain;
-        m_Sounds.emit(m_Interior.model>=0?GameSound::Cue::Indoor:soft?GameSound::Cue::Soil:GameSound::Cue::Paved);
+        using C=GameSound::Cue;
+        const auto weather=CurrentWeather();
+        const bool run=m_PlayerPoseSpeed>PlayerMotion::WalkSpeed+PlayerMotion::StopSpeed;
+        const auto surface=m_Interior.model>=0?(m_PlayerFloor>0?C::UpperFloor:C::Indoor):
+            weather.snow>.12f?C::Snow:weather.wetness>.38f?C::WetStep:
+            ground==Terrain::Bridge?C::Grate:ground==Terrain::Rubble || ground==Terrain::Mountain?C::Gravel:
+            soft && weather.calendar.season==2?C::Leaves:soft?C::Soil:C::Paved;
+        m_Sounds.emit(surface);
+        if(run) m_Sounds.emit(C::Run);
+        if(m_Outfit>=0) m_Sounds.emit(C::Fabric);
+        if(BackpackEquipped()) m_Sounds.emit(C::Pack);
     }
     m_PlayerGaitPhase=PlayerMotion::WrappedPhase(m_PlayerGaitPhase+stride);
 	ResolvePlayerDeath();

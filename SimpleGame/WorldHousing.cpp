@@ -689,6 +689,6 @@ bool PrototypeWorld::TryFillWaterFromOutlet(int exact)
     m_Resources[ItemArt::Water]+=amount;
     SetDialogue("[급수전] 식수 "+std::to_string(amount)+"회분을 배낭에 넣었습니다.");
     m_FeedbackItem=ItemArt::Water;
-    m_Sounds.emit(GameSound::Cue::Drink);
+    m_Sounds.emit(GameSound::Cue::Refill);
     return true;
 }

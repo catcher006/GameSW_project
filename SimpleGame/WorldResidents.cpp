@@ -717,7 +717,7 @@ bool PrototypeWorld::TryResidentPumpDrink(int index)
     --m_WaterServings;
     npc.hydration=(std::min)(100.f,npc.hydration+kWaterRecovery);
     m_LastPumpVisitor=index;
-    if(NearWaterPoint()) m_Sounds.emit(GameSound::Cue::Drink);
+    if(NearWaterPoint()) m_Sounds.emit(GameSound::Cue::Splash);
     m_PumpFlowUntil=m_WorldSeconds+2.f;
     RecordMonitorEvent(npc.village,"resident_supply","주민이 복구된 급수대에서 식수를 마셨습니다.");
     return true;
