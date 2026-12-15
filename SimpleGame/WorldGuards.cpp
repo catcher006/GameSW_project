@@ -108,6 +108,19 @@ void PrototypeWorld::ResolveGuardArea(DistrictGuard& guard,float elapsed,bool in
     }
 }
 
+void PrototypeWorld::FireGuard(DistrictGuard& guard,float overshoot)
+{
+    guard.flash=DistrictGuard::FlashSeconds;
+    guard.state=GuardState::Recovering;
+    guard.timer=fmaxf(0.f,2.f-overshoot);
+    const auto p=guard.Position();
+    if(hypotf(p[0]-m_PlayerX,p[1]-m_PlayerY)<4.f)
+        m_Sounds.emit(guard.Attack()==GuardAttack::Laser?GameSound::Cue::Ray:
+            guard.Attack()==GuardAttack::Drop?GameSound::Cue::Fall:GameSound::Cue::Wave);
+    else if(guard.target>=0) SpatialSound(GameSound::Cue::Distant,p[0],p[1],13.f,m_Interior.model>=0?.31f:.84f);
+    ResolveGuardArea(guard,overshoot,true);
+}
+
 void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
 {
     guard.impactRemaining=fmaxf(0.f,guard.impactRemaining-dt);
@@ -146,15 +159,7 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         guard.timer-=dt;
         if(guard.timer>0.f) return;
         const float overshoot=-guard.timer;
-        guard.flash=DistrictGuard::FlashSeconds;
-        guard.state=GuardState::Recovering;
-        guard.timer=fmaxf(0.f,2.f-overshoot);
-        const auto p=guard.Position();
-        if(hypotf(p[0]-m_PlayerX,p[1]-m_PlayerY)<4.f)
-            m_Sounds.emit(guard.Attack()==GuardAttack::Laser?GameSound::Cue::Ray:
-                guard.Attack()==GuardAttack::Drop?GameSound::Cue::Fall:GameSound::Cue::Wave);
-        else if(guard.target>=0) SpatialSound(GameSound::Cue::Distant,p[0],p[1],13.f,m_Interior.model>=0?.31f:.84f);
-        ResolveGuardArea(guard,overshoot,true);
+        FireGuard(guard,overshoot);
         return;
     }
     if(guard.state==GuardState::Recovering && guard.timer>0.f) {
@@ -202,13 +207,13 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     const float homeDistance=hypotf(targetX-home[0],targetY-home[1]);
     const float dx=targetX-pos[0],dy=targetY-pos[1];
     guard.timer=fmaxf(0.f,guard.timer-dt);
-    if(guard.state==GuardState::Idle) {
-        guard.state=GuardState::Warning;
-        guard.timer=kGuardWarningSeconds;
-        if(hypotf(pos[0]-m_PlayerX,pos[1]-m_PlayerY)<4.5f)
+    if(guard.state==GuardState::Idle || guard.state==GuardState::Warning) {
+        const bool detected=guard.state==GuardState::Idle;
+        guard.state=GuardState::Pursuit;
+        guard.timer=0.f;
+        if(detected && hypotf(pos[0]-m_PlayerX,pos[1]-m_PlayerY)<4.5f)
             m_Sounds.emit(!guard.patrol?GameSound::Cue::Alert:guard.Surveyor()?GameSound::Cue::Locate:GameSound::Cue::Sweep);
-        if(selected==PlayerTarget) SetDialogue("[경비 로봇] 감지등이 켜지고 경고음이 울립니다.");
-        return;
+        if(detected && selected==PlayerTarget) SetDialogue("[경비 로봇] 감지됨");
     }
     if(guard.timer>0.f) return;
     const float reach=guard.Reach();
@@ -219,17 +224,8 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         return;
     }
     if(distance<=reach) {
-        guard.state=GuardState::Windup;
-        guard.timer=DistrictGuard::ChargeSeconds;
         guard.Lock(targetX,targetY);
-        if(hypotf(pos[0]-m_PlayerX,pos[1]-m_PlayerY)<4.5f)
-            m_Sounds.emit(!guard.patrol?GameSound::Cue::Prime:guard.Surveyor()?GameSound::Cue::Descend:GameSound::Cue::Focus);
-        if(selected==PlayerTarget) {
-
-            SetDialogue(guard.Attack()==GuardAttack::Laser?"순찰형 · 레이저 경로를 벗어나세요.":
-                guard.Attack()==GuardAttack::Drop?"탐사형 · 보라색 표식 밖으로 이동하세요.":
-                "경비형 · 전기 펄스 범위 밖으로 이동하세요.");
-        }
+        FireGuard(guard,dt);
         return;
     }
     guard.state=GuardState::Pursuit;

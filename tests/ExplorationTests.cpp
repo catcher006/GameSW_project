@@ -1484,10 +1484,8 @@ struct WorldExplorationTests
         const int remoteIndex=int(remote-w->m_Guards.begin());
         w->m_PlayerX=float(remote->home[0]); w->m_PlayerY=float(remote->home[1]);
         w->IndexGuardCandidates();
-        for(int n=0;n<30 && remote->state!=State::Windup;++n) w->UpdateSupplyGuard(*remote,.1f);
-        assert(remote->state==State::Windup && remote->target==PrototypeWorld::PlayerTarget);
-        w->BlockSupplyGuard();
-        assert(remote->state==State::Recovering);
+        w->UpdateSupplyGuard(*remote,.016f);
+        assert(remote->state==State::Recovering && remote->flash>0 && remote->target==PrototypeWorld::PlayerTarget);
 
         assert(!w->SelectCombat() || w->m_Weapons.hasGun);
         w->EndCombat();
@@ -1915,11 +1913,7 @@ struct WorldExplorationTests
         assert(guard.state==State::Recovering);
         world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,.01f);
-        assert(guard.target==PrototypeWorld::PlayerTarget && guard.state==State::Warning && guard.timer==1.5f);
-        world->IndexGuardCandidates();
-        world->UpdateSupplyGuard(guard,1.25f);assert(guard.state==State::Warning);
-        world->IndexGuardCandidates();
-        world->UpdateSupplyGuard(guard,.25f);assert(guard.state==State::Windup);
+        assert(guard.target==PrototypeWorld::PlayerTarget && guard.state!=State::Warning && guard.state!=State::Windup);
         // v17 predates StreetFronts and always reconstructs the expanded Rebuild layout.
         world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915,WorldContent::LayoutVersion::Rebuild,true);
         world->m_WorldSeconds=1550.f;
@@ -3462,16 +3456,14 @@ struct WorldExplorationTests
                     resident.rethinkAt=w.m_WorldSeconds+60.f;
                 }
                 w.SyncSceneActors();
-                auto waitForWindup=[&] {
-                    // A strike started before the bystanders left remains locked to that bystander.
-                    auto aiming=[&] {
-                        const auto& g=w.m_Guards.front();
-                        return g.state==State::Windup && g.target==PrototypeWorld::PlayerTarget;
-                    };
-                    for(int i=0;i<110 && !aiming();++i) w.Update(.1f);
-                    assert(aiming());
+                // A v58 save can still contain an already charged, blockable strike.
+                auto legacyWindup=[&] {
+                    auto& g=w.m_Guards.front();
+                    g.target=PrototypeWorld::PlayerTarget;
+                    g.Lock(w.m_PlayerX,w.m_PlayerY);
+                    g.state=State::Windup;g.timer=1.2f;g.flash=0;
                 };
-                waitForWindup();
+                legacyWindup();
                 // Walking through the guarded field can already cause bleeding.
                 // Treat it to isolate the subsequent block and strike.
                 if(w.m_Bleeding) {
@@ -3508,11 +3500,11 @@ struct WorldExplorationTests
                     // evasion has its own --resident-threat integration test.
                     resumed->SyncSceneActors();
                     resumed->IndexGuardCandidates();
-                    for(int tick=0;tick<100 && resumed->m_Guards.front().state!=State::Windup;++tick)
+                    for(int tick=0;tick<100 && resumed->m_Guards.front().flash<=0;++tick)
                         resumed->UpdateSupplyGuard(resumed->m_Guards.front(),.1f);
-                    assert(resumed->m_Guards.front().state==State::Windup && resumed->m_Guards.front().target==0);
+                    assert(resumed->m_Guards.front().flash>0 && resumed->m_Guards.front().target==0);
                     resumed->BlockSupplyGuard();
-                    assert(resumed->m_Guards.front().state==State::Windup);
+                    assert(resumed->m_Guards.front().flash>0);
                     for(int tick=0;tick<16;++tick) resumed->UpdateSupplyGuard(resumed->m_Guards.front(),.1f);
                     assert(npc.machineRecovery>0.f && resumed->m_Health==health);
                     assert(resumed->SaveGame(name));
@@ -3523,7 +3515,7 @@ struct WorldExplorationTests
                     for(int tick=0;tick<90 && loaded->m_Residents[0].machineRecovery>0.f;++tick) loaded->Update(.1f);
                     assert(loaded->m_Residents[0].machineRecovery==0.f);
                 }
-                waitForWindup();
+                legacyWindup();
                 for(int i=0;i<16;++i) w.Update(.1f);
                 assert(w.m_Bleeding && w.m_Health<=health-24 && w.m_Health>health-25 && w.m_Resources[5]==2);
                 const float healthAfterStrike=w.m_Health, timeAfterStrike=w.m_WorldSeconds;
@@ -3531,7 +3523,7 @@ struct WorldExplorationTests
                     const float bleedLoss=(w.m_WorldSeconds-timeAfterStrike)*PrototypeWorld::kBleedingPerSecond;
                     return std::abs(w.m_Health-(healthAfterStrike-bleedLoss))<.05f;
                 };
-                waitForWindup();
+                legacyWindup();
                 assert(w.m_Guards.front().target==PrototypeWorld::PlayerTarget);
                 // The return trail can lead straight toward the guard. Pick a clear
                 // sidestep away from its raised arm, then rejoin the trail.

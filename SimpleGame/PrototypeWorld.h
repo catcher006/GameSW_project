@@ -1232,6 +1232,7 @@ private:
     bool m_InCombat=false;
     bool m_Aiming=false;
 	void InterruptGuard(int index,float power);
+    void FireGuard(DistrictGuard& guard,float elapsed);
 	void WorldToScreen(float worldX, float worldY, float* screenX, float* screenY) const;
     void ActorWorldToScreen(float worldX,float worldY,float* screenX,float* screenY,bool player=false) const;
     float AlleyHeightOffsetAt(float worldX,float worldY) const;
