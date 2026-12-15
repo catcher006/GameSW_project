@@ -82,13 +82,7 @@ public:
     void OperatePoweredWorkshop();
     void DrillBedrock();
     GameSound::Mask TakeSoundEvents() { return m_Sounds.drain(); }
-    GameSound::Scene SoundScene() const {
-        const bool inside=m_Interior.model>=0;
-        const int city=inside?WorkshopCityAt(HomeAddress(m_Interior)):-1;
-        const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
-        return {DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather).lamps,inside,false,
-            weather.rain,city>=0 && m_CityWorkshops[city].stage>=WorkshopStage::Powered};
-    }
+    GameSound::Scene SoundScene() const;
     void ServiceWaterPump();
     std::array<std::wstring,3> PumpGuide() const;
     bool GuideOngoing() const {
@@ -1069,6 +1063,15 @@ private:
     PumpState m_PumpState=PumpState::Broken;
     int m_PumpReserve=8;
     GameSound::Events m_Sounds;
+    void UpdateSoundscape(float dt);
+    void SpatialSound(GameSound::Cue cue,float x,float y,float range,float strength=1.f);
+    void ItemSound(int item);
+    bool OpenFridge() const;
+    void RestEndSound();
+    float m_AudioClock=0,m_ThunderDelay=0,m_Lightning=0,m_StartPower=0;
+    int m_GridAudio=-1;
+    float m_AudioCrowd=0,m_AudioGrid=0,m_AudioDanger=0,m_AudioLamp=0;
+    std::array<GameSound::Drive,3> m_RobotAudio{};
     float m_PumpFlowUntil=0.f;
     int m_LastPumpVisitor=-1;
     bool TryResidentPumpDrink(int index);

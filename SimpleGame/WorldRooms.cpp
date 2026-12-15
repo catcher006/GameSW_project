@@ -1022,6 +1022,12 @@ bool PrototypeWorld::StorageAccessible() const
         SupplyMesh::isContainer(m_Decor[m_OpenBox.second].asset);
 }
 
+bool PrototypeWorld::OpenFridge() const
+{
+    return StorageOpen() && m_OpenBox.first>=0 && m_OpenBox.second>=0 &&
+        m_OpenBox.second<int(m_Decor.size()) && m_Decor[m_OpenBox.second].asset==SupplyMesh::Fridge;
+}
+
 void PrototypeWorld::OpenContainer(int index)
 {
     if(!CanReachFurniture(index,1.5f) || !RequireBackpack() || IsIncapacitated() || m_Sleeping || BackpackBusy()) return;

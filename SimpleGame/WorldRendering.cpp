@@ -430,7 +430,11 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     m_Renderer->BeginPicking(interactive?this:nullptr,HomeAddress(m_Interior),m_PlayerFloor,
         interactive && BackpackWithinReach());
     const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
-    const auto streetLight=DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather);
+    auto streetLight=DayLighting::WithWeather(DayLighting::WorldHour(m_WorldSeconds),weather);
+    if(m_Lightning>0.f) {
+        const float flash=m_Lightning*(m_Interior.model<0?1.f:.32f);
+        streetLight.ambient.x+=flash*.6f;streetLight.ambient.y+=flash*.8f;streetLight.ambient.z+=flash;
+    }
     m_Renderer->SetWorldLight(streetLight);
     const auto setupDone=profile?Clock::now():started;
     if(m_Renderer->HasPhotoAssets()) {

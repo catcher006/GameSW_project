@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "WorldSimulationInternal.h"
+#include "SupplyMesh.h"
+#include "WorldSound.inl"
 
 struct PrototypeWorld::BackgroundRequest {
     struct Source {
@@ -400,6 +402,7 @@ void PrototypeWorld::Update(float deltaTime)
 {
     if(m_WorldEnded) return;
     const float motionDt=(std::max)(0.f,(std::min)(deltaTime,.25f));
+    UpdateSoundscape(motionDt);
     AdvanceDoors(motionDt);
     UpdateTransit(motionDt);
     if(m_Bleeding) ApplyPlayerDamage(kBleedingPerSecond*motionDt);
