@@ -1985,6 +1985,43 @@ struct WorldExplorationTests {
         auto& g=w.m_Guards[index];
         // Capture the same world and camera through the complete hit sequence.
         const auto pos=g.Position();
+        if(preview && std::string(preview).find("guard-film")!=std::string::npos) {
+            using Attack=PrototypeWorld::GuardAttack;
+            using State=PrototypeWorld::GuardState;
+            g.disabled=false;g.health=100;
+            GameSound::Mixer mixer;
+            std::ofstream audio(std::string(preview)+".pcm",std::ios::binary);
+            std::int16_t samples[2*GameSound::Rate/30];
+            int frame=0;
+            for(auto kind:{Attack::Pulse,Attack::Laser,Attack::Drop}) {
+                const float gap=kind==Attack::Pulse?.68f:1.32f;
+                const auto it=std::find_if(w.m_Guards.begin(),w.m_Guards.end(),[&](const auto& bot){
+                    if(bot.Attack()!=kind) return false;
+                    auto p=bot.Position();
+                    for(int i=1;i<=12;++i) if(!w.CanWalk(p[0]-gap*i/12,p[1])) return false;
+                    return true;
+                });
+                assert(it!=w.m_Guards.end());
+                auto& bot=*it;
+                const auto p=bot.Position();
+                Position(w,p[0]-gap,p[1],w.ActiveChunkRadius());
+                r.SetViewZoom(6.f);
+                w.m_CameraX=p[0]-gap*.5f-.19f;w.m_CameraY=p[1]-.19f;
+                bot.state=State::Warning;bot.timer=.45f;bot.target=PrototypeWorld::PlayerTarget;
+                const float hp=w.m_Health;
+                w.TakeSoundEvents();
+                for(int n=0;n<87;++n,++frame) {
+                    w.m_WorldSeconds+=1.f/30;
+                    w.UpdateSupplyGuard(bot,1.f/30);
+                    w.Render(w.m_WorldSeconds);
+                    mixer.render(samples,GameSound::Rate/30,{},w.TakeSoundEvents(),.8f);
+                    audio.write(reinterpret_cast<const char*>(samples),sizeof(samples));
+                    assert(SaveFrameBitmap((std::string(preview)+std::to_string(frame)+".bmp").c_str(),ReadFramePixels()));
+                }
+                assert(bot.state==State::Recovering && fabsf(hp-w.m_Health-bot.Damage())<.001f);
+            }
+            return;
+        }
         if(preview && std::string(preview).find("combat-film")!=std::string::npos) {
             Position(w,pos[0]-1.18f,pos[1],w.ActiveChunkRadius());
             r.SetViewZoom(8.f);
