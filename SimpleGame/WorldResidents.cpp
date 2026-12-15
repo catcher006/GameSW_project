@@ -312,7 +312,9 @@ void PrototypeWorld::MeetNeighbor(int first,int second)
 bool PrototypeWorld::TryLocalExchange(int index)
 {
     auto& a=m_Residents[index];
-    a.nextEncounter=m_WorldSeconds+6.f+float(index%7);
+    // Passing neighbours only share a few seconds of walking distance.
+    const bool shopping=a.market>=0 && a.workDestination==a.market;
+    a.nextEncounter=m_WorldSeconds+(shopping?1.f:a.walking?2.f+float(index%3):6.f+float(index%7));
     const auto available=[&](int i) {
         const auto& p=m_Residents[i];
         return CanHost(p) && p.jobSite<0 && p.woundAge<=0.f && i!=m_ConversingResident &&
@@ -322,11 +324,12 @@ bool PrototypeWorld::TryLocalExchange(int index)
     if(!m_Dropped.empty() && TryClaimDrop(index)) return true;
     const auto offered=[&](const ResidentNpc& giver,const ResidentNpc& receiver,int giverIndex) {
         using namespace ItemArt;
-        if(!receiver.drinkingWater && !receiver.waterToCarry && receiver.hydration<75.f &&
+        if(!receiver.drinkingWater && !receiver.waterToCarry && (receiver.hydration<75.f || !receiver.homeWater) &&
            giver.drinkingWater>1 && giver.hydration>=35.f && !giver.waterToCarry) return int(Water);
         if(!receiver.meals && !receiver.belongings[Crop] && giver.hunger<ResidentNpc::MealHunger) {
-            if(giver.belongings[Crop]>1) return int(Crop);
-            if(giver.meals>1) return int(Ration);
+            // A cooked meal and a crop are both edible reserves.
+            if(giver.belongings[Crop]+giver.meals>1)
+                return giver.belongings[Crop]?int(Crop):int(Ration);
         }
         for(int item:{MedicalSupplies,Wood,ItemArt::Scrap,MachinePart}) {
             if(receiver.belongings[item] || receiver.homeSupplies[item] || giver.belongings[item]<2) continue;
@@ -373,10 +376,15 @@ bool PrototypeWorld::TryLocalExchange(int index)
         int give=offered(a,b,index),receive=offered(b,a,j);
         if(m_WorldSeconds>=DayLighting::SecondsPerDay*2.f && give!=receive) {
             const auto payment=[&](const ResidentNpc& p,const ResidentNpc& to,int item) {
-                if(item!=ItemArt::Water && p.drinkingWater>2 && !p.waterToCarry &&
-                   p.hydration>=50.f && to.drinkingWater<2) return int(ItemArt::Water);
-                if(item!=ItemArt::Crop && item!=ItemArt::Ration && p.belongings[ItemArt::Crop]>2 &&
-                   to.belongings[ItemArt::Crop]+to.meals<2) return int(ItemArt::Crop);
+                if(item!=ItemArt::Water && p.drinkingWater>=2 && !p.waterToCarry &&
+                   p.hydration>=50.f && to.drinkingWater==0 && !to.waterToCarry) return int(ItemArt::Water);
+                // Food workers normally carry two portions. Keep one and
+                // offer the spare only when the other person has fewer meals.
+                const int food=p.belongings[ItemArt::Crop]+p.meals;
+                const int needed=to.belongings[ItemArt::Crop]+to.meals;
+                if(item!=ItemArt::Crop && item!=ItemArt::Ration && food>=2 &&
+                   p.hunger<ResidentNpc::MealHunger && needed<2 && !to.pantry)
+                    return p.belongings[ItemArt::Crop]?int(ItemArt::Crop):int(ItemArt::Ration);
                 return -1;
             };
             if(give<0) give=payment(a,b,receive);

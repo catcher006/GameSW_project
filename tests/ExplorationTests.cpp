@@ -5454,6 +5454,14 @@ struct WorldExplorationTests
         assert(w.TryLocalExchange(i));
         assert(a.meals==1 && b.meals==1 && a.drinkingWater==1 && b.drinkingWater==1);
         assert(w.m_PeerMemories.at({i,j}).social.lastTrade==w.m_WorldSeconds);
+        // No spare meal, no deal. A crop plus one cooked meal leaves a reserve.
+        a.meals=0;a.drinkingWater=2;b.drinkingWater=0;
+        b.hydration=90.f;b.homeWater=0;
+        assert(!w.TryLocalExchange(i));
+        b.belongings[ItemArt::Crop]=1;
+        assert(w.TryLocalExchange(i));
+        assert(a.belongings[ItemArt::Crop]==1 && b.belongings[ItemArt::Crop]==0 &&
+               b.meals==1 && a.drinkingWater==1 && b.drinkingWater==1);
         const auto affinity=w.ResidentAffinity(i,j);
         w.MeetNeighbor(i,j);assert(w.ResidentAffinity(i,j)==affinity);
         assert(!W::HasPersonalBond(w.m_PeerMemories.at({i,j})));
