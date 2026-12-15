@@ -2046,10 +2046,10 @@ struct WorldExplorationTests {
                 Position(w,p[0]-gap,p[1],w.ActiveChunkRadius());
                 r.SetViewZoom(6.f);
                 w.m_CameraX=p[0]-gap*.5f-.19f;w.m_CameraY=p[1]-.19f;
-                bot.state=State::Warning;bot.timer=.45f;bot.target=PrototypeWorld::PlayerTarget;
+                bot.state=State::Idle;bot.timer=0;bot.target=PrototypeWorld::NoTarget;
                 const float hp=w.m_Health;
                 w.TakeSoundEvents();
-                for(int n=0;n<87;++n,++frame) {
+                for(int n=0;n<126;++n,++frame) {
                     w.m_WorldSeconds+=1.f/30;
                     w.UpdateSupplyGuard(bot,1.f/30);
                     w.Render(w.m_WorldSeconds);

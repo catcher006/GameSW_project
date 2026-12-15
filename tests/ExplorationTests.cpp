@@ -2320,6 +2320,50 @@ struct WorldExplorationTests
         std::cout<<"PASS: ground-floor links and cutaway visibility for "<<checked<<" models\n";
     }
 
+    static void CheckSoundscape()
+    {
+        using C=GameSound::Cue;
+        auto ptr=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        auto& w=*ptr;
+        w.StartAtHome();w.DismissDialogue();w.TakeSoundEvents();
+        assert(ApproachFurniture(w,SupplyMesh::Fridge) && w.OpenFridge());
+        assert(w.TakeSoundEvents()&GameSound::bit(C::Seal));
+        w.UpdateSoundscape(.2f);
+        assert(!w.SoundScene().cooling);
+        bool found=false;
+        for(auto& f:w.m_Facilities) if(f.type==TypeId(FacilityType::IntegratedPowerFacility)) {
+            found=true;f.powerRestored=true;
+        }
+        assert(found);
+        w.UpdateSoundscape(.2f);
+        assert(w.TakeSoundEvents()&GameSound::bit(C::BootUp));
+        w.DismissDialogue();
+        assert(w.TakeSoundEvents()&GameSound::bit(C::FridgeClose));
+        for(int i=0;i<10;++i) w.UpdateSoundscape(.2f);
+        assert(w.SoundScene().cooling && w.SoundScene().vent>0);
+        for(auto& f:w.m_Facilities) f.powerRestored=false;
+        w.UpdateSoundscape(.2f);
+        assert((w.TakeSoundEvents()&GameSound::bit(C::Blackout)) && !w.SoundScene().cooling && !w.SoundScene().vent);
+        w.m_Stamina=4;w.m_Bleeding=true;w.m_Satiety=2;
+        assert(w.SoundScene().distress>0 && w.SoundScene().exertion>.8f);
+        for(int i=0;i<60;++i) w.UpdateSoundscape(.2f);
+        const auto needs=w.TakeSoundEvents();
+        assert((needs&GameSound::bit(C::Groan)) && (needs&GameSound::bit(C::Hunger)));
+        w.ItemSound(ItemArt::Glass);w.ItemSound(ItemArt::Fiber);w.ItemSound(ItemArt::Scrap);w.ItemSound(ItemArt::Fuel);
+        const auto materials=w.TakeSoundEvents();
+        for(auto cue:{C::Glass,C::Cloth,C::Metal,C::Plastic}) assert(materials&GameSound::bit(cue));
+        w.SpatialSound(C::StepA,w.m_PlayerX-1,w.m_PlayerY,3.f);
+        w.SpatialSound(C::StepA,w.m_PlayerX+2,w.m_PlayerY,3.f);
+        assert(w.SoundScene().placement[int(C::StepA)].pan<0);
+        auto& n=w.m_Residents.front();
+        n.worldX=w.m_PlayerX;n.worldY=w.m_PlayerY;n.threatWait=0;n.machineRecovery=1;n.health=50;
+        w.TakeSoundEvents();
+        w.UpdateResidentThreat(n,-1,.1f);
+        assert(w.TakeSoundEvents()&GameSound::bit(C::Cry));
+        w.UpdateResidentThreat(n,-1,.1f);
+        assert(!(w.TakeSoundEvents()&GameSound::bit(C::Cry)));
+        std::cout<<"PASS: powered fridge, grid transitions, endurance, injury, hunger, materials, nearest footstep and single alarm"<<std::endl;
+    }
     static void CheckStorageDay()
     {
         using namespace ItemArt;
@@ -5484,11 +5528,13 @@ struct WorldExplorationTests
         };
         auto keepGuardsIdle=[&] {
             for(auto& guard:w->m_Guards) {
+                guard.locked=false;guard.flash=0.f;guard.struck.clear();
                 guard.state=GuardState::Recovering;
                 guard.timer=5.f;
                 guard.target=PrototypeWorld::PlayerTarget;
             }
         };
+        const auto originalGuard=w->m_Guards.front();
         auto threatenWorker=[&](float windup) {
             auto& guard=w->m_Guards.front();
             guard.home=entrance;
@@ -5520,6 +5566,14 @@ struct WorldExplorationTests
         const float interrupted=before.threatWait;
         const int guard=before.retreatGuard;
         assert(guard>=0);
+        // Save files regenerate guard anchors from the seed. Undo the fixture's
+        // relocation and translate its locked impact point with the guard.
+        auto& placed=w->m_Guards.front();
+        const auto oldOrigin=placed.Position();
+        placed.home=originalGuard.home;placed.approach=originalGuard.approach;
+        placed.patrol=originalGuard.patrol;
+        const auto origin=placed.Position();
+        placed.markX+=origin[0]-oldOrigin[0];placed.markY+=origin[1]-oldOrigin[1];
         const auto path=SaveFixturePath();
         assert(w->SaveGame(path));
         w=PrototypeWorld::LoadGame(path,nullptr,1280,720);
@@ -5565,12 +5619,15 @@ struct WorldExplorationTests
         assert(npc.machineRecovery>0.f && npc.threatWait>0.f && shop.stage==Stage::Powered);
         assert(npc.belongings[ItemArt::Scrap]==1 && npc.belongings[ItemArt::MachinePart]==1);
 
+        // This encounter now inflicts a persistent wound. Let the resident
+        // use real first aid before checking the return to powered work.
+        npc.belongings[ItemArt::MedicalSupplies]=1;
         shop.stage=Stage::ShaftReady;
         for(int i=0;i<44;++i) {
             keepGuardsIdle();
             w->Update(.25f);
         }
-        assert(npc.machineRecovery==0.f && npc.threatWait==0.f && shop.stage==Stage::ShaftReady);
+        assert(npc.woundAge==0.f && npc.machineRecovery==0.f && npc.threatWait==0.f && shop.stage==Stage::ShaftReady);
         assert(npc.belongings[ItemArt::Scrap]==1 && npc.belongings[ItemArt::MachinePart]==1);
         placeWorker();
         shop.stage=Stage::Powered;
@@ -6980,6 +7037,9 @@ int main(int argc,char** argv) {
     if(argc>=3 && std::strcmp(argv[1],"--first-pump")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckFirstPump(std::stoul(argv[i]));
         return 0;
+    }
+    if(argc==2 && std::strcmp(argv[1],"--soundscape")==0) {
+        WorldExplorationTests::CheckSoundscape();return 0;
     }
     if(argc==2 && std::strcmp(argv[1],"--doors")==0) {
         auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);

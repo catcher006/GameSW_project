@@ -496,6 +496,7 @@ void PrototypeWorld::RangedAttack()
     CancelAim();
     if(m_Interior.model>=0 || Riding() || IsIncapacitated() || m_Sleeping || BackpackBusy()) return;
     if(!m_Weapons.CanFire()) {
+        if(m_Weapons.hasGun && !m_Weapons.reloading) m_Sounds.emit(GameSound::Cue::Empty);
         SetDialogue(m_Weapons.hasGun?"탄약이 부족하거나 장전 중입니다.":"권총이 필요합니다.");return;
     }
     if(m_WorldSeconds-m_Attack.start<.25f) return;
@@ -503,6 +504,7 @@ void PrototypeWorld::RangedAttack()
     --m_Weapons.ammo;
     m_Sounds.emit(GameSound::Cue::Pulse);
     if(m_Attack.guard>=0) m_Sounds.emit(GameSound::Cue::Impact);
+    else if(m_Attack.blocked) m_Sounds.emit(GameSound::Cue::Ricochet);
     Gesture(2);
     if(m_Attack.guard>=0) InterruptGuard(m_Attack.guard,22.f);
 }
@@ -559,6 +561,7 @@ void PrototypeWorld::InterruptGuard(int index,float power)
     guard.health=fmaxf(0.f,guard.health-power);
     guard.impactRemaining=.22f;
     if(guard.health<=0.f) {
+        m_Sounds.emit(GameSound::Cue::Breakup);
         guard.disabled=true;guard.collapseRemaining=1.25f;
         guard.target=NoTarget;guard.state=GuardState::Idle;guard.timer=0.f;
         SetDialogue("[경비 기계] 가동 정지 · 전투 해제 후 가까이에서 잔해를 클릭하세요.");
@@ -606,6 +609,6 @@ void PrototypeWorld::SalvageGuard(int index)
     auto& g=m_Guards[index];
     ++m_Resources[ItemArt::Scrap];++m_Resources[ItemArt::MachinePart];
     g.salvaged=true;m_FeedbackItem=ItemArt::MachinePart;
-    m_Sounds.emit(GameSound::Cue::Pickup);
+    m_Sounds.emit(GameSound::Cue::Salvage);
     SetDialogue("[잔해] 고철 1개와 기계 부품 1개를 회수했습니다.");
 }

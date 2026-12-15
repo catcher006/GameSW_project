@@ -905,7 +905,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         float(m_WorldSeconds)+entry.index*1.71f,guard.treadPhase,
                         charging?1.f-guard.timer/DistrictGuard::ChargeSeconds:0.f,
                         guard.state==GuardState::Recovering?GuardMesh::unit((guard.timer-1.55f)/.45f):0.f,
-                        guard.impactRemaining/.22f,collapse,guard.facingRight,alert,guard.salvaged,turn,guard.patrol,guard.Surveyor()
+                        guard.impactRemaining/.22f,collapse,guard.facingRight,alert,guard.salvaged,turn,guard.patrol,guard.Surveyor(),
+                        guard.state==GuardState::Warning?GuardMesh::unit(1-guard.timer/kGuardWarningSeconds):0.f,
+                        guard.flash/DistrictGuard::FlashSeconds
                     });
                     unsigned pick=0;
                     if(guard.disabled && guard.collapseRemaining<=0.f && !guard.salvaged)

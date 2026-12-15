@@ -20,7 +20,7 @@ void PrototypeWorld::ApplyPlayerDamage(float amount)
 {
     if(IsIncapacitated()) return;
     if(amount>0) {
-        m_Sounds.emit(GameSound::Cue::Hurt);
+        if(amount>=1.f && !m_Bleeding) m_Sounds.emit(GameSound::Cue::Hurt);
         m_Stress=fminf(100.f,m_Stress+amount*.6f);
         if(amount>=1.f) CancelCrafting();
     }

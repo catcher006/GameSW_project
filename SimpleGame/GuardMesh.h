@@ -13,6 +13,7 @@ struct Motion {
     bool right, alert, salvaged;
     float turn=0.f;
     bool patrol=false,survey=false;
+    float detect=0.f,discharge=0.f;
 };
 inline float unit(float x) { return (std::min)(1.f,(std::max)(0.f,x)); }
 inline float ease(float x) { x=unit(x);return x*x*(3.f-2.f*x); }
@@ -38,13 +39,20 @@ inline Pose animate(const Motion& m) {
             x=shake; y=.13f*hit; z=heave-.28f*drop-.065f*hit;
             yaw+=.14f*hit*sinf(m.seconds*35.f);
             py=0.f;pz=.48f;
-            pitch=-.29f*hit-.12f*lift+.22f*drop;
+            const float lock=std::sin(m.detect*3.141593f);
+            const float recoil=std::sin(m.discharge*3.141593f);
+            pitch=-.29f*hit-(m.survey?.24f:.12f)*lift+.22f*drop+.16f*recoil;
+            z+=.055f*lock+(m.survey?.11f:-.078f)*recoil;
+            if(m.patrol) yaw+=.15f*hit*(m.right?1.f:-1.f);
             if(j==Scanner || j==Lenses || j==Beacon) {
                 yaw+=(m.alert?0.f:.28f*std::sin(m.seconds*1.73f))*(1.f-drop)+.9f*drop;
                 // The scanner tears free and bounces ahead of the chassis.
                 const float fall=ease((m.collapse-.08f)/.83f);
                 y=.15f*hit-.99f*fall;
                 z+=.28f*std::sin(fall*3.141593f)-.59f*fall;
+                yaw+=lock*(m.survey?.88f:m.patrol?.47f:.27f)*cosf(m.detect*10.f);
+                z+=lock*(m.survey?.21f:.09f);
+                pitch+=.17f*lock*sinf(m.detect*7.f);
                 pz=1.2f;
                 pitch+=.31f*drop;
             }
@@ -52,6 +60,8 @@ inline Pose animate(const Motion& m) {
                 pz=.87f;
                 const float active=lift+.45f*(1.f-follow);
                 z+=(m.survey?.32f:m.patrol?.06f:.15f)*active;
+                z+=.07f*lock+.046f*lift*sinf(m.seconds*(m.survey?15.f:26.f));
+                yaw+=m.survey?lift*2.9f:0.f;
                 pitch+=m.survey?-.36f*active:m.patrol?.10f*active:0.f;
                 yaw+=m.patrol?0.f:active*3.14159f;
                 red+=.45f*active;green+=.7f*active;blue+=active;
