@@ -1485,6 +1485,9 @@ struct WorldExplorationTests
         w->m_PlayerX=float(remote->home[0]); w->m_PlayerY=float(remote->home[1]);
         w->IndexGuardCandidates();
         w->UpdateSupplyGuard(*remote,.016f);
+        assert(remote->state==State::Warning && remote->timer==.5f);
+        w->UpdateSupplyGuard(*remote,.25f);
+        w->UpdateSupplyGuard(*remote,.25f);
         assert(remote->state==State::Recovering && remote->flash>0 && remote->target==PrototypeWorld::PlayerTarget);
 
         assert(!w->SelectCombat() || w->m_Weapons.hasGun);
@@ -1913,7 +1916,7 @@ struct WorldExplorationTests
         assert(guard.state==State::Recovering);
         world->IndexGuardCandidates();
         world->UpdateSupplyGuard(guard,.01f);
-        assert(guard.target==PrototypeWorld::PlayerTarget && guard.state!=State::Warning && guard.state!=State::Windup);
+        assert(guard.target==PrototypeWorld::PlayerTarget && guard.state==State::Warning && guard.timer==.5f);
         // v17 predates StreetFronts and always reconstructs the expanded Rebuild layout.
         world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915,WorldContent::LayoutVersion::Rebuild,true);
         world->m_WorldSeconds=1550.f;
@@ -5959,8 +5962,12 @@ struct WorldExplorationTests
         g.disabled=false;g.health=100;g.state=W::GuardState::Idle;
         w.m_PlayerX=p[0];w.m_PlayerY=p[1];w.IndexGuardCandidates();
         w.UpdateSupplyGuard(g,.016f);
+        assert(g.state==W::GuardState::Warning && g.timer==.5f && g.flash==0.f);
+        for(int tick=0;tick<49;++tick) w.UpdateSupplyGuard(g,.01f);
+        assert(g.state==W::GuardState::Warning && g.flash==0.f);
+        w.UpdateSupplyGuard(g,.01f);
         assert(g.state==W::GuardState::Recovering && g.flash>0 && g.target==W::PlayerTarget);
-        std::cout<<"PASS: shared gear, reload save, resident defense, remains and instant detection"<<std::endl;
+        std::cout<<"PASS: shared gear, reload save, resident defense, remains and 0.5s detection delay"<<std::endl;
     }
 
     static void CheckRenewal()

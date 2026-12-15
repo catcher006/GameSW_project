@@ -194,7 +194,6 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
         guard.timer=0.f;
         if(guard.patrol) {
             // Survey units pause to scan at regular intervals while idle.
-            // Their route, warning time and encounter reach remain unchanged.
             const bool scan=guard.Surveyor() && std::fmod(m_WorldSeconds+float(std::abs(guard.home[0])%8),8.f)<1.25f;
             const float stride=scan?0.f:guard.Surveyor()?.166f:.14f;
             guard.offset=(std::max)(0.f,(std::min)(1.f,guard.offset+(guard.outbound?1.f:-1.f)*dt*stride));
@@ -207,15 +206,16 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     const float homeDistance=hypotf(targetX-home[0],targetY-home[1]);
     const float dx=targetX-pos[0],dy=targetY-pos[1];
     guard.timer=fmaxf(0.f,guard.timer-dt);
-    if(guard.state==GuardState::Idle || guard.state==GuardState::Warning) {
-        const bool detected=guard.state==GuardState::Idle;
-        guard.state=GuardState::Pursuit;
-        guard.timer=0.f;
-        if(detected && hypotf(pos[0]-m_PlayerX,pos[1]-m_PlayerY)<4.5f)
+    if(guard.state==GuardState::Idle) {
+        guard.state=GuardState::Warning;
+        guard.timer=.5f;
+        if(hypotf(pos[0]-m_PlayerX,pos[1]-m_PlayerY)<4.5f)
             m_Sounds.emit(!guard.patrol?GameSound::Cue::Alert:guard.Surveyor()?GameSound::Cue::Locate:GameSound::Cue::Sweep);
-        if(detected && selected==PlayerTarget) SetDialogue("[경비 로봇] 감지됨");
+        if(selected==PlayerTarget) SetDialogue("[경비 로봇] 감지됨");
+        return;
     }
-    if(guard.timer>0.f) return;
+    if(guard.state==GuardState::Warning) guard.timer=fminf(guard.timer,.5f);
+    if(guard.timer>1.e-6f) return;
     const float reach=guard.Reach();
     const float distance=hypotf(dx,dy);
     if(!guard.patrol && homeDistance>kGuardPursuitLimit) {
