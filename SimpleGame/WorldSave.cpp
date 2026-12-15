@@ -235,6 +235,10 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
         // Optional tail keeps older v58 saves readable.
         for(int i=0;i<int(m_Guards.size());++i) {
             auto& g=m_Guards[i];
+            if(g.disabled && g.respawnAt>=0.f) {
+                payload<<"\nRESPAWN ";
+                archive(i,g.respawnAt);
+            }
             if(!g.locked || g.disabled || (g.state!=GuardState::Windup && g.flash<=0)) continue;
             payload<<"\nAREA ";
             size_t count=g.struck.size();

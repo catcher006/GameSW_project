@@ -562,6 +562,7 @@ void PrototypeWorld::InterruptGuard(int index,float power)
     guard.impactRemaining=.22f;
     if(guard.health<=0.f) {
         m_Sounds.emit(GameSound::Cue::Breakup);
+        guard.respawnAt=m_WorldSeconds+DayLighting::SecondsPerDay*.5f;
         guard.disabled=true;guard.collapseRemaining=1.25f;
         guard.target=NoTarget;guard.state=GuardState::Idle;guard.timer=0.f;
         SetDialogue("[경비 기계] 가동 정지 · 전투 해제 후 가까이에서 잔해를 클릭하세요.");

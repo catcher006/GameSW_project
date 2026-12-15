@@ -1053,10 +1053,12 @@ private:
         float treadPhase=0.f;
         float health=100.f, collapseRemaining=0.f, impactRemaining=0.f;
         bool disabled=false, salvaged=false;
+        float respawnAt=-1.f;
         ActorId actor=0;
         std::array<float,2> Position() const;
     };
     std::vector<DistrictGuard> m_Guards;
+    size_t m_OriginalGuardCount=0;
     std::vector<int> m_ResidentThreats;
     void SelectResidentThreat(size_t guardIndex);
     bool UpdateResidentThreat(ResidentNpc& npc,int guardIndex,float dt);

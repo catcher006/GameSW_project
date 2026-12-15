@@ -113,6 +113,24 @@ void PrototypeWorld::UpdateSupplyGuard(DistrictGuard& guard,float dt)
     guard.impactRemaining=fmaxf(0.f,guard.impactRemaining-dt);
     if(guard.disabled) {
         guard.collapseRemaining=fmaxf(0.f,guard.collapseRemaining-dt);
+        if(guard.respawnAt<0.f) guard.respawnAt=m_WorldSeconds+DayLighting::SecondsPerDay*.5f;
+        if(m_WorldSeconds<guard.respawnAt || guard.collapseRemaining>0.f) return;
+        const auto wreck=guard.Position();
+        const auto nearby=[&](float x,float y) {
+            return hypotf(x-guard.home[0],y-guard.home[1])<6.f || hypotf(x-wreck[0],y-wreck[1])<6.f;
+        };
+        if(nearby(m_PlayerX,m_PlayerY)) return;
+        for(const auto& n:m_Residents)
+            if(n.IsAutonomous() && hypotf(n.worldX-guard.home[0],n.worldY-guard.home[1])<3.f) return;
+        DistrictGuard replacement;
+        replacement.actor=guard.actor;
+        replacement.home=guard.home;
+        replacement.approach=guard.approach;
+        replacement.district=guard.district;
+        replacement.patrol=guard.patrol;
+        guard=std::move(replacement);
+        if(auto* actor=m_SceneGraph.FindActor(guard.actor)) actor->SetEnabled(true);
+        m_MapDirty=true;
         return;
     }
     if(guard.flash>0.f) ResolveGuardArea(guard,dt,false);

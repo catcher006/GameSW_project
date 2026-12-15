@@ -39,7 +39,7 @@ private:
     std::ostream* out=nullptr;
 };
 
-constexpr int kCurrentSaveVersion = 58;
+constexpr int kCurrentSaveVersion = 59;
 constexpr int kMaxSaveBytes=16*1024*1024;
 constexpr int kMaxStoredCount=1000000;
 

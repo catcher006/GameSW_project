@@ -20,6 +20,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(format>=18 && !(input>>expanded)) return {};
     auto world=std::make_unique<PrototypeWorld>(renderer,width,height,seed,static_cast<WorldContent::LayoutVersion>(layout),expanded);
     ProgressArchive archive(input);
+    std::vector<DistrictGuard> additional;
     if(!world->ArchiveProgress(archive)) return {};
     if(format>=2) {
         archive(world->m_WaterInspected,world->m_WaterServings);
@@ -179,7 +180,14 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             shop.stage=static_cast<WorkshopStage>(stage);
             shop.worker=worker;
         }
-        if(!archive.expect(world->m_Guards.size())) return {};
+        size_t savedCount=0;archive(savedCount);
+        if(!archive.good()) return {};
+        if(savedCount!=world->m_Guards.size()) {
+            if(format>=59 || !expanded || !savedCount || savedCount!=world->m_OriginalGuardCount ||
+               savedCount>world->m_Guards.size()) return {};
+            additional.assign(world->m_Guards.begin()+savedCount,world->m_Guards.end());
+            world->m_Guards.resize(savedCount);
+        }
         for(auto& guard:world->m_Guards) {
             int district=-1,state=-1;
             archive(district,state,guard.timer,guard.offset,guard.target);
@@ -572,10 +580,16 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     while(!(input>>std::ws).eof()) {
         std::string tag;
         int index=-1;
-        if(format<58 || !(input>>tag>>index) || tag!="AREA" || index<=previousGuard ||
+        if(format<58 || !(input>>tag>>index) || index<=previousGuard ||
            index>=int(world->m_Guards.size())) return {};
         previousGuard=index;
         auto& g=world->m_Guards[index];
+        if(format>=59 && tag=="RESPAWN") {
+            if(!g.disabled || !(input>>g.respawnAt) || !(g.respawnAt>=0.f &&
+               g.respawnAt<=world->m_WorldSeconds+DayLighting::SecondsPerDay)) return {};
+            continue;
+        }
+        if(tag!="AREA") return {};
         size_t count=0;
         archive(g.markX,g.markY,g.flash,count);
         const auto p=g.Position();
@@ -590,6 +604,7 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
             g.struck.push_back(id);
         }
     }
+    world->m_Guards.insert(world->m_Guards.end(),additional.begin(),additional.end());
     if(!expanded) {
         world->ExpandDistrictPopulation();
         world->InitializeResidentFood(world->m_OriginalResidents);

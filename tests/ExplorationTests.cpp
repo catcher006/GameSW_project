@@ -307,7 +307,7 @@ struct WorldExplorationTests
             }
             for(int load=0;load<2;++load) {
                 auto previous=PrototypeWorld::LoadGame(path,nullptr,1280,720);
-                assert(previous && previous->m_Layout==layout && previous->m_Residents.size()>previous->m_OriginalResidents && previous->m_Guards.size()==87);
+                assert(previous && previous->m_Layout==layout && previous->m_Residents.size()>previous->m_OriginalResidents && previous->m_Guards.size()>87);
                 for(int city=0;city<10;++city) {
                     const auto& shop=previous->m_CityWorkshops[city];
                     assert(shop.heard==(city==previous->m_StartCity));
@@ -1474,7 +1474,7 @@ struct WorldExplorationTests
             assert(w->MonitoringDistrictAt(point[0],point[1])==guard.district && w->CanWalk(point[0],point[1]));
             assert(w->m_SceneGraph.FindActor(guard.actor)->GetType()==ActorType::MachineEnemy);
         }
-        for(int count:guards) assert(count==3);
+        for(int count:guards) assert(count>=4 && count<=5);
         assert(w->m_Residents.size()>=w->m_OriginalResidents*3);
         std::cout<<"Population seed "<<seed<<": "<<w->m_Residents.size()<<" residents, "<<w->m_Guards.size()<<" guards"<<std::endl;
         const auto remote=std::find_if(w->m_Guards.begin(),w->m_Guards.end(),[&](const auto& guard) {
@@ -1607,7 +1607,7 @@ struct WorldExplorationTests
             assert(shop.stage==Stage::DrillCollected && w->HasDrill());
         }
         DeleteFileW(path);
-        std::cout<<"PASS: 87 district guards, remote block and restore, 10 local workshops taught, powered and drills collected, seed "<<seed<<std::endl;
+        std::cout<<"PASS: expanded district guards, remote block and restore, 10 local workshops taught, powered and drills collected, seed "<<seed<<std::endl;
     }
 
     static void CheckFarmingAndTrade()
@@ -4541,7 +4541,7 @@ struct WorldExplorationTests
         std::string header;
         std::getline(saved,header);
         saved.close();
-        assert(header.find("REASCEND-58 ")==0);
+        assert(header.find("REASCEND-59 ")==0);
         auto loaded=PrototypeWorld::LoadGame(path,nullptr,1280,720);
         assert(loaded);
         assert(loaded->m_Monitor.RecentChanges(town,48)==chronicle);
@@ -7047,7 +7047,7 @@ struct WorldExplorationTests
         assert(monitor.find("\"hostileTo\":[\"player\"]")!=std::string::npos);
         assert(monitor.find("\"type\":\"knowledge_shared\"")!=std::string::npos);
         std::ofstream("Debug/monitoring-test.json",std::ios::binary) << monitor;
-        assert(w.GetMonitoringJson().find("\"monsters\":87")!=std::string::npos);
+        assert(w.GetMonitoringJson().find("\"monsters\":"+std::to_string(w.m_Guards.size()))!=std::string::npos);
         for(int i=0;i<105;++i) w.RecordMonitorEvent(0,"test","bounded history");
         const auto jsonHistory=w.GetMonitoringJson();
         const std::string eventType="\"type\":\"test\",\"message\":\"bounded history\"";

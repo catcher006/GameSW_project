@@ -256,14 +256,14 @@ void PrototypeWorld::ExpandDistrictPopulation()
         if(npc.field>=0) ++growers[npc.field];
     }
     auto addPatrol=[&](int district,const WalkTile& a,const WalkTile& b) {
-        if(patrols[district]>=2 || MonitoringDistrictAt(float(a[0]),float(a[1]))!=district ||
+        if(patrols[district]>=4 || MonitoringDistrictAt(float(a[0]),float(a[1]))!=district ||
            MonitoringDistrictAt(float(b[0]),float(b[1]))!=district) return;
         for(const auto& g:m_Guards)
             if(std::hypot(float(g.home[0]-a[0]),float(g.home[1]-a[1]))<7.f) return;
         if(std::hypot(float(a[0]-m_StartX),float(a[1]-m_StartY))<6.f) return;
         DistrictGuard g;
         g.district=district; g.home=a; g.approach=b; g.patrol=true;
-        g.offset=.25f*(1+patrols[district]);
+        g.offset=.25f*((1+patrols[district])%4);
         m_Guards.push_back(g);
         ++patrols[district];
     };
@@ -317,20 +317,24 @@ void PrototypeWorld::ExpandDistrictPopulation()
         }
     }
     // Where a commute turns too often, use a separate connected district road.
-    for(int d=0;d<29;++d) {
-        if(patrols[d]>=2) continue;
-        const int city=MonitoringCityForDistrict(d);
-        int cx,cy; WorldContent::DistrictCenter(city,d-m_Cities[city].firstDistrict,cx,cy,m_Layout);
-        for(int r=0;r<=2*m_Cities[city].radius && patrols[d]<2;++r) {
-            for(int y=-r;y<=r && patrols[d]<2;++y) for(int x=-r;x<=r && patrols[d]<2;++x) {
-                if((std::max)(abs(x),abs(y))!=r) continue;
-                WalkTile a={{cx+x,cy+y}};
-                if(abs(a[0])>=kExtent-3 || abs(a[1])>=kExtent-3 || !m_RoadClasses[(a[1]+kExtent)*kSide+a[0]+kExtent]) continue;
-                for(const auto step:{WalkTile{{1,0}},WalkTile{{0,1}}}) {
-                    WalkTile b={{a[0]+step[0]*3,a[1]+step[1]*3}};
-                    bool clear=true;
-                    for(int t=0;t<=30 && clear;++t) clear=CanWalk(a[0]+t*.1f*step[0],a[1]+t*.1f*step[1]);
-                    if(clear) addPatrol(d,a,b);
+    // Complete the original routes first so existing save indices remain stable.
+    for(int quota:{2,4}) {
+        if(quota==4) m_OriginalGuardCount=m_Guards.size();
+        for(int d=0;d<29;++d) {
+            if(patrols[d]>=quota) continue;
+            const int city=MonitoringCityForDistrict(d);
+            int cx,cy; WorldContent::DistrictCenter(city,d-m_Cities[city].firstDistrict,cx,cy,m_Layout);
+            for(int r=0;r<=2*m_Cities[city].radius && patrols[d]<quota;++r) {
+                for(int y=-r;y<=r && patrols[d]<quota;++y) for(int x=-r;x<=r && patrols[d]<quota;++x) {
+                    if((std::max)(abs(x),abs(y))!=r) continue;
+                    WalkTile a={{cx+x,cy+y}};
+                    if(abs(a[0])>=kExtent-3 || abs(a[1])>=kExtent-3 || !m_RoadClasses[(a[1]+kExtent)*kSide+a[0]+kExtent]) continue;
+                    for(const auto step:{WalkTile{{1,0}},WalkTile{{0,1}}}) {
+                        WalkTile b={{a[0]+step[0]*3,a[1]+step[1]*3}};
+                        bool clear=true;
+                        for(int t=0;t<=30 && clear;++t) clear=CanWalk(a[0]+t*.1f*step[0],a[1]+t*.1f*step[1]);
+                        if(clear && patrols[d]<quota) addPatrol(d,a,b);
+                    }
                 }
             }
         }
