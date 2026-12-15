@@ -204,6 +204,7 @@
     <ClInclude Include="FrameProfile.h" />
     <ClInclude Include="HudArtwork.h" />
     <ClInclude Include="PrototypeWorld.h" />
+    <ClInclude Include="RendererInternal.h" />
     <ClInclude Include="WorldSimulationInternal.h" />
     <ClInclude Include="WorldExplorationInternal.h" />
     <ClInclude Include="ItemArt.h" />
@@ -251,6 +252,12 @@
     <ClCompile Include="TrafficRouting.cpp" />
     <ClCompile Include="PublicTransit.cpp" />
     <ClCompile Include="Renderer.cpp" />
+    <ClCompile Include="RendererPicking.cpp" />
+    <ClCompile Include="RendererMeshes.cpp" />
+    <ClCompile Include="RendererPrimitives.cpp" />
+    <ClCompile Include="RendererShaders.cpp" />
+    <ClCompile Include="RendererSprites.cpp" />
+    <ClCompile Include="RendererPlayer.cpp" />
     <ClCompile Include="PlayerModelRenderer.cpp" />
     <ClCompile Include="BackgroundRenderer.cpp" />
     <ClCompile Include="SimpleGame.cpp" />
