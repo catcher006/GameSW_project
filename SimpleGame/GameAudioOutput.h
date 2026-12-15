@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <mmsystem.h>
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <system_error>
 #include <iostream>
@@ -13,9 +14,12 @@ namespace GameSound {
 // a window callback. A missing device leaves the game fully playable.
 class Output {
     static constexpr int Frames=720;
-    std::atomic<Mask> pending{0};
-    std::atomic<int> night{0},volume{70},rain{0};
-    std::atomic<bool> inside{false},workshop{false},title{true},focused{false},stopping{false};
+    // Only exchange the frame snapshot under lock. Device waits and synthesis stay outside.
+    std::mutex snapshot;
+    Scene current{};
+    Mask pending{};
+    std::atomic<int> volume{70};
+    std::atomic<bool> focused{false},stopping{false};
     HANDLE wake=nullptr;
     std::thread worker;
     void play() {
@@ -42,9 +46,13 @@ class Output {
                 continue;
             }
             const float level=focused.load()?volume.load()*.01f:0.f;
-            const Mask events=pending.exchange(0);
-            mixer.render(b.pcm,Frames,{night.load()*.001f,inside.load(),title.load(),
-                rain.load()*.001f,workshop.load()},level?events:0,level);
+            Scene scene;
+            Mask events;
+            {
+                std::lock_guard<std::mutex> guard(snapshot);
+                scene=current;events=pending;pending=0;
+            }
+            mixer.render(b.pcm,Frames,scene,level?events:0,level);
             ok=waveOutWrite(device,&b.header,sizeof(WAVEHDR))==MMSYSERR_NOERROR;
             next=(next+1)%int(buffers.size());
         }
@@ -54,6 +62,7 @@ class Output {
         waveOutClose(device);
     }
 public:
+    Output() {current.title=true;}
     void start() {
         if(worker.joinable()) return;
         wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -67,11 +76,17 @@ public:
     void SetLevel(int n) {volume=n==0 || n==35?n:70;}
     void cycle() { volume=volume==70?35:volume==35?0:70; }
     const wchar_t* label() const { if(!worker.joinable()) return L"소리 꺼짐"; return volume==70?L"F3  소리 70%":volume==35?L"F3  소리 35%":L"F3  음소거"; }
-    void push(Mask events) { if(events && focused && volume.load()) pending.fetch_or(events); }
+    void push(Mask events) {
+        if(!events || !focused || !volume.load()) return;
+        std::lock_guard<std::mutex> guard(snapshot);
+        pending|=events;
+    }
     void update(Scene scene,Mask events) {
-        title=scene.title;inside=scene.inside;night=int(scene.night*1000);
-        rain=int(scene.rain*1000);workshop=scene.workshop;
-        push(events);
+        std::lock_guard<std::mutex> guard(snapshot);
+        if(pending) for(int i=0;i<int(Cue::Count);++i)
+            if((pending&bit(Cue(i))) && !(events&bit(Cue(i)))) scene.placement[i]=current.placement[i];
+        current=scene;
+        if(focused && volume.load()) pending|=events;
     }
     ~Output() {
         stopping=true;
