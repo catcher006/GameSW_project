@@ -3860,6 +3860,7 @@ std::wstring PrototypeWorld::CraftProgress() const
 
 void PrototypeWorld::OpenCrafting()
 {
+    if(Riding()) return;
     if(!RequireBackpack()) return;
     if(IsIncapacitated() || BackpackBusy() || m_Sleeping) return;
     if(m_Recipe>=0) {
@@ -4355,6 +4356,7 @@ void PrototypeWorld::DragBagSlot(int slot,int destination)
 
 void PrototypeWorld::DropBagSlot(int slot)
 {
+    if(Riding()) return;
     if(!RequireBackpack()) return;
     const int row=m_BagPage*4+slot;
     if(!m_BagOpen || IsIncapacitated() || m_Sleeping || BackpackBusy() || slot<0 || slot>=4 ||
@@ -4458,6 +4460,20 @@ void PrototypeWorld::OpenWardrobe()
     m_BagResult=L"의류를 선택해 입거나 벗으세요. 장화와 상의는 함께 착용할 수 있습니다.";
 }
 
+namespace {
+bool UsableInTransit(int item)
+{
+    using namespace ItemArt;
+    switch(item) {
+        case Water: case Ration: case Crop: case Fish: case Medkit:
+        case MedicalSupplies: case Herb: case ClothWrap: case Bandage:
+        case Jacket: case Workwear: case Boots: case Flashlight: case Battery:
+        case Bread: case Soup: case Potato: case Carrot: return true;
+        default:return false;
+    }
+}
+}
+
 void PrototypeWorld::ShowResources()
 {
     m_StorageOpen=false;
@@ -4538,6 +4554,8 @@ void PrototypeWorld::RefreshBag(int group)
     }
     if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,std::wstring(m_HandTool==ItemArt::Pick?L"오른손 · 내구 ":L"채집 · 내구 ")+std::to_wstring(m_ToolUses)});
     if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,std::wstring(m_HandTool==ItemArt::Drill?L"오른손 · 내구 ":L"착암 · 내구 ")+std::to_wstring(m_DrillUses)});
+    if(Riding()) for(auto& row:m_BagItems)
+        if(!UsableInTransit(row.item)) row.action=L"하차 후 사용";
     if(m_BagFilter!=AllItems) {
         m_BagItems.erase(std::remove_if(m_BagItems.begin(),m_BagItems.end(),[&](const BagEntry& row) {
             return ItemGroup(row.item)!=m_BagFilter;
@@ -4625,6 +4643,10 @@ void PrototypeWorld::UseBagSlot(int slot)
     if(InventoryLockerSite()!=m_BagSite) {ShowResources();return;}
     const auto entry=m_BagItems[m_BagPage*4+slot];
     const int i=entry.item;
+    if(Riding() && !UsableInTransit(i)) {
+        m_BagResult=L"하차 후 사용할 수 있습니다.";
+        ++m_BagRevision;return;
+    }
     const bool inInventory=i<=ItemArt::Chip || i==ItemArt::Shaft || i==ItemArt::Seed || (i>=ItemArt::EmptyCell && i<ItemArt::Count);
     if(inInventory && !entry.count) {
         auto locker=m_PlayerLockers.find(m_BagSite);
@@ -5054,6 +5076,7 @@ int PrototypeWorld::MoveStock(int site,int item,bool deposit,int requested)
 
 void PrototypeWorld::OpenStorage(int focusItem)
 {
+    if(Riding()) return;
     if(IsIncapacitated() || m_Sleeping || BackpackBusy() || !RequireBackpack()) return;
     const int site=InventoryLockerSite();
     if(!CanStoreAt(site)) {
@@ -6360,6 +6383,7 @@ std::string PrototypeWorld::HomeSpotDirections(HomeUse use) const
 
 int PrototypeWorld::InventoryLockerSite() const
 {
+    if(Riding()) return -1;
     const int site=CurrentWorkSite();
     if(IsPlayersHome(site) && HasHomeSpot(HomeUse::Storage) && !CanUseHomeSpot(HomeUse::Storage)) return -1;
     return site;

@@ -3399,6 +3399,7 @@ bool PrototypeWorld::BackpackWithinReach() const
 
 bool PrototypeWorld::CanUseBackpack() const
 {
+    if(Riding()) return BackpackEquipped();
     if(BackpackEquipped()) return true;
     MovementLocation result{};
     return BackpackWithinReach() && TraceBackpackPath(m_BackpackGround.x,m_BackpackGround.y,result);
@@ -3439,6 +3440,7 @@ bool PrototypeWorld::TryPickUpBackpack()
 
 void PrototypeWorld::ToggleBackpack()
 {
+    if(Riding()) return;
     if(IsIncapacitated() || !m_BagOpen || BackpackBusy()) return;
     if(BackpackEquipped()) {
         if(!FindBackpackPlacement()) {
@@ -4249,7 +4251,7 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         if(car.stopping) return L"도로 가장자리에 정차 중";
         if(car.waitingForCar) return L"차량 양보 중  ·  E 정차 요청";
         if(car.retry>0.f) return L"우회 경로 확인 중  ·  E 정차 요청";
-        return L"자율주행  "+std::to_wstring(metres)+L" m  ·  E 정차";
+        return L"자율주행  "+std::to_wstring(metres)+L" m  ·  B 배낭  ·  E 정차";
     }
     const int vehicle=NearbyCar();
     if(vehicle>=0) {

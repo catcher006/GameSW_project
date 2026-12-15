@@ -1141,10 +1141,11 @@ void DrawBagPanel(HDC dc,int width)
         SetTextColor(dc,RGB(184,207,201));
         DrawTextW(dc,width>=1160?L"클릭 사용 · 우클릭 선택":L"우클릭 선택",-1,&hint,DT_RIGHT|DT_SINGLELINE|DT_NOPREFIX);
     }
-    DrawActionButton(dc,BagCraftButton(width),L"제작");
+    const bool riding=g_World->Riding();
+    if(!riding) DrawActionButton(dc,BagCraftButton(width),L"제작");
     RECT backpack=BackpackButton(width);
     const wchar_t* action=g_World->BackpackEquipped()?L"5  배낭 내려놓기":L"5  배낭 줍기";
-    DrawActionButton(dc,backpack,action,true);
+    if(!riding) DrawActionButton(dc,backpack,action,true);
     RECT next=PanelNextButton(width),close=PanelCloseButton(width);
     DrawActionButton(dc,next,L"다음 Space");
     DrawActionButton(dc,close,L"닫기 B");
@@ -1161,8 +1162,8 @@ void DrawBagPanel(HDC dc,int width)
     const int selected=BagChoice();
     if(selected>=0) {
         const wchar_t* options[]={L"장착 · 들기",L"보관함 열기",L"위치 지정",L"수선",L"취소"};
-        for(int i=0;i<5;++i) DrawActionButton(dc,BagOption(i,width),options[i]);
-    } else for(int i=0;i<3;++i)
+        for(int i=0;i<5;++i) if(!riding || (i!=1 && i!=2)) DrawActionButton(dc,BagOption(i,width),options[i]);
+    } else for(int i=0;i<(riding?1:3);++i)
         DrawActionButton(dc,BagDestination(i,width),labels[i],bagDrag.moving);
     const auto& items=g_World->BagItems();
     if(items.empty()) {
@@ -1508,11 +1509,12 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
             if(!PtInRect(&r,p)) continue;
             if(i==0) g_World->DragBagSlot(slot,i);
             if(i==1) g_World->OpenStorage(g_World->BagItems()[g_World->BagPage()*4+slot].item);
-            if(i==2) g_World->BeginPlacement(slot);
+            if(i==2 && !g_World->Riding()) g_World->BeginPlacement(slot);
             if(i==3) g_World->RepairBagSlot(slot);
             return 0;
         }
     }
+    if(clickable && message==WM_RBUTTONUP && g_World && g_World->Riding()) return 0;
     if(clickable && message==WM_RBUTTONUP) {SetActionMenu(!g_ActionMenuOpen);return 0;}
     if(dialogue && message==WM_CAPTURECHANGED) {
         bagDrag={};InvalidateRect(window,nullptr,FALSE);return 0;
@@ -1554,7 +1556,7 @@ LRESULT CALLBACK DialogueWindowProc(HWND window, UINT message, WPARAM wParam, LP
         if(!PtInRect(&cell,point)) return 0;
     }
     if(g_World && g_World->TransitOpen() && dialogue && message==WM_SIZE) SyncAddressEdit();
-    if(g_World && g_World->Riding() && message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) return 0;
+    if(g_World && g_World->Riding() && !bag && message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) return 0;
     if(clickable && message==WM_LBUTTONUP) {
         RECT area;GetClientRect(window,&area);
         POINT point={LONG(short(LOWORD(lParam))/g_UiScale),LONG(short(HIWORD(lParam))/g_UiScale)};
@@ -1897,7 +1899,23 @@ void RunGameShortcut(int key, int mods)
         return;
     }
     if(key==GLFW_KEY_E && !(mods&GLFW_MOD_SHIFT)) {g_World->ContextAction();return;}
-    if(g_World->Riding() && key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
+    if(g_World->Riding()) {
+        if(key==GLFW_KEY_B || (key==GLFW_KEY_ESCAPE && g_World->BagOpen())) {
+            if(g_World->BagOpen()) g_World->DismissDialogue();
+            else g_World->ShowResources();
+            return;
+        }
+        if(g_World->BagOpen() && key==GLFW_KEY_SPACE) {g_World->NextDialoguePage();return;}
+        if(g_World->BagOpen() && key==GLFW_KEY_0) {g_World->CycleBagFilter();return;}
+        if(g_World->BagOpen() && key>=GLFW_KEY_1 && key<=GLFW_KEY_4) {
+            const int slot=key-GLFW_KEY_1;
+            if(mods&GLFW_MOD_CONTROL) g_World->RepairBagSlot(slot);
+            else if(mods&GLFW_MOD_ALT) g_World->HoldBagSlot(slot);
+            else if(!(mods&GLFW_MOD_SHIFT)) g_World->UseBagSlot(slot);
+            return;
+        }
+        if(key!=GLFW_KEY_ESCAPE && key!=GLFW_KEY_F5 && key!=GLFW_KEY_F9) return;
+    }
     if(key==GLFW_KEY_N) {Session::Request(Session::Op::Restart);return;}
     if(key==GLFW_KEY_ESCAPE && g_World->GetDialogueText().empty() && !g_World->CraftInProgress()) {
         Session::Change(Session::View::Menu);return;

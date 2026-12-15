@@ -3770,6 +3770,20 @@ struct WorldExplorationTests
         w.RefuelTransit();assert(w.m_Trip.ready && !w.FuelInBag());
         w.DepartTransit();assert(w.Riding() && !w.TransitOpen());
         assert(car.destination==access && w.Destination().site==selected);
+        w.m_Thirst=30.f;
+        ++w.m_Resources[ItemArt::Water];
+        w.ShowResources();
+        const auto drink=std::find_if(w.m_BagItems.begin(),w.m_BagItems.end(),
+            [](const auto& entry){return entry.item==ItemArt::Water;});
+        assert(drink!=w.m_BagItems.end());
+        const int drinkIndex=int(drink-w.m_BagItems.begin());
+        w.m_BagPage=drinkIndex/4;
+        w.UseBagSlot(drinkIndex%4);
+        assert(w.m_Thirst>30.f);
+        assert(w.BagOpen() && w.Riding() && w.InventoryLockerSite()==-1);
+        w.CycleBagFilter();w.ToggleBackpack();w.DropBagSlot(0);
+        assert(w.BackpackEquipped() && w.BagOpen() && w.Riding());
+        w.DismissDialogue();assert(w.Riding() && !w.BagOpen());
         {
             auto& walker=w.m_Residents.front();
             const auto saved=walker;
