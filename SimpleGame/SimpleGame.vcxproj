@@ -204,6 +204,7 @@
     <ClInclude Include="FrameProfile.h" />
     <ClInclude Include="HudArtwork.h" />
     <ClInclude Include="PrototypeWorld.h" />
+    <ClInclude Include="WorldRenderingInternal.h" />
     <ClInclude Include="RendererInternal.h" />
     <ClInclude Include="WorldSimulationInternal.h" />
     <ClInclude Include="WorldExplorationInternal.h" />
@@ -222,6 +223,8 @@
     <ClCompile Include="ModularBuildingData.cpp" />
     <ClCompile Include="WorldMonitoring.cpp" />
     <ClCompile Include="WorldRendering.cpp" />
+    <ClCompile Include="WorldGroundRendering.cpp" />
+    <ClCompile Include="WorldActorRendering.cpp" />
     <ClCompile Include="GameUi.cpp" />
     <ClCompile Include="HudMap.cpp" />
     <ClCompile Include="HudInventory.cpp" />

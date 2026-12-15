@@ -60,6 +60,9 @@
     <ClInclude Include="PrototypeWorld.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="WorldRenderingInternal.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="RendererInternal.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -174,6 +177,12 @@
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="WorldRendering.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="WorldGroundRendering.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="WorldActorRendering.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
     <ClCompile Include="GameUi.cpp">
