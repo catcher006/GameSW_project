@@ -2440,6 +2440,19 @@ struct WorldExplorationTests
         PrototypeWorld w(nullptr,1280,720,20260915u);
         auto& bag=w.m_Resources;
         bag.fill(0);
+        bag[Thread]=bag[Needle]=1;
+        bag[CleanCloth]=2;
+        // The ready bandage is on the first page. Without thread, a needle
+        // and clean cloth still allow spinning thread on a later page.
+        w.TryHouseholdItem(Needle);
+        assert(w.m_CraftPage==0 && w.RecipeRows()[1].ready);
+        w.DismissDialogue();
+        bag[Thread]=0;
+        w.TryHouseholdItem(Needle);
+        assert(w.RecipeRows()[2].item==Thread && w.RecipeRows()[2].ready);
+        w.DismissDialogue();
+        w.m_CraftPage=0;
+        bag.fill(0);
         bag[Water]=bag[Bandage]=bag[Workwear]=bag[Boots]=bag[Stone]=bag[Pot]=1;
         w.ShowResources();
         const auto full=w.BagItems().size();

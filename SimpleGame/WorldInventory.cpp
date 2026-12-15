@@ -518,11 +518,15 @@ void PrototypeWorld::TryHouseholdItem(int item)
         SetDialogue(std::wstring(L"[식사] ")+Name(item));
         break;
     default:
-        m_CraftPage=0;
+        // Prefer a recipe the player can actually make at this location.
+        int firstMatch=-1;
         for(int i=0;i<HouseholdRecipeCount();++i) {
             const auto& r=recipes[i];
-            if(r.first==item || r.second==item || r.third==item || r.tool==item) {m_CraftPage=i/3;break;}
+            if(r.first!=item && r.second!=item && r.third!=item && r.tool!=item) continue;
+            if(firstMatch<0) firstMatch=i;
+            if(RecipeError(i).empty()) {firstMatch=i;break;}
         }
+        m_CraftPage=firstMatch<0?0:firstMatch/3;
         OpenCrafting();return;
     }
     m_FeedbackItem=item;
