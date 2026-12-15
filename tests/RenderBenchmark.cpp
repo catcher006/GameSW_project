@@ -1983,6 +1983,89 @@ struct WorldExplorationTests {
         }
         assert(index>=0);
         auto& g=w.m_Guards[index];
+        // Capture the same world and camera through the complete hit sequence.
+        const auto pos=g.Position();
+        if(preview && std::string(preview).find("combat-film")!=std::string::npos) {
+            Position(w,pos[0]-1.18f,pos[1],w.ActiveChunkRadius());
+            r.SetViewZoom(8.f);
+            w.m_CameraX=pos[0]-.815f;w.m_CameraY=pos[1]-.225f;
+            g.disabled=false;g.health=88;
+            w.m_Weapons.hasGun=true;
+            w.m_Weapons.ammo=2;w.m_Weapons.reserve=6;
+            GameSound::Mixer mixer;
+            std::ofstream audio(std::string(preview)+".pcm",std::ios::binary);
+            std::int16_t samples[2*GameSound::Rate/30];
+            w.TakeSoundEvents();
+            for(int frame=0;frame<315;++frame) {
+                w.m_WorldSeconds+=1.f/30;
+                if(g.disabled || g.impactRemaining>0) w.UpdateSupplyGuard(g,1.f/30);
+                float x,y;
+                w.ActorWorldToScreen(w.m_PlayerX,w.m_PlayerY,&x,&y,true);
+                if(frame==0) assert(w.SelectCombat());
+                w.AdvanceReload(1.f/30);
+                if(frame==80) assert(w.m_Weapons.reloading && !w.m_Weapons.ammo);
+                if(frame==110) assert(!w.m_Weapons.reloading && w.m_Weapons.ammo==6);
+                if(frame==171) w.EndCombat();
+                if(frame>=215 && frame<=260) {
+                    const float f=(frame-215)/45.f;
+                    w.m_PlayerX=pos[0]-1.18f+.90f*f;
+                    w.SyncSceneActors();
+                    w.m_SceneGraph.Cull(w.m_PlayerX,w.m_PlayerY,16,w.ActiveChunkRadius());
+                    w.m_PlayerMoving=frame<260;
+                    w.m_PlayerPoseSpeed=w.m_PlayerMoving?1.f:0.f;
+                    w.m_PlayerGaitPhase=fmodf(2.f*f,1.f);
+                }
+                if(frame==275) {
+                    const int pixel=RendererAssetTests::PickPixel(r,Kind::Wreck,index);
+                    assert(pixel<captureWidth*captureHeight);
+                    const float sx=((pixel%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom();
+                    const float sy=((pixel/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom();
+                    w.InteractAt(sx,sy);
+                    w.InteractAt(sx,sy);
+                }
+                w.PointCombat(x+WorldContent::kTileHalfWidthPixels,
+                    y+WorldContent::ProjectedHeight(.9f)+WorldContent::kTileHalfHeightPixels,
+                    frame==21 || frame==50 || frame==123 || frame==157);
+                w.Render(w.m_WorldSeconds);
+                mixer.render(samples,GameSound::Rate/30,{},w.TakeSoundEvents(),.8f);
+                audio.write(reinterpret_cast<const char*>(samples),sizeof(samples));
+                assert(audio.good());
+                assert(SaveFrameBitmap((std::string(preview)+std::to_string(frame)+".bmp").c_str(),ReadFramePixels()));
+            }
+            assert(g.disabled && g.salvaged && w.m_Resources[ItemArt::MachinePart]==1);
+            return;
+        }
+        const float nearX=w.m_PlayerX;
+        for(float gap:{1.5f,1.f,.5f,.28f}) {
+            Position(w,pos[0]-gap,pos[1],w.ActiveChunkRadius());
+            g.disabled=false;g.health=44;
+            w.m_Weapons.hasGun=true;w.m_Weapons.ammo=2;
+            float x,y;
+            w.ActorWorldToScreen(w.m_PlayerX,w.m_PlayerY,&x,&y,true);
+            assert(w.AimAt(x+WorldContent::kTileHalfWidthPixels,
+                y+WorldContent::ProjectedHeight(.9f)+WorldContent::kTileHalfHeightPixels,true));
+            if(w.TraceAttack().guard==index) break;
+        }
+        assert(w.TraceAttack().guard==index);
+        auto capture=[&](const char* suffix) {
+            w.Render(w.m_WorldSeconds);
+            assert(glGetError()==GL_NO_ERROR);
+            if(preview) assert(SaveFrameBitmap((std::string(preview)+suffix).c_str(),ReadFramePixels()));
+        };
+        capture(".aim.bmp");
+        w.RangedAttack();
+        assert(!g.disabled && w.m_Attack.guard==index && w.m_Weapons.ammo==1);
+        w.m_WorldSeconds+=.08f;w.UpdateSupplyGuard(g,.08f);
+        capture(".stagger.bmp");
+        w.m_WorldSeconds+=.7f;w.UpdateSupplyGuard(g,.7f);
+        w.RangedAttack();
+        assert(g.disabled && w.m_Weapons.ammo==0);
+        w.m_WorldSeconds+=.07f;w.UpdateSupplyGuard(g,.07f);
+        capture(".hit.bmp");
+        w.m_WorldSeconds+=.48f;w.UpdateSupplyGuard(g,.48f);
+        capture(".collapse.bmp");
+        w.m_WorldSeconds+=.8f;w.UpdateSupplyGuard(g,.8f);
+        Position(w,nearX,pos[1],w.ActiveChunkRadius());
         auto visible=[&]() {w.Render(1.f);return int(RendererAssetTests::PickPixel(r,Kind::Wreck,index));};
         g.collapseRemaining=.8f;
         assert(visible()==captureWidth*captureHeight);

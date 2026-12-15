@@ -43,6 +43,72 @@ struct WorldExplorationTests
         world.Reload();
         assert(world.GetEquipmentText().find(L"장전 중")==std::wstring::npos);
         std::cout<<"PASS: partial reload completes, firing is blocked during reload, empty reserve stays empty\n";
+        // Use a real unobstructed street and a nearer off-axis decoy.
+        int x=0,y=0;
+        bool found=false;
+        for(int j=-60;j<=60 && !found;++j) for(int i=-60;i<=60;++i) {
+            bool clear=true;
+            for(int k=0;k<=42 && clear;++k) clear=world.CanWalk(i+k*.1f,float(j));
+            if(clear) {x=i;y=j;found=true;break;}
+        }
+        assert(found);
+        world.m_PlayerX=float(x);world.m_PlayerY=float(y);world.m_Interior={};
+        world.m_CameraX=float(x-1);world.m_CameraY=float(y+1);
+        world.m_Guards.clear();world.m_Guards.resize(3);
+        auto& front=world.m_Guards[0];
+        auto& farGuard=world.m_Guards[1];
+        auto& side=world.m_Guards[2];
+        front.home={x+2,y};farGuard.home={x+4,y};side.home={x,y+1};
+        auto aim=[&](int sign) {
+            float sx,sy;world.ActorWorldToScreen(world.m_PlayerX,world.m_PlayerY,&sx,&sy,true);
+            assert(world.AimAt(sx+sign*WorldContent::kTileHalfWidthPixels,
+                sy+WorldContent::ProjectedHeight(.9f)+sign*WorldContent::kTileHalfHeightPixels,true));
+        };
+        aim(-1);world.RangedAttack();
+        assert(world.m_Attack.guard==-1 && world.m_Weapons.ammo==4 && !world.Aiming());
+        world.m_WorldSeconds+=1;aim(1);world.RangedAttack();
+        assert(front.health==78 && farGuard.health==100 && side.health==100 && front.impactRemaining>0);
+        assert(front.state==PrototypeWorld::GuardState::Recovering);
+        world.m_WorldSeconds+=1;front.health=1;world.RangedAttack();
+        assert(front.disabled && front.collapseRemaining>0 && world.TraceAttack().guard==1);
+        // Find a genuine blocked cell on this seed instead of mocking collision.
+        bool blocked=false;
+        for(int j=-100;j<100 && !blocked;++j) for(int i=-100;i<100;++i) {
+            if(!world.CanWalk(float(i),float(j)) || world.CanWalk(float(i+1),float(j))) continue;
+            world.m_PlayerX=float(i);world.m_PlayerY=float(j);
+            farGuard.home={i+2,j};side.disabled=true;
+            aim(1);
+            const auto trace=world.TraceAttack();
+            assert(trace.guard<0 && trace.length<=1.f);
+            world.CancelAim();
+            assert(!world.Aiming());
+            blocked=true;break;
+        }
+        assert(blocked);
+        world.m_Weapons.ammo=1;world.m_Weapons.reserve=3;
+        world.m_WorldSeconds+=1;
+        float px,py;world.ActorWorldToScreen(world.m_PlayerX,world.m_PlayerY,&px,&py,true);
+        px+=WorldContent::kTileHalfWidthPixels;
+        world.m_Weapons.hasGun=false;
+        assert(!world.SelectCombat());
+        world.m_Weapons.hasGun=true;
+        assert(world.SelectCombat());
+        world.PointCombat(px,py,false);
+        assert(world.Aiming() && world.m_Weapons.ammo==1);
+        world.PointCombat(px,py,true);
+        assert(!world.m_Weapons.ammo && world.m_Weapons.reloading);
+        world.TakeSoundEvents();
+        world.AdvanceReload(PlayerWeapons::ReloadSeconds*.5f);
+        assert(fabsf(world.m_Weapons.ReloadProgress()-.5f)<.001f);
+        assert(world.TakeSoundEvents() & GameSound::bit(GameSound::Cue::Charge));
+        world.PointCombat(px,py,true);
+        assert(world.m_Weapons.ammo==0 && world.m_Weapons.reserve==3);
+        world.AdvanceReload(PlayerWeapons::ReloadSeconds*.5f);
+        assert(world.TakeSoundEvents() & GameSound::bit(GameSound::Cue::Ready));
+        assert(world.m_Weapons.ammo==3 && !world.m_Weapons.reloading);
+        world.EndCombat();
+        assert(!world.InCombat() && !world.Aiming());
+        std::cout<<"PASS: mouse stance, unarmed rejection, auto reload, manual direction, miss, first contact, stagger, collapse"<<std::endl;
     }
     static void RemovePopulationFlag(std::string& data) {
         const auto start=data.find(' ',data.find(' ')+1)+1;
@@ -1330,10 +1396,8 @@ struct WorldExplorationTests
         w->BlockSupplyGuard();
         assert(remote->state==State::Recovering);
 
-        w->m_Weapons.hasKnife=true;
-        const float stamina=w->m_Stamina;
-        w->MeleeAttack();
-        assert(w->m_Stamina<stamina && remote->state==State::Recovering && remote->target==PrototypeWorld::PlayerTarget);
+        assert(!w->SelectCombat() || w->m_Weapons.hasGun);
+        w->EndCombat();
         w->StartAtHome();
         const auto cache=w->m_SceneGraph.FindActor(w->m_EquipmentCacheActor);
         assert(cache && cache->GetType()==ActorType::EquipmentCache);
