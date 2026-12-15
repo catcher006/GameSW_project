@@ -100,7 +100,16 @@ static void Key(int key) {
 static void Panel(HDC dc,int w,const POINT* hit=nullptr) {
     const auto mint=RGB(148,230,204),muted=RGB(170,192,196);
     const auto title=view==View::Slots?L"저장 기록":view==View::Journal?L"최근 알림":view==View::Options?L"환경 설정":view==View::Confirm?L"확인":L"일시정지";
-    if(dc) HudLabel(dc,{24,10,w-130,49},title,mint,g_TitleFont);
+    if(dc) {
+        HudLabel(dc,{24,10,w-130,49},title,Theme::gold,g_TitleFont);
+        Theme::fill(dc,{24,52,w-16,53},Theme::line);
+        if(view==View::Menu && g_World) {
+            const auto calendar=g_World->CurrentWeather().calendar;
+            const auto time=ClockText(int(DayLighting::WorldHour(g_World->WorldSeconds())*60));
+            HudLabel(dc,{127,10,w-144,49},std::wstring(calendar.Name())+L" "+
+                std::to_wstring(calendar.seasonDay)+L"일    /    "+time,muted,g_DetailFont,DT_RIGHT);
+        }
+    }
     auto button=[&](int i,RECT box,const std::wstring& s) {
         if(dc) DrawActionButton(dc,box,s.c_str(),selection==i);
         if(hit && PtInRect(&box,*hit)) {if(i==-1) Key(GLFW_KEY_ESCAPE);else Select(i);return true;}
@@ -109,7 +118,11 @@ static void Panel(HDC dc,int w,const POINT* hit=nullptr) {
     if(button(-1,{w-122,12,w-16,44},view==View::Menu?L"계속 Esc":L"뒤로 Esc"))return;
     if(view==View::Menu) {
         const wchar_t* rows[]={L"계속하기",L"저장  ·  불러오기",L"최근 알림",L"환경 설정",L"새 게임",L"종료"};
-        for(int i=0;i<6;++i) if(button(i,{42,68+54*i,w-42,111+54*i},rows[i]))return;
+        const int pad=(std::max)(32,(w-510)/2);
+        for(int i=0;i<6;++i) {
+            const int y=66+52*i+(i>=4?12:0);
+            if(button(i,{pad,y,w-pad,y+43},rows[i]))return;
+        }
     } else if(view==View::Slots) {
         for(int i=0;i<7;++i) {
             const int y=55+47*i;
