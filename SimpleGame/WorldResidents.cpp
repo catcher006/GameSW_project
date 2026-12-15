@@ -267,6 +267,11 @@ void PrototypeWorld::MeetNeighbor(int first,int second)
         if(s.lastTalk>=0.f && m_WorldSeconds-s.lastTalk<DayLighting::SecondsPerDay) continue;
         const bool firstTalk=s.lastTalk<0.f;
         s.lastTalk=m_WorldSeconds;
+        auto& speaker=m_Residents[actor];
+        if(!speaker.walking && (!speaker.activity || m_WorldSeconds-speaker.activityStart>=1.65f)) {
+            speaker.activity=13;
+            speaker.activityStart=m_WorldSeconds;
+        }
         // Only the original witness can pass on news during an actual meeting.
         if(HasPersonalBond(record)) {
             auto& listener=m_Residents[actor].social;

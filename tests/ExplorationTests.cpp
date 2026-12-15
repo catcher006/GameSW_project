@@ -2417,7 +2417,9 @@ struct WorldExplorationTests
         peer.liking=7;peer.social.trust=5;peer.social.lastTrade=10;
         w.Remember(source.social,W::SocialEvent::Witness,-1,w.m_WorldSeconds,1);
         const int reputation=w.m_Residents[0].social.reputation;
+        source.walking=false;source.activity=0;
         w.MeetNeighbor(0,1);w.MeetNeighbor(0,1);
+        assert(source.activity==13 && source.activityStart==w.m_WorldSeconds);
         assert(w.m_Residents[0].social.reputation==reputation+1);
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path,true));
