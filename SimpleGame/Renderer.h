@@ -137,7 +137,7 @@ public:
     }
     CameraProjection::Point BeamHand() const {return m_BeamHand;}
     void SetHandTool(int item) {m_RightTool=item;}
-    void SetGesture(int kind,float progress) {m_ArmAction=kind;m_ArmProgress=progress;}
+    void SetGesture(int kind,float progress,unsigned take=0) {m_ArmAction=kind;m_ArmProgress=progress;m_ActionTake=take%3;}
     void SetClothing(int outfit,int wrap,bool lamp,unsigned pick=0,bool reduced=false) {
         m_ReducedActor=reduced;
         m_Garment=outfit;m_Bandage=wrap;m_Torch=lamp;m_RigPick=pick;m_RightTool=-1;
@@ -381,6 +381,7 @@ private:
     int m_Garment=0,m_Bandage=0;
     bool m_ReducedActor=false;
     unsigned m_RigPick=0;
+    unsigned m_ActionTake=0;
     int m_ArmAction=0;
     float m_ArmProgress=0.f;
     bool m_Torch=false;

@@ -718,7 +718,17 @@ private:
 	float m_GatherReadyAt = 0.f;
     int m_Gesture=0;
     float m_GestureEnd=0.f;
-    void Gesture(int kind) {m_Gesture=kind;m_GestureEnd=m_WorldSeconds+.72f;}
+    float m_GestureDuration=.72f;
+    unsigned m_ActionTake=0;
+    void Gesture(int kind) {
+        m_Gesture=kind;
+        m_GestureDuration=kind==PlayerMotion::Sip?1.16f:kind==PlayerMotion::Bowl?1.34f:
+            kind==14 || kind==PlayerMotion::Bite?1.02f:kind==5?.96f:.72f;
+        m_GestureEnd=m_WorldSeconds+m_GestureDuration;
+        if(kind==5) m_Sounds.emit(GameSound::Cue::Wrap);
+        if(kind==2 || kind==14 || kind==PlayerMotion::Bite) ++m_ActionTake;
+    }
+    void ConsumeFeedback(int item);
     // Facility indices retain their save IDs. Ordinary addresses follow the facility range.
     struct WorkSite {
         int x,y,type,district;

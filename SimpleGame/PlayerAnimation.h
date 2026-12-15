@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 namespace PlayerMotion {
+enum Action { Sip=19, Bowl, Bite, ElectricHit, BeamHit, HeavyHit, Brace };
 enum State { Idle=0, Walk=1, Run=2 };
 // World tiles are four metres. Full cycle contains left and right foot contacts.
 constexpr float WalkCycleDistance=.35f, RunCycleDistance=.75f;

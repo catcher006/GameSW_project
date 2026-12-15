@@ -342,13 +342,15 @@ void PrototypeWorld::DrawCharacter(float screenX, float screenY, bool legacy, bo
         const float progress=m_Weapons.ReloadProgress();
         const bool cycling=reload && (progress>.08f || m_WorldSeconds-m_Attack.start>.14f);
         const bool firing=left>0.f && m_Gesture==2;
-        const int gesture=cycling?18:m_Aiming || firing?2:hurt?(m_InjurySite==2?16:m_InjurySite==3?17:11):left>0.f?m_Gesture:0;
-        const float phase=cycling?progress:m_Aiming?0.f:firing || !hurt?1.f-left/.72f:m_PlayerGaitPhase;
-        m_Renderer->SetGesture(gesture,phase);
+        const bool reacting=left>0.f && m_Gesture>=PlayerMotion::ElectricHit && m_Gesture<=PlayerMotion::Brace;
+        const int gesture=reacting?m_Gesture:cycling?18:m_Aiming || firing?2:hurt?(m_InjurySite==2?16:m_InjurySite==3?17:11):left>0.f?m_Gesture:0;
+        const float actionPhase=1.f-left/m_GestureDuration;
+        const float phase=reacting?actionPhase:cycling?progress:m_Aiming?0.f:firing || !hurt?actionPhase:m_PlayerGaitPhase;
+        m_Renderer->SetGesture(gesture,phase,m_ActionTake);
         const int clothes=m_Outfit==ItemArt::Jacket?1:m_Outfit==ItemArt::Workwear?2:0;
         m_Renderer->SetClothing(clothes+ClothingFlags(),m_Wrapped?m_InjurySite:0,m_FlashlightOn && !m_Sleeping && !hasAction);
         if(!m_Sleeping && !hasAction && !IsIncapacitated()) {
-            const int held=cycling || m_Aiming?ItemArt::Pistol:left<=0.f?m_HandTool:
+            const int held=reacting?-1:cycling || m_Aiming?ItemArt::Pistol:left<=0.f?m_HandTool:
                 m_Gesture==2?ItemArt::Pistol:
                 m_Gesture==3?ItemArt::Pick:m_Gesture==6?ItemArt::Drill:-1;
             m_Renderer->SetHandTool(held);

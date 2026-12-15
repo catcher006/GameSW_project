@@ -83,9 +83,8 @@ void PrototypeWorld::EatCrop(int food)
     m_Stamina=fminf(100.f,m_Stamina+15.f);
     m_Health=fminf(100.f,m_Health+5.f);
     SetDialogue(food==ItemArt::Fish?"[식사] 수산물을 먹었습니다.":"[식사] 작물을 먹었습니다.");
-    Gesture(14);
+    ConsumeFeedback(food);
     m_FeedbackItem=food;
-    m_Sounds.emit(GameSound::Cue::Use);
 }
 
 void PrototypeWorld::PioneerKnowledge()

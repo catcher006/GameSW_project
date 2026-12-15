@@ -325,6 +325,10 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
     const bool arms=rig.backpackShellIndices && stride>=64*16 && !duringAction &&
         !backpack.groundOnly && (m_Torch || m_ArmAction || m_RightTool>=0);
     float hand[3]={},rightHand[3]={};
+    const bool eating=m_ArmAction==14 || m_ArmAction==PlayerMotion::Bite ||
+        m_ArmAction==PlayerMotion::Sip || m_ArmAction==PlayerMotion::Bowl;
+    const bool flinch=m_ArmAction>=PlayerMotion::ElectricHit && m_ArmAction<=PlayerMotion::Brace;
+    const float take=float(m_ActionTake)-1.f;
     if(arms) {
         auto point=[&](int bone,float x,float* out) {
             const auto* b=rig.pose.data()+16*bone;
@@ -349,6 +353,17 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         const float cycle=PlayerMotion::Unit(m_ArmProgress);
         auto ramp=[&](float a,float b){return PlayerMotion::Ease(PlayerMotion::Unit((cycle-a)/(b-a)));};
         const float fold=ramp(.08f,.32f)-ramp(.68f,.98f);
+        const float lift=ramp(0,.32f)-ramp(.69f,1);
+        const float snap=ramp(0,.105f)-ramp(.16f,.9f);
+        if(eating || flinch || m_ArmAction==5) {
+            const float pivot[3]={0,.045f,1.f};
+            const float twist=m_ArmAction==PlayerMotion::BeamHit?.46f:
+                m_ArmAction==PlayerMotion::ElectricHit?.16f*sinf(cycle*49.f):-.14f;
+            const float pitch=m_ArmAction==PlayerMotion::HeavyHit?.4f:
+                m_ArmAction==PlayerMotion::Brace?.22f:-.19f;
+            rotateChain(11,64,pivot,flinch?pitch*snap:(m_ArmAction==PlayerMotion::Sip?-.082f:.105f)*lift,
+                flinch?twist*snap:.09f*lift);
+        }
         if(charging || m_ArmAction==2) {
             const float load=charging?fold:0.f;
             const float kick=charging?0.f:ramp(0,.055f)-ramp(.055f,.30f);
@@ -366,7 +381,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
                 rig.pose[(leg+1)*16+14]-=dip*.5f;
             }
             const float pivot[3]={0,.045f,.99f};
-            rotateChain(11,64,pivot,.085f*weight+.11f*load-.065f*kick,.13f*weight-.22f*load);
+            rotateChain(11,64,pivot,.085f*weight+.11f*load-(.065f+.025f*take)*kick,.13f*weight+.088f*take*kick-.22f*load);
             for(int i=0;i<64;++i) if(i==0 || i>=11) rig.pose[16*i+14]-=dip;
         }
         if(m_Torch) {
@@ -376,7 +391,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         }
         const float t=(std::max)(0.f,(std::min)(1.f,m_ArmProgress));
         const float stroke=m_ArmAction==3?(t<.38f?.5f*t/.38f:.5f+.5f*(t-.38f)/.62f):t;
-        const float w=charging?1.f:m_ArmAction==2?1.f-PlayerMotion::Ease(PlayerMotion::Unit((t-.42f)/.58f)):
+        const float w=flinch?snap:eating?lift:charging?1.f:m_ArmAction==2?1.f-PlayerMotion::Ease(PlayerMotion::Unit((t-.42f)/.58f)):
             sinf(3.14159f*stroke);
         float raise=0,flex=0,arc=0;
         switch(m_ArmAction) {
@@ -393,7 +408,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         }
         case 2: {
             const float kick=PlayerMotion::Unit(t/.055f)*(1.f-PlayerMotion::Ease(PlayerMotion::Unit((t-.055f)/.25f)));
-            raise=1.31f+.085f*kick;flex=.19f+.13f*kick;arc=.18f;
+            raise=1.31f+(.085f+.032f*take)*kick;flex=.19f+(.13f+.05f*take)*kick;arc=.18f+.09f*take*kick;
             if(!m_Torch) {
                 bend(15,38,.18f,-.31f*w,-.12f*w);
                 bend(16,38,.425f,-(.67f+.05f*kick)*w,-.35f*w);
@@ -402,7 +417,9 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
         }
         case 3:raise=2.25f-1.86f*sinf(1.57f*t*t);flex=.25f+.50f*(1.f-t);arc=.36f*(.6f-t);break;
         case 4:raise=.52f;flex=.72f;arc=.34f;break;
-        case 5:raise=.42f;flex=1.29f;arc=.85f;break;
+        case 5:
+            raise=.45f;flex=1.27f+.24f*sinf(t*18.f);arc=.76f;
+            bend(15,38,.18f,-.71f*w,-.26f*w);bend(16,38,.425f,-.72f*w,-.21f*w);break;
         case 6:raise=.88f+.06f*sinf(60*t);flex=.28f+.09f*sinf(54*t);arc=.09f*cosf(51*t);break;
         case 7:raise=1.f;flex=1.27f;arc=.45f;break;
         case 10: // Reach forward as the knees buckle.
@@ -418,9 +435,25 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             bend(43,64,-.425f,-1.73f-.12f*w,.22f);
             break;
         case 13:raise=.24f;flex=.61f;arc=-.23f;break;
-        case 14: // lift food to mouth
-            raise=.63f;flex=1.84f;arc=.42f;
+        case PlayerMotion::Sip:
+            raise=.71f+.17f*ramp(.36f,.62f);flex=1.88f;arc=.44f;
+            break;
+        case PlayerMotion::Bowl:
+            raise=.81f;flex=1.88f+.09f*sinf(13*t);arc=.51f;
+            bend(15,38,.18f,-.81f*w,-.39f*w);bend(16,38,.425f,-1.88f*w,-.08f*w);
+            break;
+        case PlayerMotion::Bite:case 14:
+            raise=.81f+.055f*take;flex=1.96f+(m_ArmAction==PlayerMotion::Bite?.17f:.07f)*sinf(t*17.f);arc=.42f+.04f*take;
             bend(15,38,.18f,-.42f*w,-.31f*w);break;
+        case PlayerMotion::ElectricHit:
+            raise=.56f+.26f*sinf(t*51.f);flex=.86f;arc=-.73f;
+            bend(15,38,.18f,-.34f*w,.77f*w);break;
+        case PlayerMotion::BeamHit:
+            raise=.37f;flex=1.4f;arc=.62f;
+            bend(15,38,.18f,-.6f*w,-.65f*w);break;
+        case PlayerMotion::HeavyHit:case PlayerMotion::Brace:
+            raise=1.02f;flex=1.24f;arc=.34f;
+            bend(15,38,.18f,-1.01f*w,-.31f*w);bend(16,38,.425f,-1.18f*w,0);break;
         case 15:raise=1.06f;flex=.38f;arc=.17f;break;
         case 16:bend(15,38,.18f,-.18f,-.36f-.19f*w);break;
         case 17:

@@ -2072,6 +2072,28 @@ struct WorldExplorationTests {
             std::ofstream audio(std::string(preview)+".pcm",std::ios::binary);
             std::int16_t samples[2*GameSound::Rate/30];
             w.TakeSoundEvents();
+            if(std::string(preview).find("actions")!=std::string::npos) {
+                w.m_Thirst=20;w.m_Satiety=10;
+                r.SetViewZoom(11.f);
+                w.m_CameraX=w.m_PlayerX-.22f;w.m_CameraY=w.m_PlayerY-.22f;
+                for(int frame=0;frame<168;++frame) {
+                    w.m_WorldSeconds+=1.f/30;
+                    if(frame%42==0) {
+                        const int items[]={ItemArt::Water,ItemArt::Carrot,ItemArt::Soup,ItemArt::Ration};
+                        const int item=items[frame/42];
+                        w.m_Resources[item]=1;
+                        if(item==ItemArt::Water || item==ItemArt::Ration) w.UseLootSupply(item);
+                        else w.TryHouseholdItem(item);
+                        assert(!w.m_Resources[item]);
+                        w.DismissDialogue();
+                    }
+                    w.Render(w.m_WorldSeconds);
+                    mixer.render(samples,GameSound::Rate/30,{},w.TakeSoundEvents(),.8f);
+                    audio.write(reinterpret_cast<const char*>(samples),sizeof(samples));
+                    assert(SaveFrameBitmap((std::string(preview)+std::to_string(frame)+".bmp").c_str(),ReadFramePixels()));
+                }
+                return;
+            }
             for(int frame=0;frame<315;++frame) {
                 w.m_WorldSeconds+=1.f/30;
                 if(g.disabled || g.impactRemaining>0) w.UpdateSupplyGuard(g,1.f/30);

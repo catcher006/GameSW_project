@@ -124,6 +124,15 @@ std::wstring PrototypeWorld::CraftProgress() const
         std::to_wstring(percent/5*5)+L"% · "+std::to_wstring(int(ceilf(remaining)))+L"초 · 이동 또는 Esc로 중단";
 }
 
+void PrototypeWorld::ConsumeFeedback(int item)
+{
+    using namespace ItemArt;
+    const bool crunchy=item==Carrot || item==Potato || item==Crop;
+    Gesture(item==Water?PlayerMotion::Sip:item==Soup?PlayerMotion::Bowl:crunchy?PlayerMotion::Bite:14);
+    m_Sounds.emit(item==Water?GameSound::Cue::Drink:item==Soup?GameSound::Cue::Soup:
+        crunchy?GameSound::Cue::Crunch:GameSound::Cue::Meal);
+}
+
 void PrototypeWorld::OpenCrafting()
 {
     if(Riding()) return;
@@ -514,7 +523,7 @@ void PrototypeWorld::TryHouseholdItem(int item)
         --m_Resources[item];
         m_Satiety=fminf(100.f,m_Satiety+(item==Soup?45.f:item==Bread?32.f:9.f));
         if(item==Soup) m_Thirst=fminf(100.f,m_Thirst+20.f);
-        Gesture(item==Soup?7:14);
+        ConsumeFeedback(item);
         SetDialogue(std::wstring(L"[식사] ")+Name(item));
         break;
     default:
@@ -866,12 +875,12 @@ void PrototypeWorld::UseLootSupply(int item)
     --m_Resources[item];
     switch(item) {
     case ItemArt::Water:
-        Gesture(7);
+        ConsumeFeedback(item);
         ++m_Resources[ItemArt::EmptyBottle];
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         break;
     case ItemArt::Ration:
-        Gesture(14);
+        ConsumeFeedback(item);
         m_Stamina=fminf(100.f,m_Stamina+38.f);
         m_Satiety=fminf(100.f,m_Satiety+24.f);
         break;
@@ -890,7 +899,7 @@ void PrototypeWorld::UseLootSupply(int item)
     m_BagOpen=true;
     ShowResources();
     m_FeedbackItem=item;
-    m_Sounds.emit(item==ItemArt::Water?GameSound::Cue::Drink:GameSound::Cue::Use);
+    if(item==ItemArt::Upgrade || item==ItemArt::Chip) m_Sounds.emit(GameSound::Cue::Use);
     m_BagResult=std::wstring(ItemArt::Name(item))+L"  −1     ";
     const auto gain=[&](const wchar_t* label,int delta) {
         if(delta>0) m_BagResult+=std::wstring(label)+L" +"+std::to_wstring(delta)+L"   ";

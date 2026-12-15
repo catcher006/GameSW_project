@@ -355,7 +355,7 @@ void PrototypeWorld::Pickup()
         if(m_WaterServings==0) { SetDialogue("[식수 탱크] 탱크가 비었습니다. Enter로 보충 설비를 확인하세요."); return; }
         if(m_Thirst>=99.f) { SetDialogue("[식수 탱크] 지금은 물이 충분합니다."); return; }
         --m_WaterServings;
-        m_Sounds.emit(GameSound::Cue::Drink);
+        ConsumeFeedback(ItemArt::Water);
         m_Thirst=fminf(100.f,m_Thirst+kWaterRecovery);
         SetDialogue("[식수 탱크] 식수를 마셨습니다. 남은 식수 "+std::to_string(m_WaterServings)+
             "회분. H로 현재 위치를 확인하세요.\n"+PumpNote());
