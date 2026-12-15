@@ -232,6 +232,15 @@ bool PrototypeWorld::SaveGame(const std::wstring& path,bool automatic)
         if(!ArchiveContainers(archive)) return false;
         payload<<"\nTRANSIT ";
         if(!ArchiveTransit(archive)) return false;
+        // Optional tail keeps older v58 saves readable.
+        for(int i=0;i<int(m_Guards.size());++i) {
+            auto& g=m_Guards[i];
+            if(!g.locked || g.disabled || (g.state!=GuardState::Windup && g.flash<=0)) continue;
+            payload<<"\nAREA ";
+            size_t count=g.struck.size();
+            archive(i,g.markX,g.markY,g.flash,count);
+            for(int id:g.struck) archive(id);
+        }
         return archive.good() && WriteSaveFile(path,payload.str());
     };
     const bool ok=write();

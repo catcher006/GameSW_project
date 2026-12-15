@@ -567,7 +567,29 @@ std::unique_ptr<PrototypeWorld> PrototypeWorld::LoadGame(const std::wstring& pat
     if(!world->ValidPersonalState()) return {};
     if(world->IsIncapacitated()) world->m_Sleeping=false;
     if(!world->m_Sleeping) world->m_WakeAt=0.f;
-    if(!archive.good() || !(input>>std::ws).eof()) return {};
+    if(!archive.good()) return {};
+    int previousGuard=-1;
+    while(!(input>>std::ws).eof()) {
+        std::string tag;
+        int index=-1;
+        if(format<58 || !(input>>tag>>index) || tag!="AREA" || index<=previousGuard ||
+           index>=int(world->m_Guards.size())) return {};
+        previousGuard=index;
+        auto& g=world->m_Guards[index];
+        size_t count=0;
+        archive(g.markX,g.markY,g.flash,count);
+        const auto p=g.Position();
+        if(!archive.good() || g.disabled || count>world->m_Residents.size()+1 ||
+           !(hypotf(g.markX-p[0],g.markY-p[1])<=g.Reach()+.001f) ||
+           !(g.flash>=0 && g.flash<=DistrictGuard::FlashSeconds) ||
+           (g.flash>0?g.state!=GuardState::Recovering:g.state!=GuardState::Windup)) return {};
+        g.locked=true;
+        for(size_t n=0;n<count;++n) {
+            int id=NoTarget;archive(id);
+            if(!archive.good() || id<NoTarget || id>=int(world->m_Residents.size())) return {};
+            g.struck.push_back(id);
+        }
+    }
     if(!expanded) {
         world->ExpandDistrictPopulation();
         world->InitializeResidentFood(world->m_OriginalResidents);
