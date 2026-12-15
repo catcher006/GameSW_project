@@ -1075,7 +1075,11 @@ PrototypeWorld::PlayerInventory PrototypeWorld::ContainerFinds(int index)
     // entries independently, without putting a second copy on a shelf.
     const auto catalog=RoomStock(site.type);
     const unsigned taken=TakenSupplies();
+    // Upstairs, keep only a floor-specific subset of spare shelf goods.
+    // Preserve the signature item, loose slots and all harvest quotas.
+    const unsigned mix=WorldContent::UrbanHash(m_WorldSeed^unsigned(SupplyKey())*2654435761u);
     for(int i=0;i<int(catalog.size());++i) {
+        if(m_PlayerFloor>0 && i>0 && ((mix>>i)&1u)) continue;
         if(i%int(m_LootFixtures.size())!=slot || (taken&(1u<<(6+i))) || catalog[i]==rule.item) continue;
         if(std::none_of(m_SupplyCache.begin(),m_SupplyCache.end(),[&](const RoomSupply& s){return s.item==catalog[i];}))
             result[catalog[i]]=1;
