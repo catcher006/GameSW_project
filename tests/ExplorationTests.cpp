@@ -2717,6 +2717,7 @@ struct WorldExplorationTests
         assert(w.StorageOpen() && original>=2);
         w.TransferQuantity(true,Wood,2);
         assert(w.m_Resources[Wood]==2 && w.ContainerFinds(key)[Wood]==original-2);
+        assert(w.m_Gesture==4 && w.m_GestureEnd>w.m_WorldSeconds);
         assert(w.SaveGame(path,true));
         loaded=W::LoadGame(path,nullptr,1280,720);
         assert(loaded);

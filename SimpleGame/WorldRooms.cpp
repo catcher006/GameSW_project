@@ -1123,6 +1123,7 @@ int PrototypeWorld::TakeFind(int item,int requested)
     }
     m_Age.Sync(item,m_Resources[item]);m_Age.Add(item,n,0.f);
     m_Resources[item]+=n;
+    Gesture(item==rule.item && rule.tool?3:4);
     m_Sounds.emit(GameSound::Cue::Pickup);
     return n;
 }
