@@ -1485,11 +1485,10 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
     }
     if(m_Renderer->HasPhotoAssets())
     {
-        enum class RoadMark { WhitePaint, YellowPaint, MineralInlay };
         const float halfScreenWidth=m_WindowWidth*.5f,halfScreenHeight=m_WindowHeight*.5f;
         // World-space paint uses the measured asphalt centre and both road edges.
         auto paint=[&](const RoadPaintSegment& road,float a0,float a1,
-                       float b0,float b1,RoadMark mark,float opacity) {
+                       float b0,float b1,float opacity) {
             // Reject the complete polygon if any covered cell belongs to a junction.
             const float wx0=road.x+(road.alongX?a0:b0),wx1=road.x+(road.alongX?a1:b1);
             const float wy0=road.y+(road.alongX?b0:a0),wy1=road.y+(road.alongX?b1:a1);
@@ -1513,9 +1512,7 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
             const auto vertical=std::minmax({points[1],points[3],points[5],points[7]});
             if(horizontal.second < -halfScreenWidth || horizontal.first > halfScreenWidth ||
                 vertical.second < -halfScreenHeight || vertical.first > halfScreenHeight) return;
-            if(mark==RoadMark::MineralInlay) m_Renderer->DrawRoadPaintQuad(points,.56f,.70f,.75f,opacity);
-            else if(mark==RoadMark::YellowPaint) m_Renderer->DrawRoadPaintQuad(points,.96f,.76f,.26f,opacity);
-            else m_Renderer->DrawRoadPaintQuad(points,.92f,.92f,.86f,opacity);
+            m_Renderer->DrawRoadPaintQuad(points,.56f,.70f,.75f,opacity);
         };
         const float paintRadius=radius+2.f;
         auto drawRoad=[&](const RoadPaintSegment& road) {
@@ -1525,24 +1522,21 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
             const auto carriageway=GetTerrain(roadX,roadY);
             const bool detailedRoad=m_BackgroundPilotEnabled &&
                 (road.bridgeDeck || carriageway==Terrain::Road || carriageway==Terrain::Bridge);
-            const bool referenceLook=m_BackgroundReferenceLook && IsBackgroundPilot(roadX,roadY);
-            if(referenceLook && detailedRoad && !road.crossingDirection) return;
-            const float wear=Noise(int(road.x),int(road.y),1201);
-            const float alpha=.73f+wear*.16f;
-            const float edge=road.halfWidth-0.30f;
+            const float alpha=.90f;
+            const float edge=road.halfWidth-.10f;
             if(road.crossingDirection) {
                 const bool negativeSide=(road.crossingDirection>0)==road.alongX;
                 const float from=negativeSide?-edge:.13f,to=negativeSide?-.13f:edge;
                 if(detailedRoad) {
                     // Twin inset strips and short threshold marks delimit the pedestrian zone.
-                    paint(road,-.52f,-.44f,-edge,edge,RoadMark::MineralInlay,alpha);
-                    paint(road,.44f,.52f,-edge,edge,RoadMark::MineralInlay,alpha);
+                    paint(road,-.52f,-.44f,-edge,edge,alpha);
+                    paint(road,.44f,.52f,-edge,edge,alpha);
                     for(int sign:{-1,1}) for(int bar=0;bar<3;++bar) {
                         const float lateral=sign*(edge-.13f-bar*.19f);
-                        paint(road,-.27f,.27f,lateral-.028f,lateral+.028f,RoadMark::MineralInlay,.64f);
+                        paint(road,-.27f,.27f,lateral-.028f,lateral+.028f,.64f);
                     }
                     const float stop=road.crossingDirection>0?-.89f:.89f;
-                    paint(road,stop-.033f,stop+.033f,from,to,RoadMark::MineralInlay,alpha);
+                    paint(road,stop-.033f,stop+.033f,from,to,alpha);
                     return;
                 }
                 // Zebra bars run ALONG traffic, repeated ACROSS the road width.
@@ -1550,42 +1544,24 @@ void PrototypeWorld::DrawGround(double* backgroundDrawMs)
                 const float start=-float(bars-1)*0.125f;
                 for(int bar=0;bar<bars;++bar) {
                     const float b=start+bar*0.25f;
-                    paint(road,-0.50f,0.50f,b-0.065f,b+0.065f,RoadMark::WhitePaint,alpha);
+                    paint(road,-0.50f,0.50f,b-0.065f,b+0.065f,alpha);
                 }
                 // Stop lines are outside the crossing, one per incoming half-road.
                 // Only the incoming carriageway gets a stop line, behind its crossing.
                 if(road.crossingDirection>0)
-                    paint(road,-0.92f,-0.85f,from,to,RoadMark::WhitePaint,alpha);
-                else paint(road,0.85f,0.92f,from,to,RoadMark::WhitePaint,alpha);
+                    paint(road,-0.92f,-0.85f,from,to,alpha);
+                else paint(road,0.85f,0.92f,from,to,alpha);
                 return;
             }
             if(road.nearJunction) return;
             const float station=road.alongX?road.x:road.y;
-            const bool laneDash=int(floorf(station))%2!=0;
-            const int lanesPerDirection=(std::min)(5,(std::max)(1,int((road.halfWidth*4.f-.9f)/3.5f)));
-            const float laneWidth=(edge-.17f)/lanesPerDirection;
-            for(int sign : {-1,1}) {
-                if(detailedRoad) {
-                    // An interrupted datum keeps opposing traffic and lanes legible beside the optical modules.
-                    const float center=lanesPerDirection>1?sign*.062f:0.f;
-                    if(lanesPerDirection>1 || sign==1)
-                        paint(road,-.34f,.34f,center-.024f,center+.024f,RoadMark::MineralInlay,.59f);
-                    if(laneDash) for(int lane=1;lane<lanesPerDirection;++lane) {
-                        const float b=sign*lane*laneWidth;
-                        paint(road,-.24f,.24f,b-.019f,b+.019f,RoadMark::MineralInlay,.44f);
-                    }
-                    continue;
-                }
-                if(lanesPerDirection>1) {
-                    const float offset=sign*0.05f;
-                    paint(road,-0.50f,0.50f,offset-0.018f,offset+0.018f,RoadMark::YellowPaint,alpha);
-                } else if(sign==1) paint(road,-0.50f,0.50f,-0.020f,0.020f,RoadMark::YellowPaint,alpha);
-                paint(road,-0.50f,0.50f,sign*edge-0.025f,sign*edge+0.025f,RoadMark::WhitePaint,alpha*0.85f);
-                for(int lane=1;lane<lanesPerDirection;++lane) {
-                    if(!laneDash) continue;
-                    const float b=sign*lane*laneWidth;
-                    paint(road,-0.375f,0.375f,b-0.020f,b+0.020f,RoadMark::WhitePaint,alpha);
-                }
+            // Keep the service lamps and arrows at the outer edges unobstructed.
+            const int lanes=road.lanes();
+            if(lanes<1) return;
+            paint(road,-.50f,.50f,-.033f,.033f,alpha);
+            if(int(floorf(station))%2!=0) for(int lane=1;lane<lanes;++lane) {
+                const float b=road.boundary(lane);
+                for(int sign:{-1,1}) paint(road,-.34f,.34f,sign*b-.026f,sign*b+.026f,.82f);
             }
         };
         if(m_RenderIndex.roadOrder.empty() || m_RenderIndex.roadOrder.size()!=m_RoadPaintSegments.size()) {

@@ -538,10 +538,8 @@ void main()
             float next=texture(u_PlayerAssets,vec3(v_Uv,float(u_PlayerNextFrame))).a;
             FragColor=vec4(v_Color.rgb,mix(current,next,u_PlayerFrameBlend)*v_Color.a);
         } else if(v_TextureLayer==2050) {
-            vec2 world=surfaceWorld();
-            float grain=surfaceNoise(world*14.0);
-            FragColor=vec4(v_Color.rgb*(0.83+grain*0.17),
-                v_Color.a*smoothstep(0.07,0.24,grain));
+            // Lane separators must not acquire holes from surface noise.
+            FragColor=v_Color;
         } else if(v_TextureLayer==2048 || v_TextureLayer==2049 || v_TextureLayer==2051) {
             FragColor=waterSurface(surfaceWorld(),v_TextureLayer);
         } else if(v_TextureLayer==2052) {
