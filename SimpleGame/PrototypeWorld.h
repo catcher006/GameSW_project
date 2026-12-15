@@ -762,6 +762,9 @@ private:
     CarPose TransitPose(const PublicCar& car) const;
     int TransitSignal(const PublicCar& car) const;
     bool OuterLane(WalkTile p) const;
+    void AddTrafficSound(GameSound::Scene& scene) const;
+    float m_NextPedestrianCue=0.f;
+    int m_LastSignalBeat=-1;
     std::vector<PublicCar> m_Cars;
     int m_Boarding=-1,m_Riding=-1;
     TripPlan m_Trip{};

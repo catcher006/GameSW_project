@@ -1727,7 +1727,7 @@ struct WorldExplorationTests {
         w.m_WorldSeconds=0;
         assert(GlDiagnostics::Error("street fixtures")==GL_NO_ERROR);
     }
-    static void CheckCar(PrototypeWorld& w,Renderer& r)
+    static void CheckCar(PrototypeWorld& w,Renderer& r,const char* movie)
     {
         auto& car=w.m_Cars.front();
         w.m_Interior={};w.m_PlayerFloor=0;w.m_PlayerElevation=0;w.m_PlayerUsesBuildingSurface=false;
@@ -1790,6 +1790,45 @@ struct WorldExplorationTests {
             w.InteractAt(((p%captureWidth)+.5f-captureWidth*.5f)/r.ViewZoom(),
                 ((p/captureWidth)+.5f-captureHeight*.5f)/r.ViewZoom());
             assert(w.TransitOpen()==(dx<1.f));
+        }
+        if(movie) {
+            GameSound::Mixer mixer;
+            std::ofstream pcm(std::string(movie)+".pcm",std::ios::binary);
+            std::int16_t samples[2*GameSound::Rate/30];
+            int frame=0;
+            auto capture=[&](int count) {
+                while(count-->0) {
+                    w.Render(w.WorldSeconds());
+                    mixer.render(samples,GameSound::Rate/30,w.SoundScene(),w.TakeSoundEvents(),.86f);
+                    pcm.write(reinterpret_cast<const char*>(samples),sizeof(samples));
+                    assert(pcm.good() && SaveFrameBitmap((std::string(movie)+std::to_string(frame++)+".bmp").c_str(),ReadFramePixels()));
+                }
+            };
+            capture(22);
+            for(int row=0;row<PrototypeWorld::StreetMap::Rows;++row) {
+                w.SelectTransit(row);
+                if(w.TransitPlan().ready && w.m_TripRoute.size()>=12 && w.m_TripRoute.size()<60) break;
+            }
+            if(!w.TransitPlan().ready || w.m_TripRoute.size()>=60) {
+                for(int i=0;i<int(w.m_StreetMap.places.size());++i) {
+                    const auto& place=w.m_StreetMap.places[i];
+                    const float distance=hypotf(place.x-car.X(),place.y-car.Y());
+                    if(distance<8 || distance>28) continue;
+                    w.PlanTrip(place);
+                    if(w.TransitPlan().ready && w.m_TripRoute.size()<60) break;
+                }
+            }
+            assert(w.TransitPlan().ready);
+            capture(19);
+            w.DepartTransit();assert(w.Riding());
+            for(int n=0;n<540 && w.Riding();++n) {
+                w.Update(1.f/30);
+                capture(1);
+            }
+            assert(!w.Riding());
+            capture(36);
+            std::cout<<"PASS: transit audio frames "<<frame<<std::endl;
+            return;
         }
         assert(SaveFrameBitmap("../Release/car41.bmp",ReadFramePixels()));
         for(int row=0;row<PrototypeWorld::StreetMap::Rows && !w.TransitPlan().ready;++row) w.SelectTransit(row);
@@ -4682,7 +4721,7 @@ int main(int argc, char** argv) {
         assert(!glfwGetWindowAttrib(window,GLFW_VISIBLE));
         {
             PrototypeWorld world(&renderer,captureWidth,captureHeight,20260915u);
-            WorldExplorationTests::CheckCar(world,renderer);
+            WorldExplorationTests::CheckCar(world,renderer,argc>2?argv[2]:nullptr);
         }
         PrototypeWorld outerStreet(&renderer,captureWidth,captureHeight,1u);
         WorldExplorationTests::CheckStraightRoad(outerStreet,renderer);

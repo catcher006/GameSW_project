@@ -29,6 +29,25 @@ std::wstring TransitKey(const std::wstring& text)
 }
 }
 
+void PrototypeWorld::AddTrafficSound(GameSound::Scene& scene) const
+{
+    for(int i=0;i<int(m_Cars.size());++i) {
+        const auto& c=m_Cars[i];
+        if(c.passenger==EmptyCar) continue;
+        const float speed=fminf(1.f,fmaxf(0.f,c.speed/TransitSpeed));
+        if(i==m_Riding) { scene.traffic[0]={speed,1,0,0};continue; }
+        const float dx=c.X()-m_PlayerX,dy=c.Y()-m_PlayerY;
+        const float distance=hypotf(dx,dy);
+        if(distance>=10.f) continue;
+        const float level=.78f*(1-distance*.1f)/(1+.15f*distance*distance);
+        const float pan=.88f*(dx-dy)*.70710678f/fmaxf(1.f,distance);
+        auto& side=scene.traffic[pan<0?1:2];
+        if(level<=side.level) continue;
+        const float radial=-(dx*c.direction[0]+dy*c.direction[1])/fmaxf(1.f,distance);
+        side={speed,level,pan,speed*fmaxf(-1.f,fminf(1.f,radial))};
+    }
+}
+
 void PrototypeWorld::InitializeTransit()
 {
     BuildTraffic();
@@ -89,6 +108,7 @@ void PrototypeWorld::BoardCar(int i)
     OpenStreetMap();
     if(!m_MapOpen) return;
     m_Boarding=i;
+    m_Sounds.emit(GameSound::Cue::Board);
     m_PlayerVelocity={};
     m_Trip={};m_TripRoute.clear();
     SearchTransit(L"");
@@ -247,6 +267,7 @@ void PrototypeWorld::SelectMapPoint(float u,float v)
         m_Destination=p;m_MapDirty=true;DismissDialogue();return;
     }
     PlanTrip(p);
+    if(m_Trip.ready) m_Sounds.emit(GameSound::Cue::Route);
     ShowTransitMap(MapZoom::Refresh);
 }
 
@@ -255,6 +276,7 @@ void PrototypeWorld::SelectTransit(int row)
     const int i=m_StreetMap.first+row;
     if(!TransitOpen() || row<0 || row>=StreetMap::Rows || i>=int(m_StreetMap.places.size())) return;
     PlanTrip(m_StreetMap.places[i]);
+    if(m_Trip.ready) m_Sounds.emit(GameSound::Cue::Route);
     if(m_StreetMap.choosing) ShowTransitMap(MapZoom::Fit);
 }
 
@@ -308,6 +330,8 @@ void PrototypeWorld::DepartTransit()
     car.destination={{int(std::lround(target.x)),int(std::lround(target.y))}};
     car.stopping=false;
     BeginCameraBlend();
+    m_Sounds.emit(GameSound::Cue::Depart);
+    m_LastSignalBeat=-1;m_NextPedestrianCue=0.f;
     m_Destination=target;m_Riding=i;m_MapDirty=true;
     m_PlayerX=car.X();m_PlayerY=car.Y();m_PlayerVelocity={};
     DismissDialogue();
@@ -559,6 +583,8 @@ void PrototypeWorld::ReleaseCar(int index,bool arrived)
     }
     if(passenger==PlayerPassenger) {
         BeginCameraBlend();
+        m_Sounds.emit(GameSound::Cue::ExitCar);
+        if(arrived) m_Sounds.emit(GameSound::Cue::Arrive);
         m_Riding=-1;m_PlayerX=x;m_PlayerY=y;m_PlayerVelocity={};
         SetDialogue(arrived?L"도착했습니다. 입구까지 지도 안내를 따라가세요.":L"정차했습니다. 공공차에서 내렸습니다.");
     } else if(passenger>=0) {
@@ -767,6 +793,11 @@ void PrototypeWorld::UpdateTransit(float dt)
             const float remaining=WorldContent::TilesToMetres(float(car.route.size())-car.progress);
             float cap=fminf(TransitCurves(car,nullptr),sqrtf(4.f+18.f*remaining));
             const float pedestrian=PedestrianDistance(car);
+            if(i==m_Riding && pedestrian<=1.25f+car.speed*car.speed/48.f &&
+               m_WorldSeconds>=m_NextPedestrianCue) {
+                m_Sounds.emit(GameSound::Cue::Pedestrian);
+                m_NextPedestrianCue=m_WorldSeconds+3.f;
+            }
             if(pedestrian<=1.25f) {car.speed=0.f;car.yielding=true;break;}
             cap=fminf(cap,sqrtf(48.f*(pedestrian-1.25f)));
             if(car.pace<=.01f) {car.speed=0.f;car.waitingForCar=true;break;}
@@ -794,6 +825,11 @@ void PrototypeWorld::UpdateTransit(float dt)
         car.blockedFor=car.waitingForCar?car.blockedFor+dt:0.f;
         if(car.retry>0.f) car.speed=0.f;
         if(car.passenger==PlayerPassenger) {
+            const int beat=int(m_WorldSeconds/.66f);
+            if(!car.route.empty() && beat!=m_LastSignalBeat && fmodf(m_WorldSeconds,.66f)<.36f && TransitSignal(car)) {
+                m_Sounds.emit(GameSound::Cue::Indicator);
+                m_LastSignalBeat=beat;
+            }
             m_PlayerX=car.X();m_PlayerY=car.Y();
         } else {
             auto& n=m_Residents[car.passenger];

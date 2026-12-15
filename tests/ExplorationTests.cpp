@@ -4115,6 +4115,8 @@ struct WorldExplorationTests
         w.RefuelTransit();assert(w.m_Trip.ready && !w.FuelInBag());
         w.DepartTransit();assert(w.Riding() && !w.TransitOpen());
         assert(car.destination==access && w.Destination().site==selected);
+        const auto departure=w.TakeSoundEvents();
+        assert((departure&GameSound::bit(GameSound::Cue::Depart)) && w.SoundScene().traffic[0].level==1.f);
         w.m_Thirst=30.f;
         ++w.m_Resources[ItemArt::Water];
         w.ShowResources();
@@ -4136,6 +4138,7 @@ struct WorldExplorationTests
             walker.worldX=float(car.route.back()[0]);walker.worldY=float(car.route.back()[1]);
             for(int tick=0;tick<12;++tick) w.UpdateTransit(.25f);
             assert(car.yielding && car.progress==0.f && car.tile==start && car.fuel==W::FuelRange);
+            assert(w.TakeSoundEvents()&GameSound::bit(GameSound::Cue::Pedestrian));
             assert(car.wheelAngle==0.f);
             walker=saved;
             const auto target=car.route.back();
@@ -4149,6 +4152,7 @@ struct WorldExplorationTests
         }
         w.Update(.1f);
         assert(car.progress>0 && car.fuel<W::FuelRange);
+        assert(w.SoundScene().traffic[0].speed>0);
         const auto path=SaveFixturePath();
         assert(w.SaveGame(path,true));
         auto reload=W::LoadGame(path,nullptr,1280,720);
@@ -4164,6 +4168,9 @@ struct WorldExplorationTests
         assert(parked.direction==r.LaneHeading(landing));
         assert(r.OuterLane(parked.tile));
         assert(!r.Riding() && parked.tile==landing && parked.passenger==W::EmptyCar && r.CanBoard(0));
+        const auto arrival=r.TakeSoundEvents();
+        assert((arrival&GameSound::bit(GameSound::Cue::Arrive)) && (arrival&GameSound::bit(GameSound::Cue::ExitCar)));
+        assert(r.SoundScene().traffic[0].level==0);
         assert(std::abs(parked.fuel-(W::FuelRange-distance))<.12f);
         r.m_MoveLeft=false;
         r.BoardCar(0);r.SearchTransit(L"내 거처");assert(r.m_Trip.ready);
