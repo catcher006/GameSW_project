@@ -298,7 +298,10 @@ void PrototypeWorld::BuildRoom(const InteriorTarget& room,int floorId,int key,bo
         // Keep a signature find and shuffle the other distinct products.
         for(unsigned i=unsigned(stock.size()-1);i>1;--i) std::swap(stock[i],stock[1+draw(i)]);
         size_t next=0;
-        auto nextItem=[&]() {
+        const bool ammo=floorId==0 && (T(type)==T::PoliceStation || T(type)==T::PeacetimeGarrison ||
+            T(type)==T::FireRescueStation || T(type)==T::CommonStorage || T(type)==T::PublicShelter);
+        auto nextItem=[&]() -> int {
+            if(ammo && supplies.size()==2) return ItemArt::Ammo;
             if(harvest && supplies.size()==1) return rule.item;
             while(next<stock.size() && harvest && stock[next]==rule.item) ++next;
             return next==stock.size()?-1:stock[next++];
@@ -804,11 +807,16 @@ void PrototypeWorld::CollectSupply(int index)
         return;
     }
     const int item=RoomSupplies()[index].item;
-    ++m_Resources[item];
+    if(item==ItemArt::Ammo) {
+        const int rounds=(std::min)(6,(std::numeric_limits<int>::max)()-m_Weapons.reserve);
+        if(!rounds) return;
+        m_Weapons.reserve+=rounds;
+        SetDialogue("[수집] 탄약 +"+std::to_string(rounds));
+    } else ++m_Resources[item];
     m_TakenSupplies[SupplyKey()]|=1u<<index;
     Gesture(4);
     ItemSound(item);
-    NotifyPickup(item);
+    if(item!=ItemArt::Ammo) NotifyPickup(item);
 }
 
 void PrototypeWorld::GatherResource(int requestedSupply)

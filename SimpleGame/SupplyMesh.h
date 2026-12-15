@@ -876,6 +876,12 @@ struct Builder {
             }
             break;
         }
+        case Ammo:
+            box(0,0,0,.56f,.35f,.23f,0x273948);
+            box(0,0,.23f,.60f,.39f,.06f,0x465668);
+            for(int stripe=-1;stripe<=1;++stripe)
+                box(stripe*.13f,0,.29f,.065f,.24f,.015f,0xffbd57);
+            break;
         case Pistol:
             box(0,0,-.04f,.072f,.088f,.17f,0x182633);
             box(0,0,.14f,.105f,.126f,.28f,0x202f40);

@@ -209,7 +209,7 @@ bool PrototypeWorld::RecoverRemains(int requested)
             remains.weapons.ammo=0;
             ++recovered;
         }
-        if(m_Weapons.hasGun && remains.weapons.reserve>0) {
+        if(remains.weapons.reserve>0) {
             const int count=(std::min)((std::numeric_limits<int>::max)()-m_Weapons.reserve,remains.weapons.reserve);
             m_Weapons.reserve+=count;
             remains.weapons.reserve-=count;
@@ -369,7 +369,7 @@ void PrototypeWorld::Pickup()
 		{
 			m_Weapons.hasGun = true;
 			m_Weapons.ammo = PlayerWeapons::MagazineSize;
-			m_Weapons.reserve = 18;
+			m_Weapons.reserve += (std::min)(18, (std::numeric_limits<int>::max)()-m_Weapons.reserve);
 			SetDialogue("[개인 장비함] 권총과 탄약을 받았습니다. 우클릭으로 전투 전환 · 좌클릭으로 공격");
             m_FeedbackItem=ItemArt::Pistol;
             m_Sounds.emit(GameSound::Cue::Pickup);

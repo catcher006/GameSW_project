@@ -833,6 +833,8 @@ void PrototypeWorld::RefreshBag(int group)
     if(m_Weapons.hasGun) {
         m_BagItems.push_back({ItemArt::Pistol,m_Weapons.ammo,0,L"장비 선택"});
         m_BagItems.push_back({ItemArt::Ammo,m_Weapons.reserve,0,L"장전"});
+    } else if(m_Weapons.reserve>0) {
+        m_BagItems.push_back({ItemArt::Ammo,m_Weapons.reserve,0,L"보유 탄약"});
     }
     if(m_HasGatheringTool) m_BagItems.push_back({ItemArt::Pick,1,0,std::wstring(m_HandTool==ItemArt::Pick?L"오른손 · 내구 ":L"채집 · 내구 ")+std::to_wstring(m_ToolUses)});
     if(HasDrill()) m_BagItems.push_back({ItemArt::Drill,1,0,std::wstring(m_HandTool==ItemArt::Drill?L"오른손 · 내구 ":L"착암 · 내구 ")+std::to_wstring(m_DrillUses)});
