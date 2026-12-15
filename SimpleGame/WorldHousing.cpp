@@ -468,6 +468,13 @@ bool PrototypeWorld::VisitMarket(int index)
     if(n.drinkingWater<2 && n.belongings[ItemArt::Crop]<2 && n.meals<2 &&
        n.belongings[ItemArt::Wood]<2 && n.belongings[ItemArt::MedicalSupplies]<2) return false;
     if(n.nextMarketCheck>m_WorldSeconds) return false;
+    // Stagger optional departures. Never interrupt a trip already under way.
+    if(n.workDestination!=n.market) {
+        const float opening=workingTown?9.f:10.f;
+        if(hour<opening+float(index%4)*.5f) return false;
+        const auto weather=DayLighting::WeatherAt(m_WorldSeed,m_WorldSeconds);
+        if(weather.rain>=.5f || weather.snow>=.5f) return false;
+    }
     if(!WorkshopSafe(n.market)) {n.nextMarketCheck=m_WorldSeconds+20.f;return false;}
     if(n.workDestination!=n.market && n.interior.model<0 && !n.usesBuildingSurface) {
         if(m_WorldSeconds<n.rethinkAt) return false;
