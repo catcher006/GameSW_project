@@ -619,7 +619,7 @@ bool Renderer::DrawPlayerModel(float x,float ground,float elevation,int motion,i
             m_RightTool==ItemArt::Pistol?1.57f-.105f*sinf(3.14159f*PlayerMotion::Unit(m_ArmProgress/.19f)):
             m_ArmAction==3?.28f+1.94f*m_ArmProgress:
             m_ArmAction==6?2.f:m_RightTool==ItemArt::Drill?1.34f:.94f;
-        if(m_RightTool==ItemArt::Pistol) {
+        if(m_RightTool==ItemArt::Pistol && !m_RigPick) {
             // Same local transform as the held mesh, including its wrist pivot.
             const float tip=(.375f-.105f)*.8f;
             const float reach=tip*sinf(m_HandTilt);

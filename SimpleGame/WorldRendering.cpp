@@ -986,7 +986,16 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                         m_Renderer->SetGesture(manner,active?action:manner>=11?std::fmod(m_WorldSeconds*.37f+entry.index*.17f,1.f):
                             std::fmod(2.f*npc.jobProgress/kBenchDuration,1.f));
                         m_Renderer->SetClothing(4+2*(npc.role%3)+variant,0,false,pick,!fullRig);
-                        skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,npc.facing,phase,npc.interior.model<0,
+                        const auto& shot=npc.shot;
+                        const float elapsed=m_WorldSeconds-shot.start;
+                        const bool shooting=shot.guard>=0 && elapsed>=0.f && elapsed<.32f;
+                        int facing=npc.facing;
+                        if((shooting || npc.weapons.reloading) && npc.interior.model<0 && npc.machineRecovery<=0.f) {
+                            m_Renderer->SetHandTool(ItemArt::Pistol);
+                            m_Renderer->SetGesture(shooting?2:18,shooting?elapsed/.32f:npc.weapons.ReloadProgress());
+                            if(shooting) facing=PlayerMotion::Direction(shot.dx-shot.dy,shot.dx+shot.dy);
+                        }
+                        skinned=m_Renderer->DrawPlayerModel(sx,sy,z,motion,facing,phase,npc.interior.model<0,
                             PlayerMotion::Idle,idle,blend,noPack);
                         m_Renderer->SetClothing(0,0,false);
                         m_Renderer->SetGesture(0,0.f);
@@ -1223,6 +1232,16 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
                 }
             }
         }
+    }
+    for(const auto& n:m_Residents) {
+        const auto& t=n.shot;
+        const float age=m_WorldSeconds-t.start;
+        if(age<0.f || age>.16f || t.guard<0) continue;
+        float x,y,X,Y;
+        WorldToScreen(t.x,t.y,&x,&y);
+        WorldToScreen(t.x+t.length*t.dx,t.y+t.length*t.dy,&X,&Y);
+        const float h=WorldContent::ProjectedHeight(.9f);
+        m_Renderer->DrawLine(x,y+h,X,Y+h,2.f/m_Renderer->ViewZoom(),1.f,.76f,.32f,1.f-age/.16f);
     }
     DrawAttackTrace();
     const auto actorsDone=profile?Clock::now():groundDone;
