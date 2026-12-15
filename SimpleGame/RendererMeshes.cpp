@@ -340,7 +340,7 @@ const Renderer::BuildingSunShadow* Renderer::PrepareBuildingSunShadow(int id,con
     glUseProgram(m_BuildingSunProgram.id);
     glUniformMatrix4fv(m_BuildingSunProgram.lightFromLocal,1,GL_FALSE,entry.lightFromLocal.data());
     glUniform1i(m_BuildingSunProgram.skipPartOpacity,!usePartOpacity);
-    glUniform1i(m_BuildingSunProgram.useDoorMotion,doorProgress>0.f);
+    glUniform1i(m_BuildingSunProgram.useDoorMotion,doorProgress!=0.f);
     glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,2.f);
     DrawLivingMesh(m_LivingGpu[id],exterior);
     glDisable(GL_POLYGON_OFFSET_FILL);
@@ -470,7 +470,7 @@ bool Renderer::DrawMeshAt(int id,float sx,float sy,int facingX,int facingY,
         supply?&SupplyMesh::asset(id-ModularBuildings::ModelCount):ModularBuildings::Get(id);
     if(!model) return false;
 
-    const auto* door=visibility.doorProgress>0.f?BuildingDoors::Get(id):nullptr;
+    const auto* door=visibility.doorProgress!=0.f?BuildingDoors::Get(id):nullptr;
     const bool useDoorMotion=door && !door->leaves.empty();
     const float doorProgress=useDoorMotion?visibility.doorProgress:0.f;
     auto drawBounds=model->bounds;

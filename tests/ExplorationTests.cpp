@@ -819,6 +819,29 @@ struct WorldExplorationTests
             const auto entrance=world.FindInteriorEntrance();
             if(entrance.model!=model || entrance.index!=index || entrance.facility!=facility) return false;
             CheckInterior(world,entrance);
+            if(model==0) {
+                const auto entry=ModularBuildings::MainEntry(model).position;
+                const auto at=DoorWorldPosition(entrance,entry.x,entry.y+.65f);
+                world.m_Interior=entrance;
+                world.m_PlayerX=at[0];world.m_PlayerY=at[1];world.m_PlayerElevation=entry.z;
+                const auto bag=world.m_BackpackState;
+                const auto ground=world.m_BackpackGround;
+                world.m_BackpackGround={at[0],at[1],entry.z,0,true,entrance};
+                world.m_BackpackState=PrototypeWorld::BackpackState::Grounded;
+                assert(world.BackpackWithinReach() && world.AtInteriorDoor());
+                const auto before=world.GetFrameProfilePositions();
+                for(bool open:{true,false}) {
+                    assert(world.GetInteractionPrompt().find(open?L"E 문 열기":L"E 문 닫기")!=std::wstring::npos);
+                    world.ContextAction();
+                    assert(world.BackpackWithinReach());
+                    for(int step=0;step<40;++step) world.AdvanceDoors(.05f);
+                    assert(world.DoorPose(facility,index)==(open?1.f:0.f));
+                    assert(world.GetFrameProfilePositions()==before);
+                }
+                world.m_BackpackGround=ground;
+                world.m_BackpackState=bag;
+                world.m_Interior={};world.m_PlayerElevation=0.f;
+            }
             return true;
         };
         bool checkedBuilding=false,checkedFacility=false;
@@ -6956,6 +6979,12 @@ int main(int argc,char** argv) {
     }
     if(argc>=3 && std::strcmp(argv[1],"--first-pump")==0) {
         for(int i=2;i<argc;++i) WorldExplorationTests::CheckFirstPump(std::stoul(argv[i]));
+        return 0;
+    }
+    if(argc==2 && std::strcmp(argv[1],"--doors")==0) {
+        auto world=std::make_unique<PrototypeWorld>(nullptr,1280,720,20260915u);
+        WorldExplorationTests::CheckBuildingEntry(*world);
+        WorldExplorationTests::CheckPlacedDoorways(*world);
         return 0;
     }
     if(argc==2 && std::strcmp(argv[1],"--combat-reload")==0) {

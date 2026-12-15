@@ -584,7 +584,7 @@ bool PrototypeWorld::CanReachFurniture(int index,float range) const
     if(std::hypot(dx-ex,dy-ey)>range) return false;
     const auto* layout=BuildingInterior::Get(m_Interior.model);
     if(!layout) return false;
-    const auto door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const auto door=DoorPose(m_Interior.facility,m_Interior.index);
     const auto from=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
     const auto to=InteriorLocalPosition(m_Interior,item.x+WorldContent::MetresToTiles(ex),
         item.y+WorldContent::MetresToTiles(ey),item.z);
@@ -758,7 +758,7 @@ int PrototypeWorld::NearbySupply(int requested) const
     const unsigned taken=TakenSupplies();
     const auto from=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
     const auto* layout=BuildingInterior::Get(m_Interior.model);
-    const float door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const float door=DoorPose(m_Interior.facility,m_Interior.index);
     float best=requested<0?1.45f:1.501f;
     int nearest=-1;
     for(int i=0;i<int(items.size());++i) {

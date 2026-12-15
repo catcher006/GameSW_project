@@ -66,6 +66,7 @@ public:
     void SetBatchPick(unsigned id);
     void TagLoot(unsigned pick,int item,float distance,float x,float y);
     Pick FocusedLoot(const void* owner,int site,int floor) const;
+    void PreferDoorPrompt() { m_HideLootLabels=true; }
     int NearLootItem() const {return m_CloseItem;}
     Pick PickAt(const void* owner,int site,int floor,float screenX,float screenY) const;
     void SetPointer(double x,double y) {m_PointerX=x;m_PointerY=y;} // window fraction, top left origin
@@ -375,6 +376,7 @@ private:
     GLint m_LootHintLocation=-1;
     void BindLootLabels(bool hover);
     std::vector<unsigned char> m_LootRows;
+    bool m_HideLootLabels=false;
     int m_CloseItem=-1;
     unsigned m_ClosePick=0;
     float m_CloseDistance=0,m_CloseX=0,m_CloseY=0;

@@ -2599,9 +2599,39 @@ struct WorldExplorationTests {
             walk(0,-1,travel);
             assert(world.m_Interior.model<0);
             world.Interact();
+            if(world.IsInteriorDoorOpen(facility,index)) {
+                const auto feet=world.InteriorLocalPosition(target,world.m_PlayerX,world.m_PlayerY,world.m_PlayerElevation);
+                const float pose=world.DoorPose(facility,index);
+                std::cerr<<"Exit blocked model="<<model<<" pose="<<pose<<" local="<<feet.x-door.x<<","<<feet.y-door.y
+                         <<" player="<<BuildingDoors::Sweeps(model,feet,pose,0.f)
+                         <<" occupied="<<world.DoorSweepBlocked(target,pose,0.f)<<std::endl;
+            }
             assert(!world.IsInteriorDoorOpen(facility,index));
             for(int i=0;i<40;++i) world.AdvanceDoors(.05f);
             assert(world.DoorProgress(facility,index)==0.f);
+            if(model==0 && !profile) {
+                const auto inside=Rotate({door.x,door.y+.65f,door.z},facingX,facingY);
+                world.m_Interior=target;
+                world.m_PlayerElevation=door.z;
+                Position(world,x+WorldContent::MetresToTiles(inside.x),y+WorldContent::MetresToTiles(inside.y),world.ActiveChunkRadius());
+                const auto closed=draw("door-inside-closed",model);
+                assert(world.AtInteriorDoor());
+                assert(RendererAssetTests::PickPixel(renderer,Renderer::PickKind::Door,world.HomeAddress(target))<captureWidth*captureHeight);
+                world.ContextAction();
+                for(int i=0;i<40;++i) world.AdvanceDoors(.05f);
+                assert(world.DoorPose(facility,index)==1.f);
+                const auto swung=draw("door-inside-open",model);
+                assert(swung!=closed);
+                if(capturePrefix) {
+                    assert(SaveFrameBitmap((std::string(capturePrefix)+"-inside-closed.bmp").c_str(),closed));
+                    assert(SaveFrameBitmap((std::string(capturePrefix)+"-inside-open.bmp").c_str(),swung));
+                }
+                world.ContextAction();
+                for(int i=0;i<40;++i) world.AdvanceDoors(.05f);
+                assert(world.DoorPose(facility,index)==0.f);
+                world.m_Interior={};world.m_PlayerElevation=0.f;
+                Position(world,positions[0],positions[1],world.ActiveChunkRadius());
+            }
             draw("exit",model);
             assert(renderer.ModelStats().models>0 && renderer.ModelStats().hiddenParts>=HiddenRenderedParts(asset,{}));
             return true;
@@ -2611,6 +2641,8 @@ struct WorldExplorationTests {
         for(size_t i=0;i<world.m_Buildings.size() && !residence;++i) {
             const auto& parcel=world.m_Buildings[i];
             if(parcel.facingX!=-1 || parcel.model!=0) continue;
+            // Use an unoccupied house so the owner does not come to the door during the stair walk.
+            if(world.HomeResident(int(world.m_Facilities.size()+i))>=0) continue;
             residence=check(parcel.x,parcel.y,parcel.facingX,parcel.facingY,0,int(i),false);
         }
         bool shop=false,workshop=false;

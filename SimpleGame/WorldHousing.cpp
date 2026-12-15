@@ -148,7 +148,7 @@ bool PrototypeWorld::CanUseHomeSpot(HomeUse use) const
     if(distance>1.25f || std::abs(dz)>.3f) return false;
     const auto* layout=BuildingInterior::Get(m_Interior.model);
     if(!layout) return false;
-    const float door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const float door=DoorPose(m_Interior.facility,m_Interior.index);
     const int steps=(std::max)(1,int(std::ceil(distance/.10f)));
     for(int i=0;i<=steps;++i) {
         const float t=float(i)/steps;

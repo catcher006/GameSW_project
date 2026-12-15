@@ -72,7 +72,8 @@ inline Assembly BuildAssembly(int id,const ModularBuildings::Model& model) {
             const bool right=id==0 || slot==1;
             leaf.pivot={right?box.maximum.x:box.minimum.x,
                 (box.minimum.y+box.maximum.y)*.5f,box.minimum.z};
-            leaf.motion=right?-quarterTurn:quarterTurn;
+            // MainEntry faces local -Y, regardless of the parcel rotation.
+            leaf.motion=right?quarterTurn:-quarterTurn;
             const float radius=std::hypot(box.maximum.x-box.minimum.x,box.maximum.y-box.minimum.y);
             door.sweepDistance=(std::max)(door.sweepDistance,radius*quarterTurn);
         } else {

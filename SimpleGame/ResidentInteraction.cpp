@@ -239,6 +239,10 @@ void PrototypeWorld::ContextAction()
         return;
     }
     DismissDialogue();
+    if(AtInteriorDoor()) {
+        if(!HandleHomeVisitor(false)) UseDoor(m_Interior);
+        return;
+    }
     // Recheck range at activation. A hovered pickup never falls through to a different object.
     if(m_Renderer && m_Renderer->FocusedLoot(this,HomeAddress(m_Interior),m_PlayerFloor).kind!=Renderer::PickKind::Empty) {
         CollectFocusedLoot();return;
@@ -311,15 +315,19 @@ void PrototypeWorld::UseDoor(const InteriorTarget& target)
     const unsigned key=DoorKey(target.facility,target.index);
     const bool opening=!IsInteriorDoorOpen(target.facility,target.index);
     const float progress=DoorProgress(target.facility,target.index);
-    if(DoorSweepBlocked(target,progress,opening?1.f:0.f)) {
+    const float direction=DoorDirection(target);
+    if(DoorSweepBlocked(target,progress*direction,opening?direction:0.f)) {
         const auto feet=InteriorLocalPosition(target,m_PlayerX,m_PlayerY,m_PlayerElevation);
-        SetDialogue(BuildingDoors::Sweeps(target.model,feet,progress,opening?1.f:0.f)?
+        SetDialogue(BuildingDoors::Sweeps(target.model,feet,progress*direction,opening?direction:0.f)?
             "[문] 문이 이쪽으로 움직입니다. 한 걸음 뒤로 물러나 E를 누르세요.":
             "[문] 주민이 문을 지나고 있습니다. 잠시 후 다시 시도하세요.");
         return;
     }
-    m_InteriorDoors[key]={target,progress,opening};
-    m_Sounds.emit(GameSound::Cue::Door);
+    m_InteriorDoors[key]={target,progress,opening,direction};
+    const auto* assembly=BuildingDoors::Get(target.model);
+    using C=GameSound::Cue;
+    m_Sounds.emit(assembly && assembly->style==BuildingDoors::Style::Slide?(opening?C::Slide:C::SlideClose):
+        assembly && assembly->style==BuildingDoors::Style::Shutter?C::Shutter:opening?C::Door:C::Latch);
     if(!granted) DismissDialogue();
 }
 

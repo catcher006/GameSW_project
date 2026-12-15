@@ -249,7 +249,7 @@ bool PrototypeWorld::InStarterReach(float x,float y) const
     if(!StarterItemsVisible() || std::abs(m_PlayerElevation-m_StarterElevation)>.3f ||
        WorldContent::TilesToMetres(std::hypot(x-m_PlayerX,y-m_PlayerY))>1.3f) return false;
     const auto* layout=BuildingInterior::Get(m_Interior.model);
-    const float door=DoorProgress(m_Interior.facility,m_Interior.index);
+    const float door=DoorPose(m_Interior.facility,m_Interior.index);
     for(int j=0;j<=12;++j) {
         const float t=j/12.f;
         if(layout->BlocksConversation(InteriorLocalPosition(m_Interior,m_PlayerX+(x-m_PlayerX)*t,
@@ -782,7 +782,7 @@ bool PrototypeWorld::CanReachResident(const MovementLocation& origin,const Resid
 
     const auto* layout=inside?BuildingInterior::Get(origin.interior.model):nullptr;
     if(inside && !layout) return false;
-    const float doorProgress=inside?DoorProgress(origin.interior.facility,origin.interior.index):0.f;
+    const float doorProgress=inside?DoorPose(origin.interior.facility,origin.interior.index):0.f;
     const int steps=(std::max)(1,int(std::ceil(WorldContent::TilesToMetres(distance)/.10f)));
     for(int i=0;i<=steps;++i) {
         const float t=float(i)/steps;

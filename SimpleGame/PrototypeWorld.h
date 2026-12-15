@@ -434,6 +434,7 @@ private:
         InteriorTarget target;
         float progress=0.f;
         bool opening=false;
+        float direction=1.f; // Outward by default, locked until fully closed.
     };
     struct MovementLocation {
         float x,y,elevation;
@@ -499,9 +500,12 @@ private:
     int m_PlayerFloor=0;
     float m_PlayerElevation=0.f;
     bool m_PlayerUsesBuildingSurface=false;
+    bool AtInteriorDoor() const;
     InteriorTarget FindInteriorEntrance(bool includeApproach=false,int requested=-1) const;
     static CameraProjection::Point InteriorLocalPosition(const InteriorTarget& target,float x,float y,float elevation);
     float DoorProgress(bool facility,int index) const;
+    float DoorPose(bool facility,int index) const;
+    float DoorDirection(const InteriorTarget& target) const;
     bool IsInteriorDoorOpen(bool facility,int index) const;
     bool DoorSweepBlocked(const InteriorTarget& target,float from,float to) const;
     void AdvanceDoors(float deltaTime);

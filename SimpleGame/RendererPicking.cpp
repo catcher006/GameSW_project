@@ -45,6 +45,11 @@ Renderer::Pick Renderer::FocusedLoot(const void* owner,int site,int floor) const
 // stalls the render loop with a synchronous read of the selection buffer.
 void Renderer::BindLootLabels(bool hover)
 {
+    // E targets the door. Keep the pick data for explicit clicks and F.
+    if(m_HideLootLabels) {
+        glUniform4i(m_LootHintLocation,0,0,0,0);
+        return;
+    }
     const bool mouse=hover && !m_LootRows.empty();
     glUniform4i(m_LootHintLocation,m_CloseItem+1,int(m_CloseX),int(m_CloseY),mouse?int(m_LootRows.size()):0);
     if(!mouse && !m_ClosePick) return;

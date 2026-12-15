@@ -119,8 +119,9 @@ ModularBuildings::Visibility PrototypeWorld::BuildingVisibility(int model,int in
         visibility.activeFloor=m_PlayerFloor;
         visibility.hideRoof=true;
         visibility.cutaway=true;
+        visibility.entranceModel=model;
     }
-    visibility.doorProgress=DoorProgress(facility,index);
+    visibility.doorProgress=DoorPose(facility,index);
     return visibility;
 }
 
@@ -859,10 +860,13 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
             m_Renderer->BeginInteriorLayer();
             float sx,sy;
             WorldToScreen(float(m_Interior.x),float(m_Interior.y),&sx,&sy);
-            SetSiteLife(HomeAddress(m_Interior));
+            const int address=HomeAddress(m_Interior);
+            SetSiteLife(address);
+            const unsigned entrancePick=m_PlayerFloor==0?m_Renderer->RegisterPick(Renderer::PickKind::Door,
+                address,FindInteriorEntrance(false,address).model>=0):0;
             m_Renderer->DrawBuildingModel(m_Interior.model,sx,sy,m_Interior.facingX,m_Interior.facingY,
                 {WorldContent::TilesToMetres(m_PlayerX-m_Interior.x),WorldContent::TilesToMetres(m_PlayerY-m_Interior.y),
-                 1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility));
+                 1.55f+PlayerRenderElevation()},BuildingVisibility(m_Interior.model,m_Interior.index,m_Interior.facility),entrancePick);
             while(nextActor<actors.size() && !insideActor(actors[nextActor])) ++nextActor;
         } else drawOutdoorDiagonal(diagonal);
         const float farEdge=float(centerX+centerY+diagonal);
@@ -1134,7 +1138,9 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
     if(!indoors) m_Renderer->DrawRain(weather,m_WorldSeconds);
     m_Renderer->ResetWorldLight();
     InteractionFocus focus;
-    const int closeItem=m_Renderer->NearLootItem();
+    const bool doorPriority=AtInteriorDoor();
+    if(doorPriority) m_Renderer->PreferDoorPrompt();
+    const int closeItem=doorPriority?-1:m_Renderer->NearLootItem();
     m_RenderedPrompt=Riding()?GetInteractionPrompt(&focus):closeItem==ItemArt::Count?L"E  고철 · 기계부품 회수":
         closeItem>=0?std::wstring(L"E  ")+ItemArt::Name(closeItem)+(closeItem==ItemArt::Cache?L" 열기":L" 줍기"):GetInteractionPrompt(&focus);
     if(focus.width>0) {
@@ -1185,7 +1191,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         const auto door=ModularBuildings::Rotate(local,m_Interior.facingX,m_Interior.facingY);
         WorldToScreen(m_Interior.x+WorldContent::MetresToTiles(door.x),
             m_Interior.y+WorldContent::MetresToTiles(door.y),&doorScreenX,&doorScreenY);
-        doorScreenY+=WorldContent::ProjectedHeight(door.z);
+        doorScreenY+=WorldContent::ProjectedHeight(door.z+ModularBuildings::MainEntry(m_Interior.model).height);
         showDoor=true;
     }
     if(showDoor) {
@@ -1201,7 +1207,7 @@ void PrototypeWorld::Render(float elapsedSeconds,RenderStageProfile* profile)
         const auto hand=m_Renderer->BeamHand();
         const float fx=sinf(m_PlayerYaw),fy=-cosf(m_PlayerYaw);
         const auto* layout=indoors?BuildingInterior::Get(m_Interior.model):nullptr;
-        const float door=layout?DoorProgress(m_Interior.facility,m_Interior.index):0.f;
+        const float door=layout?DoorPose(m_Interior.facility,m_Interior.index):0.f;
         auto* limits=m_Renderer->BeamLimits();
         for(int i=0;i<=16;++i) {
             const float slope=(i-8)/16.f;

@@ -290,8 +290,12 @@ struct Visibility {
     unsigned hiddenRoles=0;
     float doorProgress=0.f;
     bool cutaway=false;
+    int entranceModel=-1;
 };
 inline bool PartVisible(const Part& part,const Visibility& v) {
+    // Keep only the usable exterior entrance in the ground-floor cutaway.
+    if(v.cutaway && v.activeFloor==0 && part.role==Door && !part.collisionOnly &&
+       !(v.hiddenRoles&(1u<<Door)) && IsOperableMainDoorPart(v.entranceModel,part)) return true;
     // Show the supporting storeys using the same aligned indoor shell as the slab.
     if(v.cutaway && (std::max)(0,part.floor)<v.activeFloor) {
         if(part.collisionOnly || part.exteriorOnly || part.roofAttached || (v.hiddenRoles&(1u<<part.role))) return false;
@@ -319,9 +323,12 @@ inline bool Occludes(const Bounds& bounds,Point origin,Point direction) {
 inline float PartOpacity(const Part& part,const Visibility& visibility,Point player,Point eye,
     const Bounds* posedBounds=nullptr) {
     if(!PartVisible(part,visibility))return 0;
+    // A ground-floor door is the only remaining facade landmark in the cutaway.
+    // Keep its silhouette legible even when the player stands directly behind it.
+    const bool entrance=visibility.cutaway && visibility.activeFloor==0 && part.role==Door;
     const auto& bounds=posedBounds?*posedBounds:part.bounds;
     if(bounds.maximum.z>.8f &&
-        (Occludes(bounds,player,eye) || Occludes(bounds,{player.x,player.y,player.z-.65f},eye)))return .28f;
+        (Occludes(bounds,player,eye) || Occludes(bounds,{player.x,player.y,player.z-.65f},eye)))return entrance?.78f:.28f;
     return 1;
 }
 }

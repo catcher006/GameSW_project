@@ -107,6 +107,22 @@ bool PrototypeWorld::IsInteriorDoorOpen(bool facility,int index) const
     return door!=m_InteriorDoors.end() && door->second.opening;
 }
 
+float PrototypeWorld::DoorPose(bool facility,int index) const
+{
+    const auto it=m_InteriorDoors.find(DoorKey(facility,index));
+    return it==m_InteriorDoors.end()?0.f:it->second.progress*it->second.direction;
+}
+
+float PrototypeWorld::DoorDirection(const InteriorTarget& target) const
+{
+    const auto it=m_InteriorDoors.find(DoorKey(target.facility,target.index));
+    if(it!=m_InteriorDoors.end()) return it->second.direction;
+    const auto* door=BuildingDoors::Get(target.model);
+    if(m_Interior.model>=0 || !door || door->style!=BuildingDoors::Style::Hinge) return 1.f;
+    const auto feet=InteriorLocalPosition(target,m_PlayerX,m_PlayerY,m_PlayerElevation);
+    return BuildingDoors::Sweeps(target.model,feet,0.f,1.f)?-1.f:1.f;
+}
+
 bool PrototypeWorld::DoorSweepBlocked(const InteriorTarget& target,float from,float to) const
 {
     const auto wouldTouch=[&](float x,float y,float elevation) {
@@ -138,8 +154,8 @@ void PrototypeWorld::WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarg
     const auto local=InteriorLocalPosition(target,npc.worldX,npc.worldY,npc.elevation);
     const float frontage=local.y-door.position.y;
     const bool align=entering && std::abs(local.x-door.position.x)>.12f;
-    const bool stepBack=entering && frontage>-.85f && !IsInteriorDoorOpen(target.facility,target.index) &&
-        npc.interior.model<0;
+    const bool stepBack=entering && npc.interior.model<0 && !IsInteriorDoorOpen(target.facility,target.index) &&
+        (frontage>-.85f || (frontage>-1.95f && BuildingDoors::Sweeps(target.model,local,0.f,1.f)));
     const auto setGoal=[&](float offset) {
         const auto point=ModularBuildings::Rotate({door.position.x,door.position.y+offset,0.f},
             target.facingX,target.facingY);
@@ -147,17 +163,22 @@ void PrototypeWorld::WalkResidentThroughDoor(ResidentNpc& npc,const InteriorTarg
         npc.goalY=target.y+WorldContent::MetresToTiles(point.y);
     };
     if(align || stepBack) {
-        setGoal((std::min)(-.95f,frontage));
+        setGoal((std::min)(-1.95f,frontage));
         return;
     }
     if(!IsInteriorDoorOpen(target.facility,target.index)) {
         const float progress=DoorProgress(target.facility,target.index);
-        if(DoorSweepBlocked(target,progress,1.f)) {
+        const float direction=progress>0.f?DoorDirection(target):1.f;
+        if(DoorSweepBlocked(target,progress*direction,direction)) {
             npc.goalX=npc.worldX;
             npc.goalY=npc.worldY;
             return;
         }
-        m_InteriorDoors[DoorKey(target.facility,target.index)]={target,progress,true};
+        m_InteriorDoors[DoorKey(target.facility,target.index)]={target,progress,true,direction};
+        const auto* assembly=BuildingDoors::Get(target.model);
+        SpatialSound(assembly && assembly->style==BuildingDoors::Style::Slide?GameSound::Cue::Slide:
+            assembly && assembly->style==BuildingDoors::Style::Shutter?GameSound::Cue::Shutter:GameSound::Cue::Door,
+            npc.worldX,npc.worldY,4.f,.65f);
     }
     setGoal(entering?1.05f:-2.5f);
 }
@@ -170,7 +191,7 @@ void PrototypeWorld::AdvanceDoors(float deltaTime)
         auto& door=it->second;
         const float next=door.opening?(std::min)(1.f,door.progress+step):(std::max)(0.f,door.progress-step);
         if(next!=door.progress) {
-            if(!DoorSweepBlocked(door.target,door.progress,next)) door.progress=next;
+            if(!DoorSweepBlocked(door.target,door.progress*door.direction,next*door.direction)) door.progress=next;
             else if(!door.opening) door.opening=true;
         }
         if(!door.opening && door.progress==0.f) it=m_InteriorDoors.erase(it);
@@ -196,7 +217,7 @@ bool PrototypeWorld::TryMoveCharacter(MovementLocation& location,float x,float y
             float height=0.f;
             int floor=0;
             const auto* layout=BuildingInterior::Get(target.model);
-            const float progress=DoorProgress(target.facility,target.index);
+            const float progress=DoorPose(target.facility,target.index);
             if(layout && layout->TryMove(to.x,to.y,location.elevation,height,progress,&floor,atPortal)) {
                 // The mesh tests the selected doorway. Terrain, props and other buildings still block ground movement.
                 if(!inside && height<.01f && !CanWalk(x,y,&target)) return false;
@@ -275,6 +296,16 @@ bool PrototypeWorld::TryMoveResident(ResidentNpc& npc,float x,float y,const Inte
     return true;
 }
 
+bool PrototypeWorld::AtInteriorDoor() const
+{
+    if(m_Interior.model<0 || m_PlayerFloor!=0 || m_Sleeping || IsIncapacitated() || BackpackBusy()) return false;
+    const auto& entry=ModularBuildings::MainEntry(m_Interior.model);
+    const auto feet=InteriorLocalPosition(m_Interior,m_PlayerX,m_PlayerY,m_PlayerElevation);
+    if(std::abs(feet.x-entry.position.x)>entry.width*.5f+.18f) return false;
+    const auto* door=BuildingDoors::Get(m_Interior.model);
+    return door && !door->leaves.empty() && FindInteriorEntrance().model>=0;
+}
+
 std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
 {
     if(focus) *focus={};
@@ -291,6 +322,22 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         if(car.retry>0.f) return L"우회 경로 확인 중  ·  E 정차 요청";
         return L"자율주행  "+std::to_wstring(metres)+L" m  ·  B 배낭  ·  E 정차";
     }
+    const auto doorLabel=[&]() -> std::wstring {
+        const auto target=FindInteriorEntrance();
+        const auto* door=BuildingDoors::Get(target.model);
+        if(door && !door->leaves.empty()) {
+            const bool open=IsInteriorDoorOpen(target.facility,target.index);
+            const auto progress=DoorPose(target.facility,target.index);
+            const auto feet=InteriorLocalPosition(target,m_PlayerX,m_PlayerY,m_PlayerElevation);
+            if(BuildingDoors::Sweeps(target.model,feet,progress,open?0.f:DoorDirection(target)))
+                return L"문에서 한 걸음 물러나세요";
+            const auto home=HouseDoorPrompt(target,open);
+            if(!home.empty()) return home;
+            return open?L"E 문 닫기":L"E 문 열기";
+        }
+        return {};
+    }();
+    if(AtInteriorDoor()) return doorLabel;
     const int vehicle=NearbyCar();
     if(vehicle>=0) {
         const auto& car=m_Cars[vehicle];
@@ -330,18 +377,7 @@ std::wstring PrototypeWorld::GetInteractionPrompt(InteractionFocus* focus) const
         }
         return L"E 식수 마시기";
     }
-    const auto target=FindInteriorEntrance();
-    const auto* door=BuildingDoors::Get(target.model);
-    if(door && !door->leaves.empty()) {
-        const bool open=IsInteriorDoorOpen(target.facility,target.index);
-        const auto progress=DoorProgress(target.facility,target.index);
-        const auto feet=InteriorLocalPosition(target,m_PlayerX,m_PlayerY,m_PlayerElevation);
-        if(BuildingDoors::Sweeps(target.model,feet,progress,open?0.f:1.f))
-            return L"문에서 한 걸음 물러나세요";
-        const auto home=HouseDoorPrompt(target,open);
-        if(!home.empty()) return home;
-        return open?L"E 문 닫기":L"E 문 열기";
-    }
+    if(!doorLabel.empty()) return doorLabel;
     const int rest=NearbyRestFurniture();
     if(rest>=0) {
         const auto& furniture=RoomDecorations()[rest];

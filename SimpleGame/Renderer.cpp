@@ -794,6 +794,7 @@ void Renderer::BeginFrame(float elapsedSeconds)
     m_BatchPick=0;
     m_PickTargets.clear();
     m_LootRows.clear();
+    m_HideLootLabels=false;
     m_CloseItem=-1;m_ClosePick=0;
     m_Beam[2]=m_Beam[3]=0;
     m_BeamHand={};
